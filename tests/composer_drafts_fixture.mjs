@@ -4,7 +4,7 @@ import fs from "node:fs/promises";
 import { fileURLToPath } from "node:url";
 const { WebSocketServer } = await import("ws").catch(() => import("../server/node_modules/ws/wrapper.mjs"));
 
-export async function startDraftFixture({ port = 0, forkTest = false, resumeTest = false, activityTest = false, menuTest = false } = {}) {
+export async function startDraftFixture({ port = 0, forkTest = false, resumeTest = false, activityTest = false, menuTest = false, suggestTest = false, accountsTest = false } = {}) {
   const nodeId = "00000000-0000-4000-8000-000000000001";
   const ids = ["00000000-0000-4000-8000-0000000000a1", "00000000-0000-4000-8000-0000000000b2"];
   const node = { nodeId, hostname: "Draft fixture", platform: "linux", status: "online", approvalStatus: "approved", capabilities: { appServer: true, files: true }, reportedAppServer: { status: "running" }, desiredAppServer: { defaultCwd: "/work" } };
@@ -19,6 +19,23 @@ export async function startDraftFixture({ port = 0, forkTest = false, resumeTest
       row.tokenUsage = { inputTokens: 125000, cachedInputTokens: 100000, outputTokens: 8000 };
       row.costEstimate = { amount: 0.75, status: "complete" };
     }
+  }
+  // New-conversation suggestions: earlier conversations in another directory,
+  // and optionally two accounts, one of which each conversation is bound to.
+  const starts = [], suggestions = [];
+  const alpha = ["0a", "0b", "0c"].map(suffix => `20000000-0000-4000-8000-0000000000${suffix}`);
+  let failSuggestions = false;
+  if (suggestTest) {
+    rows.push(...alpha.map((id, index) => ({ ...summary(id, "/repo/alpha"), title: `投影仪排查 ${index + 1}`, updatedAt: new Date(Date.now() - 60_000 * (index + 1)).toISOString() })));
+    rows.push(...["beta", "gamma"].map((name, index) => ({ ...summary(`20000000-0000-4000-8000-0000000000${index + 1}0`, `/repo/${name}`), title: `${name} 的旧对话`,
+      updatedAt: new Date(Date.now() - 3_600_000 * (index + 1)).toISOString() })));
+  }
+  if (accountsTest) {
+    const reportedAppServer = { status: "running" };
+    node.codexAccounts = [{ nodeAccountId: "10000000-0000-4000-8000-00000000000a", name: "Alpha", enabled: true, isDefault: true, reportedAppServer },
+      { nodeAccountId: "10000000-0000-4000-8000-00000000000b", name: "Beta", enabled: true, reportedAppServer }];
+    rows.forEach((row, index) => { row.nodeAccountId = node.codexAccounts[index === 0 ? 0 : 1].nodeAccountId; });
+    rows[0].updatedAt = new Date(Date.now() - 5_000).toISOString(); // the Beta conversation is the most recently active
   }
   let fail = false, delay = 0, uploadDelay = 0;
   const uploads = [];
@@ -73,6 +90,20 @@ export async function startDraftFixture({ port = 0, forkTest = false, resumeTest
       setTimeout(() => { if (forkPending) { forkPending.socket.send(JSON.stringify({ id: forkPending.request.id, error: { message: "upload cancelled" } })); forkPending = null; } }, 100);
       return;
     }
+    if (suggestTest && path === "/__test/suggest") {
+      if (request.method === "POST") ({ fail: failSuggestions = false } = JSON.parse(body));
+      return json({ queries: suggestions, starts });
+    }
+    if (suggestTest && path === "/v1/conversations/suggest") {
+      const query = url.searchParams.get("q");
+      suggestions.push(query);
+      if (failSuggestions) { response.statusCode = 500; return json({ error: { message: "fixture suggestion failure" } }); }
+      const hit = (id, score) => { const row = rows.find(row => row.threadId === id); return { engine: "codex", threadId: id, title: row.title, nodeId, cwd: row.cwd, updatedAt: row.updatedAt, score }; };
+      // "投影仪" is concentrated in /repo/alpha; "混合" is split between two directories.
+      const results = query.includes("投影仪") ? [hit(alpha[0], 5), hit(alpha[1], 4), hit(alpha[2], 3), hit(ids[1], 1)]
+        : query.includes("混合") ? [hit(alpha[0], 3), hit(ids[0], 3), hit(ids[1], 2)] : [];
+      return json({ results, conversations: rows.length });
+    }
     if (path === "/__test/control") { ({ fail = false, delay = 0, uploadDelay = 0 } = JSON.parse(body)); return json({}); }
     if (path === "/__test/uploads") return json(uploads);
     if (path === "/healthz") return json({ version: "1.0.4", adminConfigured: true });
@@ -122,6 +153,7 @@ export async function startDraftFixture({ port = 0, forkTest = false, resumeTest
     if (request.method === "thread/loaded/list") return reply({ data: rows.map(row => row.threadId) });
     if (forkTest && request.method === "thread/fork") { forkPending = { socket, request }; return; }
     if (request.method === "thread/start") {
+      starts.push(request.params);
       const row = summary("00000000-0000-4000-8000-0000000000c3", request.params.cwd);
       if (!rows.some(value => value.threadId === row.threadId)) rows.push(row);
       return reply({ thread: { id: row.threadId }, cwd: row.cwd, model: "fixture" });

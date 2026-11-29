@@ -215,6 +215,12 @@ to render from geometry before paint. See `docs/transcript-rendering.md`.
 The Web sidebar paginates root conversations per project and loads direct subagent children on
 expansion. Preserve the complete project directory, merge loaded pages during refresh, and keep
 Token/cost totals independent of which rows are loaded. See `docs/thread-list-pagination.md`.
+A new conversation is a state of the main composer, not a separate dialog. While it is unsent the
+console offers working directories and earlier conversations from a lexical match of the draft
+against a derived, disposable corpus (`docs/new-conversation.md`). Keep this off the message path:
+never rewrite or delay the user's text, never inject an earlier conversation unasked, and move the
+selected directory only on strong evidence and never after a manual choice or a creation request.
+A new conversation follows the account of the last message sent on its machine.
 The browser keeps disposable, version-bound IndexedDB copies of the sidebar, Node list, model
 catalogs, residency and recently opened transcripts (`client-cache.js`), rendered first and then
 revalidated. PostgreSQL stays authoritative; never derive running state or account bindings from a

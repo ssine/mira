@@ -101,6 +101,7 @@ jobs:
             tests/thread_reasoning_effort_test.mjs \
             tests/conversation_timeline_test.mjs \
             tests/conversation_export_test.mjs \
+            tests/new_conversation_test.mjs \
             tests/reasoning_content_test.mjs \
             tests/trace_copy_test.mjs
 
@@ -228,7 +229,7 @@ jobs:
           - shard: layout
             tests: thread_pages sidebar_swipe thread_token_usage file_links
           - shard: conversation
-            tests: thread_list thinking_activity thread_models codex_fast codex_accounts claude_accounts claude_plan_usage claude_questions claude_cache account_overview sidebar_layout composer_drafts transcript_images conversation_scroll trace_diagrams markdown recovery_notices conversation_index conversation_rail long_conversation timeline_live timeline_new_thread
+            tests: thread_list thinking_activity thread_models codex_fast codex_accounts claude_accounts claude_plan_usage claude_questions claude_cache account_overview sidebar_layout composer_drafts new_conversation transcript_images conversation_scroll trace_diagrams markdown recovery_notices conversation_index conversation_rail long_conversation timeline_live timeline_new_thread
     env:
       DATABASE_URL: postgresql://mira:mira-local@127.0.0.1:55432/mira
       MIRA_SECURE_COOKIES: "false"
