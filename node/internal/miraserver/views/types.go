@@ -34,6 +34,8 @@ type Service struct {
 
 	indexerWake     chan struct{}
 	indexerProgress map[string]int64
+
+	suggest suggestCache
 }
 
 func New(pool *pgxpool.Pool) *Service {

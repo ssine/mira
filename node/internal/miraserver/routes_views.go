@@ -104,6 +104,25 @@ func (server *Server) routeViews(ctx context.Context, response http.ResponseWrit
 		}
 		return true, writeJSON(response, result.Status, result.Body)
 	}
+	if request.Method == http.MethodGet && path == "/v1/conversations/suggest" {
+		// Drafts of a new conversation are matched for the Web console only.
+		if principal, err := server.authorize(ctx, response, request, "admin", authOptions{}); err != nil || principal == nil {
+			return true, err
+		}
+		storeID, err := viewStoreID(request)
+		if err != nil {
+			return true, err
+		}
+		query := request.URL.Query().Get("q")
+		if len([]rune(query)) > 2000 {
+			return true, &HTTPError{Status: 400, Code: "invalid_request", Message: "draft is too long"}
+		}
+		result, err := server.views.SuggestConversations(ctx, storeID, query)
+		if err != nil {
+			return true, err
+		}
+		return true, writeJSON(response, result.Status, result.Body)
+	}
 	if match := pathMatch(conversationMessagesPattern, path); request.Method == http.MethodGet && match != nil {
 		// Approved Nodes are mutually trusted and may already read raw history;
 		// this exposes the derived prose to the Node CLI as well.

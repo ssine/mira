@@ -17,6 +17,7 @@ import { ViewportRenderer } from "/viewport-renderer.js";
 import { MessageRail, NavigationMenu, revealCard } from "/conversation-nav.js";
 import { ConversationTimeline } from "/conversation-timeline.js";
 import { ConversationSearch } from "/conversation-search.js";
+import { NewConversationSuggestions, directoryName } from "/new-conversation.js";
 import { conversationScroll } from "/conversation-scroll.js";
 import { ReplyProgress, turnActivityPhase } from "/conversation-progress.js";
 import { initializePwa, rememberAppRoute, clearAppRoute, createCompletionNotifications } from "/pwa.js";
@@ -44,6 +45,7 @@ let composerDraftEpoch = 0;
 let composerSaveRevision = 0;
 let composerDraftReadFailed = false;
 let composerDraftRemoveKey = null;
+let composerFocusWanted = false;
 
 let completionNotifications;
 let csrfToken = null;
@@ -196,6 +198,9 @@ const agent = {
   socketNodeId: null,
   socketAccountId: null,
   accountSelections: new Map(),
+  // Where an unsent new conversation started, and whether the user picked that directory.
+  newConversationOrigin: null,
+  newConversationChosen: false,
   loadedThreadIds: new Set(),
   resumePromises: new Map(),
   runtimePromise: null,
@@ -349,6 +354,11 @@ const conversationSearch = new ConversationSearch({
     closeAgentThreadDrawerIfOverlaid();
     void openConversationAt(threadId, itemSeq, role);
   },
+});
+// Directory candidates and likely continuations for an unsent new conversation.
+const newConversationSuggestions = new NewConversationSuggestions({
+  root: $("#newConversationSuggest"), api, context: newConversationContext,
+  onPick: retargetNewConversation, onContinue: hit => void continueFromSuggestion(hit),
 });
 let accountNodesTimer = null, accountNodesController = null, accountNodesNextAt = 0;
 const codexAccounts = new CodexAccounts($("#codexAccountsPanel"), { api, refreshNodes: refreshAgentNodes, notice: toast });
@@ -836,7 +846,7 @@ function selectConversationAccount(bindingId) {
   agent.fastChoice = null; agent.lastAccountSettings = null;
   agent.modelCatalog = null; agent.modelCatalogKey = null;
   syncAccountSidebar(); syncConversationSendUi(); void loadConversationModels();
-  if (!agent.threadId && agent.draftProject) void selectComposerDraft(`personal:new:${agent.draftProject.key}:${bindingId}`);
+  if (!agent.threadId && agent.draftProject) moveComposerDraft(`personal:new:${agent.draftProject.key}:${bindingId}`);
   if (agent.threadId) {
     const boundId = agent.threads.find(thread => thread.threadId === agent.threadId)?.nodeAccountId;
     const accounts = [...(dashboardNodes.get(nodeId)?.codexAccounts ?? []), ...(dashboardNodes.get(nodeId)?.claudeAccounts ?? [])];
@@ -3213,6 +3223,7 @@ function syncConversationSendUi() {
   $("#agentRuntimeAccount").disabled = busy;
   $("#conversationDetailsAccount").disabled = busy || native && (running || child);
   $("#agentNewThread").disabled = busy;
+  $("#agentNewConversation").disabled = busy;
   $("#agentNewProject").disabled = busy;
   $("#conversationAttach").disabled = busy || !composerDraftKey || composerDraftLoading;
   $("#conversationCwd").disabled = busy || child;
@@ -3224,6 +3235,7 @@ function syncConversationSendUi() {
   for (const button of $("#conversationAttachments").querySelectorAll("button")) button.disabled = !("uploadCancel" in button.dataset) && (busy || composerDraftLoading);
   for (const button of $("#agentThreadList").querySelectorAll("button[data-thread-id]")) button.disabled = busy;
   for (const button of $("#agentThreadList").querySelectorAll("button[data-project-new]")) button.disabled = busy || !button.dataset.projectNode;
+  syncNewConversationSuggestions();
 }
 
 function conversationModelKey() {
@@ -7320,9 +7332,13 @@ async function prepareEditedThread(threadId, epoch) {
   }
 }
 
-function newAgentThread({ updateRoute = true, project = null, force = false } = {}) {
+// `chosen` marks a directory the user picked themselves, which suggestions then
+// leave alone. `keepDraft` moves an unsent new conversation to another
+// directory without disturbing what is being typed.
+function newAgentThread({ updateRoute = true, project = null, force = false, chosen = false, keepDraft = false } = {}) {
   if (agent.sendPromise && !force) return;
   project ??= agent.threadId ? projectForThread(currentAgentThread()) : agent.draftProject;
+  const previousNodeId = $("#agentRuntimeNode").value;
   if (project?.nodeId) {
     if (![...$("#agentRuntimeNode").options].some((option) => option.value === project.nodeId)) {
       toast("此项目的运行机器不可用，请先添加或选择运行机器。");
@@ -7330,6 +7346,16 @@ function newAgentThread({ updateRoute = true, project = null, force = false } = 
     }
     $("#agentRuntimeNode").value = project.nodeId;
     refreshAccountChoices();
+  }
+  // A new conversation follows the account of the most recent message sent on
+  // its machine, not that of the conversation which happened to be open.
+  const sameNode = $("#agentRuntimeNode").value === previousNodeId;
+  const kept = keepDraft && sameNode ? { account: $("#conversationAccount").value, model: agent.modelChoice, effort: agent.effortChoice, fast: agent.fastChoice } : null;
+  const preferredAccount = kept ? undefined : recentSendAccount($("#agentRuntimeNode").value);
+  if (!keepDraft) {
+    agent.newConversationOrigin = project;
+    agent.newConversationChosen = chosen;
+    newConversationSuggestions.begin({ manual: chosen });
   }
   agent.draftProject = project;
   if (project) agent.projectOpen.set(project.key, true);
@@ -7339,11 +7365,12 @@ function newAgentThread({ updateRoute = true, project = null, force = false } = 
   agent.selectionEpoch++;
   closeClaudeLive();
   agent.threadId = null;
-  clearTimeout(claudePollTimer); claudeRuntime.reset(); refreshAccountChoices();
+  clearTimeout(claudePollTimer); claudeRuntime.reset(); refreshAccountChoices(preferredAccount);
   accountRecovery.select(null, "");
   agent.modelChoice = null;
   agent.effortChoice = null;
   agent.fastChoice = null; agent.lastAccountSettings = null;
+  if (kept && kept.account === $("#conversationAccount").value) Object.assign(agent, { modelChoice: kept.model, effortChoice: kept.effort, fastChoice: kept.fast });
   agent.threadReasoningEffort = null;
   agent.resumeRequestedThreadId = null;
   agent.composerValue = $("#conversationInput").value;
@@ -7359,18 +7386,183 @@ function newAgentThread({ updateRoute = true, project = null, force = false } = 
   setConversationMeta($("#conversationCwd").value);
   const draftProject = project ?? projectForThread({ runtimeNodeId: $("#agentRuntimeNode").value, cwd: $("#conversationCwd").value });
   agent.draftProject = draftProject;
+  agent.newConversationOrigin ??= draftProject;
   void composerDrafts.write("personal:new-project", draftProject).catch(() => {});
-  void selectComposerDraft(`personal:new:${draftProject.key}:${$("#conversationAccount").value}`);
+  const draftKey = `personal:new:${draftProject.key}:${$("#conversationAccount").value}`;
+  if (keepDraft) moveComposerDraft(draftKey); else void selectComposerDraft(draftKey);
   void loadConversationModels();
   clear($("#conversationTrace")).append(element("div", "conversation-empty", "选择账号，输入消息开始新的会话。"));
   renderAgentThreads();
 }
+
+// ---- New conversation: directory suggestions, continuations and shortcuts ----
+const lastSendAccountKey = "mira.lastSendAccount";
+
+function rememberSendAccount(nodeId, account) {
+  if (!nodeId) return;
+  try {
+    const saved = JSON.parse(localStorage.getItem(lastSendAccountKey) || "{}");
+    saved[nodeId] = { account, at: Date.now() };
+    localStorage.setItem(lastSendAccountKey, JSON.stringify(saved));
+  } catch { /* Without storage the listed conversations decide instead. */ }
+}
+
+// The account of the most recent message sent on a machine: this browser's
+// own record first, otherwise that of the most recently active conversation.
+function recentSendAccount(nodeId) {
+  if (!nodeId) return undefined;
+  try {
+    const saved = JSON.parse(localStorage.getItem(lastSendAccountKey) || "{}")[nodeId];
+    if (typeof saved?.account === "string") return saved.account;
+  } catch { /* Fall through to the conversation list. */ }
+  let latest = null;
+  for (const thread of agent.threads) {
+    if (thread.parentThreadId || thread.subpath || typeof thread.nodeAccountId !== "string" || (thread.runtimeNodeId || thread.sourceNodeId) !== nodeId) continue;
+    if (!latest || (Date.parse(thread.updatedAt) || 0) > (Date.parse(latest.updatedAt) || 0)) latest = thread;
+  }
+  return latest?.nodeAccountId;
+}
+
+function runnableProject(project) {
+  const node = dashboardNodes.get(project?.nodeId);
+  return Boolean(node && (node.capabilities?.appServer === true || node.capabilities?.claudeRuntimeV1 === true)
+    && [...$("#agentRuntimeNode").options].some(option => option.value === project.nodeId));
+}
+
+function describeProject(project) {
+  const node = dashboardNodes.get(project.nodeId);
+  const machine = node ? nodeUserName(node) : (project.nodeId ? "未连接的机器" : "未关联运行机器");
+  return { name: directoryName(project.cwd) || "默认目录", location: `${machine}${node?.nodeMode === "wsl" ? " · WSL" : ""} · ${project.cwd || "目录未知"}` };
+}
+
+// Every known directory, most recently active first.
+function knownProjects() {
+  const projects = new Map();
+  for (const project of agent.threadPager?.projects ?? []) projects.set(project.key, project);
+  for (const thread of agent.threads) {
+    if (thread.parentThreadId && !thread.listRoot) continue;
+    const project = projectForThread(thread);
+    const known = projects.get(project.key);
+    if (!known) projects.set(project.key, { ...project, updatedAt: thread.updatedAt });
+    else if ((Date.parse(thread.updatedAt) || 0) > (Date.parse(known.updatedAt) || 0)) projects.set(project.key, { ...known, updatedAt: thread.updatedAt });
+  }
+  return [...projects.values()].sort((a, b) => (Date.parse(b.updatedAt) || 0) - (Date.parse(a.updatedAt) || 0));
+}
+
+function newConversationContext() {
+  const origin = agent.newConversationOrigin ?? agent.draftProject;
+  const nodeId = origin?.nodeId || $("#agentRuntimeNode").value;
+  const defaultCwd = dashboardNodes.get(nodeId)?.desiredAppServer?.defaultCwd;
+  return {
+    selected: agent.draftProject, origin, originReason: agent.newConversationChosen ? "你选的目录" : "刚才所在的目录",
+    fallback: defaultCwd ? projectForThread({ runtimeNodeId: nodeId, cwd: defaultCwd }) : null,
+    projects: knownProjects(), usable: runnableProject, describe: describeProject,
+    projectOf: hit => projectForThread({ runtimeNodeId: hit.nodeId, cwd: hit.cwd }),
+  };
+}
+
+function syncNewConversationSuggestions(typed = false) {
+  const visible = document.body.dataset.view === "agentView" && !agent.threadId && !agent.sendPromise && Boolean(agent.draftProject);
+  // The editor is blank while its draft is read; wait for the real text.
+  if (visible && composerDraftLoading) return;
+  newConversationSuggestions.sync({ visible, text: visible ? $("#conversationInput").value : "", typed });
+}
+
+// Moves the unsent new conversation to another directory. A creation request
+// that may already have reached the App Server keeps its original directory.
+function retargetNewConversation(project) {
+  if (agent.threadId || agent.sendPromise || agent.forkPromise || agent.threadActionPromise || agent.newThreadRequestId || composerDraftLoading) return false;
+  if (project.key === agent.draftProject?.key) return true;
+  if (!runnableProject(project)) { toast("此项目的运行机器不可用，请先添加或选择运行机器。"); return false; }
+  newAgentThread({ project, keepDraft: true, updateRoute: false });
+  return agent.draftProject?.key === project.key;
+}
+
+// Opens a suggested conversation and moves what was typed into its editor,
+// after anything already drafted there. Nothing is sent.
+async function continueFromSuggestion(hit) {
+  if (!hit || agent.sendPromise || agent.forkPromise || agent.threadActionPromise || composerDraftLoading) return;
+  const text = $("#conversationInput").value, files = [...agent.attachments];
+  if (text || files.length) {
+    const key = `personal:thread:${hit.threadId}`;
+    try {
+      const existing = await composerDrafts.read(key);
+      await composerDrafts.write(key, { text: [existing?.text, text].filter(Boolean).join("\n\n"), files: [...(existing?.files ?? []), ...files] });
+    } catch {
+      toast("无法保存草稿，输入的内容仍留在新对话里。");
+      return;
+    }
+    if (agent.threadId || $("#conversationInput").value !== text) return;
+    $("#conversationInput").value = agent.composerValue = "";
+    agent.attachments = [];
+    renderComposerAttachments();
+    saveComposerDraft();
+  }
+  closeAgentThreadDrawerIfOverlaid();
+  await openConversationAt(hit.threadId);
+  if (agent.threadId === hit.threadId) focusComposer();
+}
+
+function openNewConversation() {
+  if (agent.sendPromise || agent.forkPromise || agent.threadActionPromise) return;
+  closeSidebarPopovers();
+  if (agent.threadId || !agent.draftProject) newAgentThread();
+  closeAgentThreadDrawerIfOverlaid();
+  focusComposer();
+}
+
+function focusConversationSearch() {
+  closeSidebarPopovers();
+  if (!agentThreadDrawerOpen) setAgentThreadDrawer(true, { focus: false });
+  const input = $("#agentThreadSearch");
+  input.focus({ preventScroll: true });
+  input.select();
+}
+
+// Conversation shortcuts. A browser tab never delivers Ctrl+N to the page, so
+// a new conversation is Alt+N; an installed app window does deliver the
+// platform's own "new" chord, which is accepted as well. macOS text fields
+// use Ctrl+K and Ctrl+N for editing, so the primary modifier there is ⌘.
+const primaryModifier = /mac|iphone|ipad/i.test(navigator.platform) ? "metaKey" : "ctrlKey";
+$("#agentThreadSearch").title = primaryModifier === "metaKey" ? "搜索对话（⌘K）" : "搜索对话（Ctrl+K）";
+$("#agentThreadSearch").setAttribute("aria-keyshortcuts", primaryModifier === "metaKey" ? "Meta+K" : "Control+K");
+function modalDialogOpen() {
+  try { return Boolean(document.querySelector("dialog:modal")); }
+  catch { return Boolean(document.querySelector("dialog[open]")); } // engines without :modal
+}
+document.addEventListener("keydown", event => {
+  if (event.isComposing || event.keyCode === 229 || event.repeat || event.shiftKey) return;
+  if (document.body.dataset.view !== "agentView" || modalDialogOpen()) return;
+  const primary = event[primaryModifier] && !event.altKey && event.ctrlKey !== event.metaKey;
+  const alt = event.altKey && !event.ctrlKey && !event.metaKey;
+  if (primary && event.code === "KeyK") { event.preventDefault(); focusConversationSearch(); }
+  else if ((alt || primary) && event.code === "KeyN") { event.preventDefault(); openNewConversation(); }
+  else if (alt && /^Digit[1-3]$/.test(event.code) && newConversationSuggestions.pickIndex(Number(event.code.slice(5)) - 1)) event.preventDefault();
+});
 
 function setComposerDraftStatus(text = "", failed = false, pending = false) {
   const status = $("#conversationDraftStatus");
   status.textContent = text;
   status.setAttribute("aria-busy", String(pending));
   status.classList.toggle("draft-error", failed);
+}
+
+// Re-keys the draft being typed without blanking the editor: an unsent new
+// conversation moving to another directory or account keeps its text.
+function moveComposerDraft(key) {
+  if (key === composerDraftKey) return;
+  if (composerDraftLoading || composerDraftReadFailed || !$("#conversationInput").value && !agent.attachments.length) { void selectComposerDraft(key); return; }
+  composerDraftEpoch++;
+  composerDraftRemoveKey = composerDraftKey;
+  composerDraftKey = key;
+  saveComposerDraft();
+}
+
+// The editor is disabled while its draft is read; focus it once it is usable.
+function focusComposer() {
+  if (composerDraftLoading) { composerFocusWanted = true; return; }
+  composerFocusWanted = false;
+  $("#conversationInput").focus();
 }
 
 async function selectComposerDraft(key) {
@@ -7410,6 +7602,7 @@ async function selectComposerDraft(key) {
       renderComposerAttachments();
       resizeConversationInput();
       syncConversationSendUi();
+      if (composerFocusWanted) focusComposer();
     }
   }
 }
@@ -7972,7 +8165,7 @@ $("#agentRuntimeNode").addEventListener("change", () => {
   if (!agent.threadId) {
     $("#conversationCwd").value = node?.desiredAppServer?.defaultCwd ?? "";
     setConversationMeta($("#conversationCwd").value);
-    newAgentThread({ project: projectForThread({ runtimeNodeId: node?.nodeId, cwd: $("#conversationCwd").value }) });
+    newAgentThread({ chosen: true, project: projectForThread({ runtimeNodeId: node?.nodeId, cwd: $("#conversationCwd").value }) });
   }
   setAgentRuntimeState(`${node?.reportedAppServer?.status ?? "stopped"} · ${node ? nodeUserName(node) : ""}`, node?.status === "online" ? "online" : "offline");
   syncConversationSendUi();
@@ -8064,7 +8257,7 @@ $("#agentThreadList").addEventListener("click", (event) => {
   const project = event.target.closest("button[data-project-new]");
   if (project) {
     event.preventDefault();
-    newAgentThread({ project: { key: project.dataset.projectNew, nodeId: project.dataset.projectNode, cwd: project.dataset.projectPath } });
+    newAgentThread({ chosen: true, project: { key: project.dataset.projectNew, nodeId: project.dataset.projectNode, cwd: project.dataset.projectPath } });
     closeAgentThreadDrawerIfOverlaid();
     $("#conversationInput").focus();
     return;
@@ -8120,11 +8313,13 @@ $("#conversationForm").addEventListener("submit", async (event) => {
   const progress = replyProgress.begin(agent.threadId, agent.turnId);
   agent.replySubmission = progress;
   renderReplyProgress();
+  const sentNodeId = $("#agentRuntimeNode").value, sentAccount = $("#conversationAccount").value;
   const operation = sendAgentMessage(text, attachments, progress);
   agent.sendPromise = operation;
   syncConversationSendUi();
   try {
     await operation;
+    rememberSendAccount(sentNodeId, sentAccount);
     if ($("#conversationInput").value === submittedText) {
       $("#conversationInput").value = "";
       agent.composerValue = "";
@@ -8166,6 +8361,7 @@ $("#conversationInput").addEventListener("input", (event) => {
   if (value === agent.composerValue) return;
   agent.composerValue = value;
   saveComposerDraft();
+  syncNewConversationSuggestions(true);
   const threadId = agent.threadId;
   if (!threadId || agent.resumeRequestedThreadId === threadId) return;
   agent.resumeRequestedThreadId = threadId;
@@ -8388,6 +8584,7 @@ $("#threadRenameForm").addEventListener("submit", async (event) => {
   finally { save.disabled = false; }
 });
 $("#agentNewProject").addEventListener("click", () => showProjectDialog().catch((error) => toast(error.message)));
+$("#agentNewConversation").addEventListener("click", openNewConversation);
 $("#projectCancel").addEventListener("click", () => $("#projectDialog").close());
 $("#projectNode").addEventListener("change", () => { $("#projectPath").value = dashboardNodes.get($("#projectNode").value)?.desiredAppServer?.defaultCwd || ""; });
 $("#projectForm").addEventListener("submit", (event) => {
@@ -8400,7 +8597,7 @@ $("#projectForm").addEventListener("submit", (event) => {
     $("#projectError").textContent = "请选择运行机器，并填写该机器上的绝对路径。";
     return;
   }
-  newAgentThread({ project: projectForThread({ runtimeNodeId: nodeId, cwd }) });
+  newAgentThread({ chosen: true, project: projectForThread({ runtimeNodeId: nodeId, cwd }) });
   $("#projectDialog").close();
   closeAgentThreadDrawerIfOverlaid();
   $("#conversationInput").focus();
