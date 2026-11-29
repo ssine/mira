@@ -545,9 +545,7 @@ progress { width: 100%; accent-color: var(--accent); }
 .trace-copy:disabled { cursor: wait; opacity: .5; }
 .trace-footer { display: flex; align-items: center; gap: 7px; min-height: 22px; margin-top: 2px; color: var(--quiet); font-size: 12px; line-height: 16px; font-variant-numeric: tabular-nums; }
 .trace-footer .trace-copy { position: relative; width: 24px; min-width: 24px; min-height: 24px; margin-left: -3px; }
-.trace-completed:not([hidden]) + .trace-elapsed:not([hidden])::before,
-.trace-completed:not([hidden]) + .trace-cost:not([hidden])::before,
-.trace-elapsed:not([hidden]) + .trace-cost:not([hidden])::before { margin-right: 8px; content: "·"; }
+.trace-footer > span:not([hidden]) ~ span:not([hidden])::before { margin-right: 8px; content: "·"; }
 .trace-body { margin: 0; overflow: visible; overflow-wrap: anywhere; color: var(--text); font: 12px/1.6 var(--font-code); white-space: pre-wrap; }
 .trace-card.user .trace-body { padding: 8px 12px; border-radius: 7px; background: var(--accent-soft); font: 14px/1.6 var(--font-ui); line-height: calc(1.6em + 1px); }
 .trace-card.user[data-steer-state] .trace-body { opacity: .65; }

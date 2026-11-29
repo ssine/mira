@@ -96,6 +96,18 @@ function compaction(e) {
 // `source` is where the session runs ({ nodeId, cwd }). Each item then records
 // the Node and the working directory in effect when it was written, so file
 // references in it resolve where the Agent wrote them.
+// The SDK result reports the main loop's output tokens and the turn's duration;
+// time spent executing tools (subagents included) is not model output time.
+function turnOutputRate(result, spans) {
+  const tokens = result.usage?.output_tokens, duration = result.duration_ms;
+  if (!spans || !(tokens > 0) || !(duration > 0)) return null;
+  let covered = 0, cursor = -Infinity;
+  for (const [start, end] of [...spans].sort((left, right) => left[0] - right[0])) {
+    if (end > cursor) { covered += end - Math.max(start, cursor); cursor = end; }
+  }
+  return duration > covered ? { outputTokens: tokens, activeMs: duration - covered } : null;
+}
+
 export function claudeTrace(rows, { child = false, activeTurn = null, source = null } = {}) {
   const items = new Map(), questions = new Map(), streams = new Map(), steers = new Map(), endedTurns = new Set(),
     resumedTurns = new Set();
@@ -117,7 +129,14 @@ export function claudeTrace(rows, { child = false, activeTurn = null, source = n
     return items.set(key, { key, kind, title, body, turnId, rowSeq: items.get(key)?.rowSeq ?? rowSeq, ...origin(), ...extra });
   };
   const image = (key, url, turnId, timing) => put(key, "image", "图片", "", turnId, { ...timing, image: { url } });
+  // Tool execution intervals of turns whose first event is loaded, since the
+  // turn's previous result: a steered turn has one result per SDK turn, each
+  // with its own duration and usage. The output rate divides a result's output
+  // tokens by its time outside these intervals.
+  const toolSpans = new Map();
   function blocks(message, key, role, turnId, timestamp, toolResult) {
+    const seen = toolSpans.get(turnId), at = Date.parse(timestamp);
+    if (seen && at > seen.latest) seen.latest = at;
     const timing = timestamp ? { completedAt: timestamp, timingScope: "recorded" } : {};
     const content = typeof message?.content === "string" ? [{ type: "text", text: message.content }] : message?.content || [];
     for (const [index, b] of content.entries()) {
@@ -137,6 +156,8 @@ export function claudeTrace(rows, { child = false, activeTurn = null, source = n
           Object.assign(actions[0], stats, toolResult.type === "update" ? { kind: "edit" } : {});
         }
         const started = Date.parse(prior?.startedAt), finished = Date.parse(timestamp);
+        const segment = toolSpans.get(turnId);
+        if (segment && finished > Math.max(started, segment.from)) segment.spans.push([Math.max(started, segment.from), finished]);
         const activity = { status: b.is_error ? "failed" : "completed", durationMs: finished >= started ? finished - started : null, actions };
         put(`tool:${b.tool_use_id}`, "tool", prior?.title || "工具结果", [prior?.body, text].filter(Boolean).join("\n\n"), turnId,
           { ...timing, status: activity.status, activity, startedAt: prior?.startedAt });
@@ -168,6 +189,7 @@ export function claudeTrace(rows, { child = false, activeTurn = null, source = n
     if (!child && e.parent_tool_use_id && ["assistant", "user", "stream_event"].includes(e.type)) continue;
     if (e.type === "mira_user") {
       interrupted = false;
+      if (!child) toolSpans.set(turnId, { spans: [], from: -Infinity, latest: -Infinity });
       userInput(key, e, turnId);
     } else if (e.type === "mira_steer") steers.set(e.steerId, { ...e, turnId });
     // Mira sends a rejected steer again as the next turn.
@@ -220,6 +242,14 @@ export function claudeTrace(rows, { child = false, activeTurn = null, source = n
       if (e.is_error && !interrupted && !(!e.parent_tool_use_id && resumedTurns.delete(turnId))) put(key, "error", "Claude 返回错误", (e.errors?.length ? e.errors : [e.result || e.subtype]).join("\n"), turnId);
       const last = (replies.get(turnId) ?? []).map(key => items.get(key)).findLast(item => item?.turnId === turnId && item.kind === "assistant" && item.body);
       if (last) Object.assign(last, { turnElapsedMs: e.duration_ms, turnCostEstimate: row.costEstimate, turnCompletedAt: row.completedAt ?? e.timestamp });
+      const segment = toolSpans.get(turnId);
+      if (!e.parent_tool_use_id && segment) {
+        // The footer shows the latest result's duration; its rate must match.
+        for (const key of replies.get(turnId) ?? []) delete items.get(key)?.turnOutputRate;
+        const rate = turnOutputRate(e, segment.spans);
+        if (last && rate) last.turnOutputRate = rate;
+        Object.assign(segment, { spans: [], from: segment.latest });
+      }
     } else if (e.type === "system" && e.subtype === "init" && e.cwd) cwd = e.cwd.replace(/\/+$/, "");
     else if (e.type === "system" && e.subtype === "status") {
       // The status repeats while one compaction runs.

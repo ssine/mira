@@ -126,3 +126,33 @@ Additional validation: the Go views tests, `thread_models_browser.mjs` and
 `thread_token_usage_browser.mjs` cover pricing, model changes, cache writes, long-context thresholds,
 cache/rebuild/generation behavior, authentication, mixed-model cost display, default/model selection,
 project races and live updates. Browser execution uses simulated Node RPCs and sends no real model calls.
+
+## Turn output rate
+
+The final assistant message of a finished turn also shows `输出 N tok/s`, between the elapsed time
+and the cost. It is an end-to-end rate: the turn's reported output tokens (reasoning included)
+divided by the time the turn spent outside tool execution. Queueing, retries and time to first token
+count as model time on purpose, because waiting for the provider is part of the experience; history
+of neither engine can separate them reliably, and no provider reports prefill or decode speed.
+The hover text states both operands.
+
+- **Codex**: `/costs` adds `outputRate {outputTokens, activeMs}` to a turn's estimate. Tokens are the
+  sum of that turn's per-request `last_token_usage.output_tokens` in the cost projection, priced or
+  not. Time comes from the conversation index: the turn's lifecycle span minus the union of its tool
+  intervals, the same evidence as the timeline. A turn with incomplete request usage, an unfinished
+  turn or an index that has not caught up within one second carries no rate.
+- **Claude**: the browser derives the same pair from the events it already loaded. The SDK `result`
+  supplies the main loop's `usage.output_tokens` and `duration_ms`; tool intervals run from the
+  assistant event holding a `tool_use` to the matching `tool_result`. Subagent execution is tool time
+  and subagent tokens are not counted. A turn whose first event is not loaded shows no rate until
+  older pages arrive. Assistant events carry mid-stream usage snapshots and are never summed.
+  A steered turn has one `result` per SDK turn, each with its own duration and usage; the footer and
+  the rate both follow the latest one, subtracting only tools that ran since the previous result.
+
+The rate is a display projection without storage or migration. Spans under one second show nothing.
+Tools that run while the same response is still streaming hide that part of the generation, so the
+rate can read slightly high for such turns. Measured on the Home Server history of 2026-11-29 against
+per-request spans (1,508 Codex and 1,065 Claude turns), the hidden share was 0.29% and 0.19% of model
+time; no turn exceeded 20%. Canonical Codex records in PostgreSQL usually carry no envelope timestamp,
+so intervals use each record's persisted time. A Claude turn that compacts its context spends model
+time whose tokens the result does not report, and reads low.

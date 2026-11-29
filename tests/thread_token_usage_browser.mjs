@@ -25,7 +25,7 @@ try {
     }
     if (path.endsWith("/costs")) return route.fulfill({ json: {
       threadId: row.threadId, generation: row.generation, itemCount: row.itemCount, tokenUsage: row.tokenUsage, costEstimate: row.costEstimate, tokenUsageSummary: row.tokenUsageSummary,
-      turnCostEstimates: { [`turn-${row.threadId}`]: estimate(0.21) },
+      turnCostEstimates: { [`turn-${row.threadId}`]: { ...estimate(0.21), outputRate: { outputTokens: 1000, activeMs: 4000 } } },
     } });
     return route.fulfill({ json: path.endsWith("/transcript") ? { generation: row.generation, itemCount: row.itemCount,
       trace: [{ key: "message", kind: "assistant", body: "A persisted conversation.", sourceItemSeq: 1,
@@ -41,6 +41,8 @@ try {
   await page.waitForFunction(() => document.querySelector(".trace-cost")?.textContent === "费用 $0.21");
   assert.equal(await page.locator(".trace-elapsed").textContent(), "本轮总耗时 6.3 秒");
   assert.equal(await page.locator(".trace-cost").textContent(), "费用 $0.21");
+  assert.equal(await page.locator(".trace-rate").textContent(), "输出 250 tok/s");
+  assert.match(await page.locator(".trace-rate").getAttribute("title"), /1,000 个输出 token ÷ 模型请求耗时 4 秒/);
   assert.match(await page.locator(".trace-cost").getAttribute("title"), /Standard 公开价，非套餐实际扣费/);
   const summary = page.locator(`[data-thread-token-usage="${ids[0]}"]`);
   await summary.waitFor({ state: "visible" });
