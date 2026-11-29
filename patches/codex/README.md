@@ -25,6 +25,14 @@ as an independent Codex runtime, downloaded by the Node on demand. The Node prob
 as compatible. Updating `CODEX_VERSION` therefore requires rebasing this patch and passing both
 release matrix builds, not just changing the version file.
 
+Runtime `0.170.0-mira.2` shortens the same-turn retry cadence for
+`ServerOverloaded` capacity errors to 30, 60, 120 and 300 seconds, retaining
+the final delay for later attempts. Shorter server `Retry-After` advice still
+wins. This only changes capacity wait timing: the request payload, model,
+conversation, completed tools, five-attempt limit and full-context rebuild after
+a lost WebSocket remain unchanged. Other rate-limit and transport retry policies
+are untouched, and there are no protocol, database or schema changes.
+
 Runtime `0.170.0-mira.1` rebases the same adapter onto official Codex 0.170.0,
 whose bundled model catalog adds GPT-6.2-Sol and GPT-6.2-Astra. Accounts whose
 provider does not serve a Codex model catalog (API-key gateways such as the

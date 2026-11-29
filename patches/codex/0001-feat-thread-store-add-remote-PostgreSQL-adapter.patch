@@ -1,4 +1,4 @@
-From ef28c9ce27b7ba6083ce52691d20074266d3ec0f Mon Sep 17 00:00:00 2001
+From 4bce35c0762834b6e7a00470d4fa16a969746792 Mon Sep 17 00:00:00 2001
 From: ssine <liu.siyao@qq.com>
 Date: Tue, 13 Oct 2026 18:24:39 +0800
 Subject: [PATCH] feat(thread-store): add Mira persistence and input
@@ -71,7 +71,8 @@ Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
  codex-rs/core/src/image_compaction.rs         |  157 +++
  codex-rs/core/src/image_compaction_tests.rs   |  117 ++
  codex-rs/core/src/lib.rs                      |    2 +
- codex-rs/core/src/responses_retry.rs          |   60 +-
+ codex-rs/core/src/responses_retry.rs          |   88 +-
+ codex-rs/core/src/responses_retry_tests.rs    |   22 +
  codex-rs/core/src/session/async_compaction.rs |    9 +-
  codex-rs/core/src/session/handlers.rs         |   15 +
  codex-rs/core/src/session/input_recovery.rs   |   79 ++
@@ -146,7 +147,7 @@ Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
  codex-rs/tui/src/chatwidget/protocol.rs       |    1 +
  .../generated/notification_registry.py        |    3 +
  .../src/openai_codex/generated/v2_all.py      |   41 +
- 140 files changed, 9103 insertions(+), 488 deletions(-)
+ 141 files changed, 9149 insertions(+), 492 deletions(-)
  create mode 100644 codex-rs/app-server-protocol/schema/json/v2/MiraThreadForkProgressNotification.json
  create mode 100644 codex-rs/app-server-protocol/schema/typescript/v2/MiraThreadForkProgressNotification.ts
  create mode 100644 codex-rs/app-server-protocol/schema/typescript/v2/MiraThreadResidencyCandidate.ts
@@ -19754,18 +19755,39 @@ index 12d65a0b78..6a10bd34f3 100644
  pub use codex_network_proxy::EnvironmentNetworkPolicy;
  pub use codex_network_proxy::NetworkDomainPermission;
 diff --git a/codex-rs/core/src/responses_retry.rs b/codex-rs/core/src/responses_retry.rs
-index d795969bb6..223e06cef3 100644
+index d795969bb6..355a3a29cd 100644
 --- a/codex-rs/core/src/responses_retry.rs
 +++ b/codex-rs/core/src/responses_retry.rs
-@@ -2,6 +2,7 @@
+@@ -1,7 +1,9 @@
+ //! Shared retry and transport fallback decisions for Responses requests.
  //! Content-filter guidance is recorded for sampling requests before retry decisions.
- //! Server advice controls timing without extending configured retry limits.
+-//! Server advice controls timing without extending configured retry limits.
++//! Capacity overloads use a bounded 30/60/120/300 second schedule, honoring shorter
++//! server advice; other retryable failures retain upstream timing and limits.
  
 +use rand::Rng;
  use std::time::Duration;
  
  use crate::client::ModelClientSession;
-@@ -26,6 +27,7 @@ const MAX_CONNECTION_RETRY_DELAY: Duration = Duration::from_secs(60);
+@@ -22,10 +24,25 @@ use tracing::warn;
+ 
+ const INITIAL_CONNECTION_RETRY_DELAY: Duration = Duration::from_secs(5);
+ const MAX_CONNECTION_RETRY_DELAY: Duration = Duration::from_secs(60);
++const CAPACITY_RETRY_DELAYS: [Duration; 4] = [
++    Duration::from_secs(30),
++    Duration::from_secs(60),
++    Duration::from_secs(120),
++    Duration::from_secs(300),
++];
++
++fn capacity_retry_delay(retry_count: u64, server_delay: Option<Duration>) -> Duration {
++    let index = retry_count
++        .saturating_sub(1)
++        .min((CAPACITY_RETRY_DELAYS.len() - 1) as u64) as usize;
++    let policy_delay = CAPACITY_RETRY_DELAYS[index];
++    server_delay.map_or(policy_delay, |server| server.min(policy_delay))
++}
+ 
  #[derive(Debug, Clone, Copy)]
  pub(crate) enum ResponsesStreamRequest {
      Sampling,
@@ -19773,7 +19795,7 @@ index d795969bb6..223e06cef3 100644
      RemoteCompactionV2,
  }
  
-@@ -33,6 +35,8 @@ pub(crate) struct ResponsesStreamRetryState {
+@@ -33,6 +50,8 @@ pub(crate) struct ResponsesStreamRetryState {
      retries: u64,
      connection_retries: u64,
      connection_retry_delay: Duration,
@@ -19782,7 +19804,7 @@ index d795969bb6..223e06cef3 100644
  }
  
  impl Default for ResponsesStreamRetryState {
-@@ -41,6 +45,8 @@ impl Default for ResponsesStreamRetryState {
+@@ -41,6 +60,8 @@ impl Default for ResponsesStreamRetryState {
              retries: 0,
              connection_retries: 0,
              connection_retry_delay: INITIAL_CONNECTION_RETRY_DELAY,
@@ -19791,7 +19813,7 @@ index d795969bb6..223e06cef3 100644
          }
      }
  }
-@@ -82,7 +88,9 @@ pub(crate) async fn handle_response_stream_error(
+@@ -82,14 +103,66 @@ pub(crate) async fn handle_response_stream_error(
          .await;
      }
      let operation = match request {
@@ -19802,10 +19824,19 @@ index d795969bb6..223e06cef3 100644
          ResponsesStreamRequest::RemoteCompactionV2 => RetryOperation::RemoteCompactionV2,
      };
      let retry_count = retry_state.retries.saturating_add(1);
-@@ -91,6 +99,51 @@ pub(crate) async fn handle_response_stream_error(
+-    let Some(delay) = err.retry_delay(retry_count) else {
+-        return Err(err);
++    let (delay, retry_after) = if matches!(err.details(), CodexErrorDetails::ServerOverloaded) {
++        let delay = capacity_retry_delay(retry_count, err.server_retry_delay());
++        (delay, RetryAfter::from_delay(delay))
++    } else {
++        let Some(delay) = err.retry_delay(retry_count) else {
++            return Err(err);
++        };
++        (delay, err.retry_after())
      };
-     let retry_after = err.retry_after();
- 
+-    let retry_after = err.retry_after();
++
 +    // HTTP/WS 429 and typed SSE rate limits reject this inference request. Keep the same
 +    // turn and its completed tool results, with a separate unbounded retry budget.
 +    // Structured quota/usage failures are classified as terminal by the API bridge.
@@ -19850,11 +19881,10 @@ index d795969bb6..223e06cef3 100644
 +        }
 +        return Ok(());
 +    }
-+
+ 
      if turn_context
          .config
-         .features
-@@ -198,13 +251,14 @@ fn log_retry(
+@@ -198,13 +271,14 @@ fn log_retry(
                  "stream disconnected - retrying sampling request ({retries}/{max_retries} in {delay:?})...",
              );
          }
@@ -19871,6 +19901,45 @@ index d795969bb6..223e06cef3 100644
              );
          }
      }
+diff --git a/codex-rs/core/src/responses_retry_tests.rs b/codex-rs/core/src/responses_retry_tests.rs
+index 65aa29397c..d8873afebc 100644
+--- a/codex-rs/core/src/responses_retry_tests.rs
++++ b/codex-rs/core/src/responses_retry_tests.rs
+@@ -1,5 +1,6 @@
+ use super::ResponsesStreamRequest;
+ use super::ResponsesStreamRetryState;
++use super::capacity_retry_delay;
+ use super::handle_response_stream_error;
+ use super::log_retry;
+ use crate::realtime_history::RealtimeHistoryState;
+@@ -13,6 +14,27 @@ use tokio::sync::Mutex;
+ use tokio::time::Instant;
+ use tracing_test::internal::MockWriter;
+ 
++#[test]
++fn capacity_retry_delay_uses_bounded_schedule() {
++    assert_eq!(capacity_retry_delay(1, None), Duration::from_secs(30));
++    assert_eq!(capacity_retry_delay(2, None), Duration::from_secs(60));
++    assert_eq!(capacity_retry_delay(3, None), Duration::from_secs(120));
++    assert_eq!(capacity_retry_delay(4, None), Duration::from_secs(300));
++    assert_eq!(capacity_retry_delay(5, None), Duration::from_secs(300));
++}
++
++#[test]
++fn capacity_retry_delay_respects_shorter_server_advice() {
++    assert_eq!(
++        capacity_retry_delay(1, Some(Duration::from_secs(10))),
++        Duration::from_secs(10)
++    );
++    assert_eq!(
++        capacity_retry_delay(4, Some(Duration::from_secs(335))),
++        Duration::from_secs(300)
++    );
++}
++
+ #[tokio::test]
+ async fn sampling_retry_logs_stream_error_context() {
+     let (_session, turn_context) = make_session_and_context().await;
 diff --git a/codex-rs/core/src/session/async_compaction.rs b/codex-rs/core/src/session/async_compaction.rs
 index 98a28dba87..2e3e48c3a4 100644
 --- a/codex-rs/core/src/session/async_compaction.rs
