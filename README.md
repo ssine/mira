@@ -6,6 +6,8 @@ Mira 把 Windows、WSL、Linux、NAS 和 Android 组织成一个由用户批准�
 顺序和热历史；可选的对象存储只保存不可变、按哈希校验的冷历史正文（见
 [冷历史](docs/cold-history.md)）。
 
+1.0.140 默认 Codex 运行时升到 `0.170.0-mira.2`：模型返回容量不足（`ServerOverloaded`）时在同一轮内按 30 秒、60 秒、120 秒、300 秒退避重试，服务端给出更短的 `Retry-After` 时以其为准，仍最多 5 次；其他限流与网络重试策略不变。升级 Node 后托管 App Server 在账号空闲时换用新运行时；显式指定 `codexPath` 的账号需手动切换。无数据库迁移。
+
 1.0.139 每轮对话结束后的页脚在总耗时与费用之间显示端到端输出速率（tok/s）：本轮输出 token 除以工具执行之外的时间，排队、重试与思考都计入；Codex 与 Claude 口径一致，历史对话打开时补算。需升级 Server；无数据库迁移。
 
 1.0.138 Node 的 Developer instructions 注入时写明来源文件的绝对路径，文件中的相对路径按该文件所在目录解析；Codex 与 Claude 不再需要在文件系统里搜索被引用的 Skill。需升级 Server；无数据库迁移。
@@ -267,13 +269,13 @@ Supervisor 和 Web 已合并进同一个原生 Mira 镜像，运行时不需要 
 Linux（也适用于 WSL，支持 amd64/arm64）：
 
 ```sh
-curl -fsSL https://raw.githubusercontent.com/ssine/mira/main/scripts/install.sh | sh -s -- --role node --server https://mira.example.com --version 1.0.139
+curl -fsSL https://raw.githubusercontent.com/ssine/mira/main/scripts/install.sh | sh -s -- --role node --server https://mira.example.com --version 1.0.140
 ```
 
 Windows x64（在管理员 PowerShell 中运行）：
 
 ```powershell
-powershell.exe -NoProfile -ExecutionPolicy Bypass -Command "& ([scriptblock]::Create((irm 'https://raw.githubusercontent.com/ssine/mira/main/scripts/install.ps1'))) -Role node -Server 'https://mira.example.com' -Version '1.0.139'"
+powershell.exe -NoProfile -ExecutionPolicy Bypass -Command "& ([scriptblock]::Create((irm 'https://raw.githubusercontent.com/ssine/mira/main/scripts/install.ps1'))) -Role node -Server 'https://mira.example.com' -Version '1.0.140'"
 ```
 
 命令会下载并校验指定 Release、安装并启动 Node，然后向 Server 提交注册申请。显式版本可以避免查询
