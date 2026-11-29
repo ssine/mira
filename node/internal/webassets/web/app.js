@@ -10,7 +10,7 @@ import { Terminal } from "/vendor/xterm.js";
 import DOMPurify from "/vendor/dompurify.js";
 import { marked } from "/markdown.js";
 import { decorateTraceDiagrams, renderMermaidImage } from "/trace-diagrams.js";
-import { toolItemView, activitySummary, summarizeActivities, activityStatus, formatActivityDuration, formatTraceTimestamp as traceClock, reasoningText, reasoningParts, reasoningHeading } from "/trace-activity.js";
+import { toolItemView, activitySummary, summarizeActivities, activityStatus, formatActivityDuration, formatOutputRate, formatTraceTimestamp as traceClock, reasoningText, reasoningParts, reasoningHeading } from "/trace-activity.js";
 import { ComposerDrafts } from "/composer-drafts.js";
 import { ClientCache } from "/client-cache.js";
 import { ViewportRenderer } from "/viewport-renderer.js";
@@ -584,7 +584,7 @@ function traceCard(key) {
 function sameClaudeItem(left, right) {
   return Boolean(left) && ["kind", "title", "body", "status", "turnId", "compactionSummary", "steerState", "questionId", "questionState", "completedAt", "turnElapsedMs", "turnCompletedAt"]
     .every(field => left[field] === right[field]) && left.image?.url === right.image?.url &&
-    ["activity", "turnCostEstimate"].every(field => left[field] === right[field] || JSON.stringify(left[field]) === JSON.stringify(right[field]));
+    ["activity", "turnCostEstimate", "turnOutputRate"].every(field => left[field] === right[field] || JSON.stringify(left[field]) === JSON.stringify(right[field]));
 }
 
 // A poll usually appends to the tail or finishes a running item. Update only
@@ -3661,7 +3661,7 @@ function setTraceMetadata(card, options = {}) {
   if (Object.hasOwn(options, "elapsedMs")) card._miraElapsedMs = options.elapsedMs;
   if (Object.hasOwn(options, "timingScope")) card._miraTimingScope = options.timingScope;
   if (Object.hasOwn(options, "elapsedApproximate")) card._miraElapsedApproximate = options.elapsedApproximate;
-  for (const field of ["turnCompletedAt", "turnElapsedMs", "turnElapsedApproximate", "turnCostEstimate"]) {
+  for (const field of ["turnCompletedAt", "turnElapsedMs", "turnElapsedApproximate", "turnCostEstimate", "turnOutputRate"]) {
     if (options[field] != null) card[`_mira${field[0].toUpperCase()}${field.slice(1)}`] = options[field];
   }
   const clock = card._miraTimingScope === "turn" ? "" : traceClock(card._miraCompletedAt);
@@ -3686,8 +3686,7 @@ function refreshTurnFooters(turnIds = null) {
     if (selected && !selected.has(id)) continue;
     setTraceMetadata(card);
     if (!id || !card.querySelector(".trace-body")._miraSource) {
-      setFooterText(card.querySelector(".trace-elapsed"), "");
-      setFooterText(card.querySelector(".trace-cost"), "");
+      for (const part of ["elapsed", "rate", "cost"]) setFooterText(card.querySelector(`.trace-${part}`), "");
       continue;
     }
     if (!turns.has(id)) turns.set(id, []);
@@ -3696,8 +3695,7 @@ function refreshTurnFooters(turnIds = null) {
   for (const [id, cards] of turns) {
     const last = cards.at(-1);
     for (const card of cards) if (card !== last) {
-      setFooterText(card.querySelector(".trace-elapsed"), "");
-      setFooterText(card.querySelector(".trace-cost"), "");
+      for (const part of ["elapsed", "rate", "cost"]) setFooterText(card.querySelector(`.trace-${part}`), "");
     }
     const stored = cards.findLast((card) => Number.isFinite(card._miraTurnElapsedMs));
     const legacy = cards.findLast((card) => card._miraTimingScope === "turn" && Number.isFinite(card._miraElapsedMs));
@@ -3706,12 +3704,18 @@ function refreshTurnFooters(turnIds = null) {
     const completedAt = stored?._miraTurnCompletedAt ?? live?.completedAt ?? legacy?._miraCompletedAt;
     const approximate = stored?._miraTurnElapsedApproximate ?? live?.elapsedApproximate ?? legacy?._miraElapsedApproximate;
     const costEstimate = cards.findLast((card) => card._miraTurnCostEstimate)?._miraTurnCostEstimate;
+    // Claude derives the rate from loaded events; Codex receives it with the cost.
+    const outputRate = cards.findLast((card) => card._miraTurnOutputRate)?._miraTurnOutputRate ?? costEstimate?.outputRate;
     // Retain the aggregate through a disconnect or a refresh before storage catches up.
     setTraceMetadata(last, { turnCompletedAt: completedAt, turnElapsedMs: elapsedMs,
       turnElapsedApproximate: approximate, ...(costEstimate ? { turnCostEstimate: costEstimate } : {}) });
     const duration = formatActivityDuration(elapsedMs);
     setFooterText(last.querySelector(".trace-elapsed"), duration ? `本轮总耗时${approximate ? "约" : ""} ${duration}` : "");
     const finished = Boolean(completedAt || duration);
+    const rate = finished ? formatOutputRate(outputRate) : "";
+    setFooterText(last.querySelector(".trace-rate"), rate ? `输出 ${rate}` : "", rate
+      ? `端到端输出速率：${outputRate.outputTokens.toLocaleString("zh-CN")} 个输出 token ÷ 模型请求耗时 ${formatActivityDuration(outputRate.activeMs)}（含排队、重试与思考，不含工具执行）`
+      : "");
     let title = costEstimate?.status === "partial"
       ? `部分请求已计价：${formatEstimatedCost(costEstimate.amount)} · Standard 公开价，非套餐实际扣费`
       : costEstimate?.status === "complete"
@@ -4087,8 +4091,8 @@ function upsertTrace(key, kind, title, body = undefined, status = "", options = 
       card.append(details);
     } else if (kind === "assistant") {
       const footer = element("footer", "trace-footer");
-      footer.append(element("span", "trace-completed"), element("span", "trace-elapsed"), element("span", "trace-cost"), copy);
-      for (const value of [...footer.children].slice(0, 3)) value.hidden = true;
+      footer.append(element("span", "trace-completed"), element("span", "trace-elapsed"), element("span", "trace-rate"), element("span", "trace-cost"), copy);
+      for (const value of [...footer.children].slice(0, 4)) value.hidden = true;
       card.append(element("div", "trace-body"), footer);
     } else if (["compaction", "recovery"].includes(kind)) {
       const details = element("details", "trace-detail compaction-detail");
@@ -4729,6 +4733,7 @@ function transcriptTraceOptions(item) {
     ...(Number.isFinite(item.turnElapsedMs) ? {
       turnCompletedAt: item.turnCompletedAt, turnElapsedMs: item.turnElapsedMs,
       turnElapsedApproximate: item.turnElapsedApproximate, turnCostEstimate: item.turnCostEstimate,
+      turnOutputRate: item.turnOutputRate,
     } : {}),
   };
 }
@@ -4864,7 +4869,7 @@ function renderTranscript(fallbackThread, options = {}) {
         if (card._miraCompletedAt && !card._miraTimingScope) known.clocks.set(narrativeBody(card), card._miraCompletedAt);
         if (Number.isFinite(card._miraTurnElapsedMs)) known.timing = { turnCompletedAt: card._miraTurnCompletedAt,
           turnElapsedMs: card._miraTurnElapsedMs, turnElapsedApproximate: card._miraTurnElapsedApproximate,
-          turnCostEstimate: card._miraTurnCostEstimate };
+          turnCostEstimate: card._miraTurnCostEstimate, turnOutputRate: card._miraTurnOutputRate };
       }
     }
     return turnKnowledge.get(turnId);

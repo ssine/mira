@@ -483,3 +483,36 @@ test("each Claude item records the Node and working directory it was written on"
  const viaRuntime=runtime.trace({runtimeNodeId:"node-2",cwd:"/session"},"turn").trace.find(item=>item.key==="claude:b:0");
  assert.deepEqual(viaRuntime.sourceContext,{nodeId:"node-2",cwd:"/work/repo"});
 });
+
+test("a finished turn reports its output rate outside tool execution, only when the whole turn is loaded", async () => {
+ const { formatOutputRate } = await import("../server/public/trace-activity.js");
+ const at=second=>`2026-11-01T00:00:${String(second).padStart(2,"0")}.000Z`;
+ const turn=[
+ {type:"mira_user",text:"go"},
+ {type:"assistant",uuid:"a1",timestamp:at(10),message:{id:"m1",content:[{type:"tool_use",id:"t1",name:"Bash",input:{}},{type:"tool_use",id:"t2",name:"Bash",input:{}}]}},
+ {type:"user",timestamp:at(30),message:{content:[{type:"tool_result",tool_use_id:"t1",content:"one"}]}},
+ {type:"user",timestamp:at(40),message:{content:[{type:"tool_result",tool_use_id:"t2",content:"two"}]}},
+ {type:"assistant",uuid:"a2",timestamp:at(50),message:{id:"m2",content:[{type:"text",text:"done"}]}},
+ {type:"result",duration_ms:50000,usage:{output_tokens:1000}}
+ ].map((payload,seq)=>({seq,payload,turnId:"turn"}));
+ const reply=rows=>claudeTrace(rows).trace.find(item=>item.kind==="assistant"&&item.body);
+ // Two overlapping tools cover 30 s of the 50 s turn once.
+ assert.deepEqual(reply(turn).turnOutputRate,{outputTokens:1000,activeMs:20000});
+ assert.equal(formatOutputRate(reply(turn).turnOutputRate),"50 tok/s");
+ // A page that starts inside the turn cannot know its tool time.
+ assert.equal(reply(turn.slice(2)).turnOutputRate,undefined);
+ assert.equal(reply([...turn.slice(0,5),{seq:9,turnId:"turn",payload:{type:"result",duration_ms:50000}}]).turnOutputRate,undefined);
+ // A steered turn has one result per SDK turn: the rate follows the latest
+ // result and only subtracts tools that ran since the previous one.
+ const steered=[...turn,
+ {type:"assistant",uuid:"a3",timestamp:at(52),message:{id:"m3",content:[{type:"tool_use",id:"t3",name:"Bash",input:{}}]}},
+ {type:"user",timestamp:at(56),message:{content:[{type:"tool_result",tool_use_id:"t3",content:"three"}]}},
+ {type:"assistant",uuid:"a4",timestamp:at(58),message:{id:"m4",content:[{type:"text",text:"more"}]}},
+ {type:"result",duration_ms:8000,usage:{output_tokens:100}}
+ ].map((row,seq)=>row.payload?{...row,seq}:{seq,payload:row,turnId:"turn"});
+ const rated=claudeTrace(steered).trace.filter(item=>item.turnOutputRate);
+ assert.deepEqual(rated.map(item=>[item.body,item.turnOutputRate]),[["more",{outputTokens:100,activeMs:4000}]]);
+ assert.equal(formatOutputRate({outputTokens:1234,activeMs:10000}),"123 tok/s");
+ assert.equal(formatOutputRate({outputTokens:55,activeMs:10000}),"5.5 tok/s");
+ for (const rate of [null,{outputTokens:0,activeMs:5000},{outputTokens:10,activeMs:900}]) assert.equal(formatOutputRate(rate),"");
+});

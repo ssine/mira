@@ -53,6 +53,16 @@ export function formatActivityDuration(milliseconds) {
   return seconds < 60 ? `${Number(seconds.toFixed(1))} 秒` : `${Math.floor(seconds / 60)} 分 ${Math.floor(seconds % 60)} 秒`;
 }
 
+// End-to-end output rate of a turn: reported output tokens over the time the
+// turn spent outside tool execution (queueing, retries and reasoning included).
+// A span under a second is too short to state a rate.
+export function formatOutputRate(rate) {
+  const tokens = rate?.outputTokens, milliseconds = rate?.activeMs;
+  if (!(Number.isFinite(tokens) && tokens > 0 && Number.isFinite(milliseconds) && milliseconds >= 1000)) return "";
+  const value = tokens / (milliseconds / 1000);
+  return `${value >= 100 ? Math.round(value) : Number(value.toFixed(1))} tok/s`;
+}
+
 const traceClockFormatter = new Intl.DateTimeFormat("zh-CN", {
   hour: "2-digit", minute: "2-digit", second: "2-digit", hour12: false,
 });

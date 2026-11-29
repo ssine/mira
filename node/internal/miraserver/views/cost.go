@@ -40,8 +40,11 @@ var modelPrices = map[string]modelPrice{
 type costTotals struct {
 	observed, long                 bool
 	priced, unpriced, longRequests int64
-	models, reasons                []string
-	input, cached, write, output   big.Int
+	// outputTokens sums each request's reported output (reasoning included),
+	// whether or not the model has a price.
+	outputTokens                 int64
+	models, reasons              []string
+	input, cached, write, output big.Int
 }
 
 type CostProjection struct {
@@ -316,6 +319,10 @@ func ApplyCostRecord(state *CostProjection, record map[string]any, threadID stri
 	if equalCounts(last, [4]int64{}) {
 		return
 	}
+	state.outputTokens += last[3]
+	if turn != nil {
+		turn.outputTokens += last[3]
+	}
 	price, ok := priceUsage(state.model, last)
 	if !ok {
 		state.unpriced++
@@ -588,11 +595,13 @@ func (service *Service) GetTurnCosts(ctx context.Context, storeID string, thread
 			missing = append(missing, id)
 		}
 	}
+	var targetedTurns *CostProjection
 	if len(missing) > 0 {
 		targeted := NewCostProjection(thread.ForkedFromID != nil, missing)
 		if err := service.applyCostRows(ctx, storeID, thread, targeted, 0); err != nil {
 			return nil, err
 		}
+		targetedTurns = targeted
 		for id, estimate := range TurnCostEstimates(targeted) {
 			estimates[id] = estimate
 		}
@@ -603,5 +612,6 @@ func (service *Service) GetTurnCosts(ctx context.Context, storeID string, thread
 			result[id] = estimate
 		}
 	}
+	service.attachOutputRates(ctx, storeID, thread, result, state, targetedTurns)
 	return result, nil
 }
