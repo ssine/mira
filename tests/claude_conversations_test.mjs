@@ -4,6 +4,7 @@ import fs from "node:fs/promises";
 import vm from "node:vm";
 import { claudeTrace, ClaudeRuntime, claudeHistoryAcknowledgementRequired } from "../server/public/claude.js";
 import { conversationPageReader } from "../server/public/conversation-pages.js";
+import { isNativeEngine } from "../server/public/engines.js";
 import { accountGroups, accountNode } from "../server/public/codex-accounts.js";
 import { AccountSpend } from "../server/public/account-spend.js";
 
@@ -78,16 +79,18 @@ test("confirmed worker exit explains incomplete history in the transcript", () =
  assert.match(view.trace[0].body,/未收到完整的结束记录/);
 });
 
-test("reloading an unknown Claude turn retains its input reservation", async () => {
+test("reloading an unknown Claude or Antigravity turn retains its input reservation", async () => {
  const app=await fs.readFile(new URL("../server/public/app.js",import.meta.url),"utf8");
  const start=app.indexOf("function acceptThreadActivity(");
  const agent={persistedActivity:new Map(),activeTurns:new Map(),turnThreads:new Map(),threads:[]};
- const context=vm.createContext({agent,acceptThreadTokenUsage(){},rememberThreadCost(){},
+ const context=vm.createContext({agent,isNativeEngine,acceptThreadTokenUsage(){},rememberThreadCost(){},
   $:()=>({querySelector:()=>null}),threadActivity:id=>agent.persistedActivity.get(id)});
  vm.runInContext(app.slice(start,app.indexOf("\nfunction renderThreadStates",start)),context);
  context.acceptThreadActivity({threadId:"claude",engine:"claude",activity:{state:"unknown",turnId:"turn",generation:1,itemCount:5}});
  assert.equal(agent.activeTurns.get("claude"),"turn");
  assert.equal(agent.persistedActivity.get("claude").state,"unknown");
+ context.acceptThreadActivity({threadId:"agy",engine:"antigravity",activity:{state:"unknown",turnId:"agy-turn",generation:1,itemCount:5}});
+ assert.equal(agent.activeTurns.get("agy"),"agy-turn");
  context.acceptThreadActivity({threadId:"codex",engine:"codex",activity:{state:"unknown",turnId:"other",generation:1,itemCount:5}});
  assert.equal(agent.activeTurns.has("codex"),false);
 });
@@ -183,16 +186,16 @@ test("a child message ending between parent deltas does not clear the parent str
 test("mixed pagination keeps both cursors, all projects, and does not restart an exhausted engine", async () => {
  const calls=[];
  const reader=conversationPageReader(async url=>{
-  const u=new URL(url,"https://example.test"),engine=u.pathname.includes("claude")?"claude":"codex",cursor=u.searchParams.get("cursor");calls.push([engine,cursor]);
-  return {paged:true,projects:[{key:"same",count:engine==="claude"?70:2}],data:[{threadId:engine+(cursor||"head"),updatedAt:"2026-01-01"}],nextCursor:engine==="claude"&&!cursor?"next":null};
+  const u=new URL(url,"https://example.test"),engine=u.pathname.split("/")[2],cursor=u.searchParams.get("cursor");calls.push([engine,cursor]);
+  return {paged:true,projects:[{key:"same",count:engine==="claude"?70:engine==="antigravity"?3:2}],data:[{threadId:engine+(cursor||"head"),updatedAt:"2026-01-01"}],nextCursor:engine==="claude"&&!cursor?"next":null};
  },()=>"claude");
- const first=await reader(new URLSearchParams({view:"roots"}));assert.equal(first.projects[0].count,72);assert.equal(first.data.length,2);
- const second=await reader(new URLSearchParams({view:"roots",cursor:first.nextCursor}));assert.deepEqual(second.data.map(x=>x.threadId),["claudenext"]);assert.equal(second.nextCursor,null);assert.equal(second.projects[0].count,72);
- assert.deepEqual(calls,[["codex",null],["claude",null],["claude","next"]]);
+ const first=await reader(new URLSearchParams({view:"roots"}));assert.equal(first.projects[0].count,75);assert.equal(first.data.length,3);
+ const second=await reader(new URLSearchParams({view:"roots",cursor:first.nextCursor}));assert.deepEqual(second.data.map(x=>x.threadId),["claudenext"]);assert.equal(second.nextCursor,null);assert.equal(second.projects[0].count,75);
+ assert.deepEqual(calls,[["codex",null],["claude",null],["antigravity",null],["claude","next"]]);
 });
 
 test("project directories are ordered by latest activity across engines", async () => {
- const reader=conversationPageReader(async url=>url.startsWith("/v1/claude/")
+ const reader=conversationPageReader(async url=>url.startsWith("/v1/antigravity/") ? {} : url.startsWith("/v1/claude/")
   ?{paged:true,data:[],projects:[{key:"claude-only",count:1,updatedAt:"2026-10-01T09:00:00Z"},{key:"shared",count:1,updatedAt:"2026-10-01T08:00:00Z"}]}
   :{paged:true,data:[],projects:[{key:"shared",count:2,updatedAt:"2026-09-30T00:00:00Z"},{key:"codex-only",count:1,updatedAt:"2026-10-01T08:30:00Z"}]},()=>"codex");
  const page=await reader(new URLSearchParams({view:"roots"}));
@@ -248,6 +251,7 @@ test("reconciled Claude fallback uses the refreshed history acknowledgement", as
   claudeHistoryAcknowledgementRequired,$:()=>({checked:false,focus(){focused=true;}}),
   selectedAccountNode(){assert.fail("must not start another turn before acknowledgement");},
  });
+ context.nativeRuntime = () => context.claudeRuntime; context.conversationEngine = () => "claude";
  vm.runInContext(app.slice(start,app.indexOf('\n$("#claudeReconcile")',start)),context);
  await assert.rejects(context.sendClaudeMessage("draft",[],{}),/已知晓，使用已保存的记录继续/);
  assert.equal(focused,true);
@@ -292,6 +296,7 @@ test("Claude rejected input only falls back after verified completion", async ()
    async loadClaudeTranscript(){reloads++;},setTimeout:(callback,delay)=>{clock+=delay;callback();},
    Date:{now:()=>clock},
   });
+  context.nativeRuntime = () => context.claudeRuntime;
   vm.runInContext(source,context);
   const sending=context.steerClaudeTurn({threadId:"s",sessionId:"s"},"draft",[],{});
   if(["finished","recovered","slow_probe","unknown_then_finished"].includes(scenario)) {
@@ -323,6 +328,7 @@ test("sending or reselecting during a native history read starts a fresh poll", 
  const reads=[],timers=[];
  const context=vm.createContext({agent:{threadId:"s",selectionEpoch:1,threads:[{threadId:"s"}],activeTurns:new Map()},claudeHistoryJob:null,claudePollTimer:null,claudeLive:null,
   claudeRuntime:{history:()=>new Promise(resolve=>reads.push(resolve))},clearTimeout(){},setTimeout:callback=>timers.push(callback),document:{body:{dataset:{view:"agentView"}}}});
+ context.nativeRuntime = () => context.claudeRuntime;
  vm.runInContext(app.slice(start,app.indexOf("\nfunction claudeQuestionForm",start)),context);
  const old=context.loadClaudeTranscript("s");
  context.agent.selectionEpoch++;
@@ -515,4 +521,30 @@ test("a finished turn reports its output rate outside tool execution, only when 
  assert.equal(formatOutputRate({outputTokens:1234,activeMs:10000}),"123 tok/s");
  assert.equal(formatOutputRate({outputTokens:55,activeMs:10000}),"5.5 tok/s");
  for (const rate of [null,{outputTokens:0,activeMs:5000},{outputTokens:10,activeMs:900}]) assert.equal(formatOutputRate(rate),"");
+});
+
+test("Antigravity preserves account identity, streamed replies, ACP tools and questions", async () => {
+  const node = { nodeId: "n", codexAccounts: [{ nodeAccountId:"c", name:"same" }],
+    claudeAccounts: [{ engine:"claude", nodeAccountId:"l", name:"same" }],
+    antigravityAccounts: [{ engine:"antigravity", nodeAccountId:"a", name:"same", authType:"google" }] };
+  assert.equal(accountNode(node,"a").engine, "antigravity");
+  assert.equal(accountGroups([node]).length, 3);
+  const acp = update => ({ type:"acp", update });
+  const events = [{ type:"user",text:"hello" },
+    acp({sessionUpdate:"agent_message_chunk",content:{type:"text",text:"one"}}),
+    acp({sessionUpdate:"agent_message_chunk",content:{type:"text",text:" two"}}),
+    acp({sessionUpdate:"tool_call",toolCallId:"f",title:"Edit",rawInput:{path:"a"}}),
+    acp({sessionUpdate:"tool_call_update",toolCallId:"f",status:"completed",content:[{type:"diff",path:"a",oldText:"before",newText:"after"}]}),
+    {type:"question",questionId:"q",method:"session/request_permission",params:{options:[{optionId:"allow",name:"Allow once"}]}}];
+  const rows=events.map((payload,i)=>({payload,seq:i+1,turnId:"t"}));
+  const runtime=new ClaudeRuntime(async url=>{
+    assert.match(url,/^\/v1\/antigravity\/sessions\/s\/events\?/);
+    return {data:rows,cursor:rows.length,more:false,session:{activeTurn:"t"}};
+  },"antigravity");
+  const {trace,questions}=await runtime.history({threadId:"s",sessionId:"s"});
+  assert.equal(trace[1].body,"one two");
+  assert.equal(trace[1].rowSeq,2);
+  assert.equal(trace.filter(i=>i.title==="Edit").length,1);
+  assert.match(trace[2].body,/before[\s\S]*after/);
+  assert.equal(questions.get("q").questions[0].options[0].value,"allow");
 });

@@ -14,6 +14,8 @@ import (
 
 func accountEgressTable(engine string) (string, bool) {
 	switch engine {
+	case "antigravity":
+		return "mira_agy_accounts", true
 	case "claude":
 		return "mira_claude_accounts", true
 	case "codex":

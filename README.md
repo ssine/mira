@@ -6,6 +6,8 @@ Mira 把 Windows、WSL、Linux、NAS 和 Android 组织成一个由用户批准�
 顺序和热历史；可选的对象存储只保存不可变、按哈希校验的冷历史正文（见
 [冷历史](docs/cold-history.md)）。
 
+1.0.142 接入 Google Antigravity CLI。在「Agent 账号」选择「Google 账号登录」，即可使用个人账号的 Google AI Pro 或 Ultra 订阅。也支持 Gemini API key。保存后在共用会话页选择该账号。AGY 托管会话由 PostgreSQL 保存，每轮从独立运行目录执行和恢复。需要支持此功能的 Server 与执行 Node，数据库迁移为 schema 53。[Antigravity 会话协议](protocol/antigravity-sessions-v1.md)
+
 1.0.141 开新对话更快：`Alt+N` 进入新对话并聚焦输入框，`Ctrl+K` 聚焦对话搜索，Mira 菜单里也有“新对话”。输入第一条消息时，输入框上方列出最多三个候选目录（附理由，`Alt+1`–`Alt+3` 切换）和可能在接续的旧对话；匹配只用关键词，不经模型，消息原样发出。相似对话足够集中时才自动换目录，手动选过后不再变。新对话跟随本机最近一次发消息所用的账号。详见 [新对话](docs/new-conversation.md)。需升级 Server；无数据库迁移。
 
 1.0.140 默认 Codex 运行时升到 `0.170.0-mira.2`：模型返回容量不足（`ServerOverloaded`）时在同一轮内按 30 秒、60 秒、120 秒、300 秒退避重试，服务端给出更短的 `Retry-After` 时以其为准，仍最多 5 次；其他限流与网络重试策略不变。升级 Node 后托管 App Server 在账号空闲时换用新运行时；显式指定 `codexPath` 的账号需手动切换。无数据库迁移。
@@ -271,13 +273,13 @@ Supervisor 和 Web 已合并进同一个原生 Mira 镜像，运行时不需要 
 Linux（也适用于 WSL，支持 amd64/arm64）：
 
 ```sh
-curl -fsSL https://raw.githubusercontent.com/ssine/mira/main/scripts/install.sh | sh -s -- --role node --server https://mira.example.com --version 1.0.141
+curl -fsSL https://raw.githubusercontent.com/ssine/mira/main/scripts/install.sh | sh -s -- --role node --server https://mira.example.com --version 1.0.142
 ```
 
 Windows x64（在管理员 PowerShell 中运行）：
 
 ```powershell
-powershell.exe -NoProfile -ExecutionPolicy Bypass -Command "& ([scriptblock]::Create((irm 'https://raw.githubusercontent.com/ssine/mira/main/scripts/install.ps1'))) -Role node -Server 'https://mira.example.com' -Version '1.0.141'"
+powershell.exe -NoProfile -ExecutionPolicy Bypass -Command "& ([scriptblock]::Create((irm 'https://raw.githubusercontent.com/ssine/mira/main/scripts/install.ps1'))) -Role node -Server 'https://mira.example.com' -Version '1.0.142'"
 ```
 
 命令会下载并校验指定 Release、安装并启动 Node，然后向 Server 提交注册申请。显式版本可以避免查询

@@ -160,7 +160,7 @@ func (service *Service) SearchConversations(ctx context.Context, storeID string,
 		}
 		rows, err := tx.Query(ctx, `SELECT m.engine,m.thread_id,m.generation,m.item_seq,m.role,m.body,m.recorded_at
 		  FROM mira_conversation_messages m
-		  WHERE (m.engine='claude' OR m.store_id=$1) AND (`+strings.Join(bodyClauses, joiner)+`)`+filters+`
+		  WHERE (m.engine IN ('claude','antigravity') OR m.store_id=$1) AND (`+strings.Join(bodyClauses, joiner)+`)`+filters+`
 		  ORDER BY m.recorded_at DESC NULLS LAST LIMIT $2`, args...)
 		if err != nil {
 			return err
@@ -199,7 +199,7 @@ func (service *Service) SearchConversations(ctx context.Context, storeID string,
 		truncated = scanned == searchHitScan
 		// Titles: Codex renames live in state entries; Claude sessions carry theirs.
 		// Titles carry no time, so a date-bounded search matches messages only.
-		titleEngines := []string{"codex", "claude"}
+		titleEngines := []string{"codex", "claude", "antigravity"}
 		if options.Engine != "" {
 			titleEngines = []string{options.Engine}
 		}
@@ -217,7 +217,8 @@ func (service *Service) SearchConversations(ctx context.Context, storeID string,
 		    WHERE p.store_id=$1 AND 'codex'=ANY($3::text[])) t WHERE `+strings.Join(titleClauses, joiner)+`
 		  UNION ALL
 		  SELECT 'claude',t.session_id::text,1 FROM mira_claude_sessions t WHERE 'claude'=ANY($3::text[]) AND (`+strings.Join(titleClauses, joiner)+`)
-		  LIMIT $2`, titleArgs...)
+		  UNION ALL SELECT 'antigravity',t.id::text,1 FROM mira_agy_sessions t WHERE 'antigravity'=ANY($3::text[]) AND (`+strings.Join(titleClauses, joiner)+`)
+          LIMIT $2`, titleArgs...)
 		if err != nil {
 			return err
 		}
@@ -279,10 +280,12 @@ func (service *Service) SearchConversations(ctx context.Context, storeID string,
 // describeSearchResults fills titles, archive state and root conversations,
 // and leaves RootThreadID empty for deleted threads or stale generations.
 func (service *Service) describeSearchResults(ctx context.Context, tx pgx.Tx, storeID string, results map[string]*searchResult) error {
-	codexIDs, claudeIDs := []string{}, []string{}
+	var codexIDs, claudeIDs, agyIDs []string
 	for _, result := range results {
 		if result.Engine == "codex" {
 			codexIDs = append(codexIDs, result.ThreadID)
+		} else if result.Engine == "antigravity" {
+			agyIDs = append(agyIDs, result.ThreadID)
 		} else {
 			claudeIDs = append(claudeIDs, result.ThreadID)
 		}
@@ -324,6 +327,29 @@ func (service *Service) describeSearchResults(ctx context.Context, tx pgx.Tx, st
 		rows.Close()
 		if err := rows.Err(); err != nil {
 			return err
+		}
+	}
+	if len(agyIDs) > 0 {
+		rows, e := tx.Query(ctx, `SELECT id::text,title,archived FROM mira_agy_sessions WHERE id::text=ANY($1::text[])`, agyIDs)
+		if e != nil {
+			return e
+		}
+		for rows.Next() {
+			var id, title string
+			var archived bool
+			if e = rows.Scan(&id, &title, &archived); e != nil {
+				rows.Close()
+				return e
+			}
+			r := results["antigravity:"+id]
+			r.RootThreadID = id
+			r.RootTitle = &title
+			r.Title = &title
+			r.Archived = archived
+		}
+		rows.Close()
+		if e = rows.Err(); e != nil {
+			return e
 		}
 	}
 	if len(claudeIDs) > 0 {

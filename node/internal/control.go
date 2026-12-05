@@ -16,6 +16,7 @@ import (
 
 	"github.com/gorilla/websocket"
 	"github.com/ssine/mira/node/internal/accountegress"
+	"github.com/ssine/mira/node/internal/antigravity"
 	"github.com/ssine/mira/node/internal/clauderuntime"
 	"github.com/ssine/mira/node/internal/transport"
 )
@@ -24,6 +25,7 @@ type controlClient struct {
 	notificationMu    sync.Mutex
 	egress            *accountegress.Manager
 	claude            *clauderuntime.Manager
+	agy               *antigravity.Manager
 	desktop           *desktopStatus
 	configuration     config
 	endpoints         *serverEndpointSelector
@@ -123,6 +125,7 @@ func newControlClient(configuration config, runtimeValue *capabilityRuntime) *co
 		tunnelAccounts: make(map[string]appServerTunnelAccount),
 		sshWorkers:     make(map[string]context.CancelFunc),
 	}
+	client.agy = antigravity.New(filepath.Dir(configuration.IdentityFile), client.egress)
 	client.claude = clauderuntime.NewWithEgress(filepath.Dir(configuration.IdentityFile), client.egress)
 	// The Node is the single renewer of its subscription logins.
 	client.claude.StartLoginKeeper(Log)
@@ -591,12 +594,16 @@ func (client *controlClient) handleMessage(ctx context.Context, message controlM
 				if err = json.Unmarshal(message.Params, &params); err == nil {
 					result, err = client.handleAccountEgress(params)
 				}
-			} else if message.Capability == "claude" {
+			} else if message.Capability == "claude" || message.Capability == "antigravity" {
 				var params map[string]any
 				if err = json.Unmarshal(message.Params, &params); err == nil {
 					params["endpoint"] = client.endpoints.endpoint(ctx)
 					params["credential"] = client.token
-					result, err = client.claude.Call(params)
+					if message.Capability == "antigravity" {
+						result, err = client.agy.Call(ctx, params)
+					} else {
+						result, err = client.claude.Call(params)
+					}
 				}
 			} else {
 				result, err = client.runtime.execute(ctx, message.Capability, message.Params)
@@ -820,6 +827,9 @@ func (client *controlClient) closeTunnels() {
 }
 
 func (client *controlClient) close() {
+	if client.agy != nil {
+		client.agy.Close()
+	}
 	if client.claude != nil {
 		client.claude.Close()
 	}

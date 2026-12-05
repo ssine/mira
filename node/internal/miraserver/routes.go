@@ -13,6 +13,9 @@ import (
 
 func (server *Server) route(ctx context.Context, response http.ResponseWriter, request *http.Request) error {
 	path := request.URL.Path
+	if strings.HasPrefix(path, "/v1/antigravity/") {
+		return server.routeAntigravity(ctx, response, request)
+	}
 	if strings.HasPrefix(path, "/v1/files/") || path == "/v1/file-previews" || strings.HasPrefix(path, "/v1/file-previews/") {
 		return server.fileRoutes(response, request)
 	}

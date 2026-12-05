@@ -51,7 +51,7 @@ func (client *cliClient) runConversationSearch(ctx context.Context, args []strin
 	flags := flag.NewFlagSet("conversation search", flag.ContinueOnError)
 	flags.SetOutput(io.Discard)
 	anyTerm := flags.Bool("any", false, "match conversations containing any term instead of all terms")
-	engine := flags.String("engine", "", "codex or claude")
+	engine := flags.String("engine", "", "codex, claude or antigravity")
 	archived := flags.String("archived", "include", "include, exclude or only")
 	since := flags.String("since", "", "only messages since YYYY-MM-DD or an RFC 3339 time")
 	limit := flags.Int("limit", 20, "conversations to return (1-100)")
@@ -74,8 +74,8 @@ func (client *cliClient) runConversationSearch(ctx context.Context, args []strin
 	if *limit < 1 || *limit > 100 {
 		return nil, fmt.Errorf("--limit must be between 1 and 100")
 	}
-	if *engine != "" && *engine != "codex" && *engine != "claude" {
-		return nil, fmt.Errorf("--engine must be codex or claude")
+	if *engine != "" && *engine != "codex" && *engine != "claude" && *engine != "antigravity" {
+		return nil, fmt.Errorf("--engine must be codex, claude or antigravity")
 	}
 	if *archived != "include" && *archived != "exclude" && *archived != "only" {
 		return nil, fmt.Errorf("--archived must be include, exclude or only")

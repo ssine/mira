@@ -1,3 +1,4 @@
+import { engineLabel } from "./engines.js";
 // Directory candidates and likely continuations for the draft of a new
 // conversation. The Server matches the draft against earlier root
 // conversations (lexical, no model); this module orders the directories,
@@ -182,7 +183,7 @@ export class NewConversationSuggestions {
       others: context.projects.filter(project => context.usable(project) && !candidates.some(candidate => candidate.project.key === project.key))
         .map(project => ({ key: project.key, ...context.describe(project) })),
       continuations: (this.text ? this.hits.slice(0, continuationLimit) : []).map(hit => ({ threadId: hit.threadId, title: hit.title || "未命名对话",
-        meta: [hit.project ? context.describe(hit.project).name : "", hit.engine === "claude" ? "Claude" : "Codex", relativeTime(hit.updatedAt)].filter(Boolean).join(" · ") })),
+        meta: [hit.project ? context.describe(hit.project).name : "", engineLabel(hit.engine), relativeTime(hit.updatedAt)].filter(Boolean).join(" · ") })),
     };
     // Routine state refreshes call this often; repaint only when something
     // shown has changed, so an open directory menu or hover is left alone.

@@ -1,11 +1,12 @@
+import { engineLabel, isNativeEngine } from "./engines.js";
 import { weeklyQuota } from "./account-quota.js";
 import { compareThreadsByRecency } from "./thread-list.js";
 
 export function accountNode(node, bindingId = "") {
   if (!node) return null;
   if (bindingId === "claude-default") return { ...node, engine: "claude", nodeAccountId: "", accountName: "Node 默认配置", reportedAppServer: { status: "ready" } };
-  const claude = (node.claudeAccounts || []).find(a => a.nodeAccountId === bindingId);
-  if (claude) return { ...node, engine: "claude", nodeAccountId: claude.nodeAccountId, accountName: claude.name, accountRevision: claude.credentialRevision, authType: claude.authType,
+  const claude = [...(node.claudeAccounts || []), ...(node.antigravityAccounts || [])].find(a => a.nodeAccountId === bindingId);
+  if (claude) return { ...node, engine: claude.engine || "claude", nodeAccountId: claude.nodeAccountId, accountName: claude.name, accountRevision: claude.credentialRevision, authType: claude.authType,
     reportedAppServer: claude.reportedAppServer, accountSnapshot: null };
   const account = (node.codexAccounts ?? []).find(value => bindingId ? value.nodeAccountId === bindingId : value.isDefault);
   if (account?.deletedAt) return null;
@@ -20,7 +21,7 @@ export function accountGroups(nodes) {
   const groups = new Map();
   for (const node of nodes) {
     if (node.approvalStatus && node.approvalStatus !== "approved") continue;
-    for (const account of [...(node.codexAccounts ?? []), ...(node.claudeAccounts ?? [])]) {
+    for (const account of [...(node.codexAccounts ?? []), ...(node.claudeAccounts ?? []), ...(node.antigravityAccounts ?? [])]) {
       if (account.deletedAt) continue;
       const name = account.name?.trim();
       if (!name) continue;
@@ -85,7 +86,7 @@ export class CodexAccounts {
   }
 
   setNodes(nodes) {
-    this.nodes = nodes.filter(node => node.capabilities?.appServer || node.capabilities?.claudeAccountsV1);
+    this.nodes = nodes.filter(node => node.capabilities?.appServer || node.capabilities?.claudeAccountsV1 || node.capabilities?.antigravityRuntimeV1);
     const previous = this.filter.value;
     this.filter.replaceChildren(new Option("全部节点", ""), ...this.nodes.map(node => new Option(node.displayName || node.hostname, node.nodeId)));
     this.filter.value = this.nodes.some(node => node.nodeId === previous) ? previous : "";
@@ -100,13 +101,13 @@ export class CodexAccounts {
     const list = this.root.querySelector("[data-accounts-list]"); list.replaceChildren();
     for (const node of this.nodes) {
       if (this.filter.value && this.filter.value !== node.nodeId) continue;
-      for (const account of [...(node.codexAccounts ?? []), ...(node.claudeAccounts ?? [])]) {
+      for (const account of [...(node.codexAccounts ?? []), ...(node.claudeAccounts ?? []), ...(node.antigravityAccounts ?? [])]) {
         if (account.deletedAt) continue;
         const row = el("button", "", "codex-account-row"); row.type = "button";
-        const identity = el("span"); identity.append(el("strong", account.name), el("small", `${node.displayName || node.hostname} · ${account.engine === "claude" ? "Claude · " : "Codex · "}${account.reportedAppServer?.provider?.name || account.reportedAppServer?.provider?.id || account.provider || "待配置"}`));
+        const identity = el("span"); identity.append(el("strong", account.name), el("small", `${node.displayName || node.hostname} · ${engineLabel(account.engine) + " · "}${account.reportedAppServer?.provider?.name || account.reportedAppServer?.provider?.id || account.provider || "待配置"}`));
         const snapshot = account.snapshot, quota = weeklyQuota(snapshot?.limits);
         const custom = account.reportedAppServer?.provider?.id && account.reportedAppServer.provider.id !== "openai";
-        const usage = account.engine === "claude" ? account.authType === "subscription" ? "Claude.ai 订阅" : account.reportedAppServer?.provider?.model || "Claude API 账号" : custom ? "服务商未提供额度接口" : quota.remaining === null ? "尚无额度数据" : `周额度剩余 ${Number(quota.remaining.toFixed(1))}%`;
+        const usage = account.engine === "antigravity" ? account.authType === "google" ? "Google 登录" : "Gemini API key" : account.engine === "claude" ? account.authType === "subscription" ? "Claude.ai 订阅" : account.reportedAppServer?.provider?.model || "Claude API 账号" : custom ? "服务商未提供额度接口" : quota.remaining === null ? "尚无额度数据" : `周额度剩余 ${Number(quota.remaining.toFixed(1))}%`;
         const state = node.status !== "online" ? "节点离线" : stateLabel[account.reportedAppServer?.status] || "等待节点确认";
         const status = el("span"); status.append(el("span", usage), el("small", snapshot?.account?.email || state));
         row.append(identity, status, el("span", state, "muted")); row.addEventListener("click", () => this.edit(node, account)); list.append(row);
@@ -126,6 +127,7 @@ export class CodexAccounts {
     this.form.elements.node.disabled = Boolean(account);
     this.form.elements.name.value = account?.name || "";
     this.form.elements.mode.value = account?.isDefault || account?.desiredAppServer?.codexHome ? "adopt" : account?.authType === "providerConfig" ? "custom" : "chatgpt";
+    if (account?.engine === "antigravity") this.form.elements.mode.value = account.authType;
     if (account?.engine === "claude") this.form.elements.mode.value = account.authType === "subscription" ? "subscription" : account.provider || "anthropic";
     this.form.elements.mode.disabled = Boolean(account);
     this.form.elements.home.value = account?.desiredAppServer?.codexHome || account?.reportedAppServer?.codexHome || "";
@@ -144,56 +146,61 @@ export class CodexAccounts {
     this.form.elements.egressServer.value = egress.server || "";
     this.form.elements.egressPort.value = egress.port || "";
     this.form.elements.egressUsername.value = egress.username || "";
-    this.form.elements.egressProfile.value = egress.profile || (account?.engine === "claude" ? "claude" : account?.authType === "providerConfig" ? "mafia" : "openai");
+    this.form.elements.egressProfile.value = egress.profile || (account?.engine === "antigravity" ? "google" : account?.engine === "claude" ? "claude" : account?.authType === "providerConfig" ? "mafia" : "openai");
     this.dialog.querySelector("[data-account-egress-status]").textContent = account?.egressConfigured ? "节点已配置托管出口；密码留空会保留。" : "尚未配置托管出口。";
     this.dialog.querySelector("[data-account-egress]").hidden = !node?.capabilities?.accountEgressV1;
     this.egressChanged();
     this.dialog.querySelector("[data-account-actions]").hidden = !account;
-    this.dialog.querySelector("[data-account-title]").textContent = `${account ? "管理" : "添加"} ${account?.engine === "claude" ? "Claude" : "Codex"} 账号`;
+    this.dialog.querySelector("[data-account-title]").textContent = `${account ? "管理" : "添加"} ${engineLabel(account?.engine)} 账号`;
     const provider = account?.reportedAppServer?.provider;
     this.dialog.querySelector("[data-account-profile]").textContent = account ? [stateLabel[account.reportedAppServer?.status] || "等待节点确认", provider?.id, provider?.credentialSource && `凭据来源：${provider.credentialSource}`, provider?.missingEnvironment?.length ? `缺少变量：${provider.missingEnvironment.join(", ")}` : "", account.reportedAppServer?.lastError].filter(Boolean).join(" · ") : "";
     this.modeChanged(); this.dialog.showModal();
   }
 
   engineChanged() {
+    if (!this.current) { this.form.elements.claudeModel.value = ""; this.form.elements.baseUrl.value = ""; this.clearSecrets(); }
+    const agy = this.form.elements.engine.value === "antigravity";
     const claude = this.form.elements.engine.value === "claude", selected = this.form.elements.node.value;
-    this.form.elements.node.replaceChildren(...this.nodes.filter(node => node.capabilities?.[claude ? "claudeAccountsV1" : "codexAccountsV1"]).map(node => new Option(node.displayName || node.hostname, node.nodeId)));
+    this.form.elements.node.replaceChildren(...this.nodes.filter(node => node.capabilities?.[agy ? "antigravityRuntimeV1" : claude ? "claudeAccountsV1" : "codexAccountsV1"]).map(node => new Option(node.displayName || node.hostname, node.nodeId)));
     if ([...this.form.elements.node.options].some(option => option.value === selected)) this.form.elements.node.value = selected;
-    this.form.elements.mode.replaceChildren(...(claude ? [["subscription", "Claude.ai 订阅（官方 OAuth）"], ["anthropic", "Anthropic / Messages API"], ["bedrock", "Amazon Bedrock / AWS 透传"]] : [["chatgpt", "ChatGPT / OpenAI API Key"], ["custom", "自定义 Responses 服务商"], ["adopt", "接管已有 Codex 配置"]]).map(([value, label]) => new Option(label, value)));
-    this.form.elements.egressProfile.value = claude ? "claude" : "openai";
-    this.dialog.querySelector("[data-account-title]").textContent = `添加 ${claude ? "Claude" : "Codex"} 账号`;
+    this.form.elements.mode.replaceChildren(...(agy ? [["api_key","Gemini API key"],["google","Google 账号登录"]] : claude ? [["subscription", "Claude.ai 订阅（官方 OAuth）"], ["anthropic", "Anthropic / Messages API"], ["bedrock", "Amazon Bedrock / AWS 透传"]] : [["chatgpt", "ChatGPT / OpenAI API Key"], ["custom", "自定义 Responses 服务商"], ["adopt", "接管已有 Codex 配置"]]).map(([value, label]) => new Option(label, value)));
+    this.form.elements.egressProfile.value = agy ? "google" : claude ? "claude" : "openai";
+    this.dialog.querySelector("[data-account-title]").textContent = `添加 ${engineLabel(this.form.elements.engine.value)} 账号`;
     this.modeChanged();
   }
 
   modeChanged() {
     const mode = this.form.elements.mode.value;
     const claude = this.form.elements.engine.value === "claude";
+    const agy = this.form.elements.engine.value === "antigravity";
+    const google = agy && mode === "google";
     const subscription = claude && mode === "subscription";
-    if (!this.current) this.form.elements.egressProfile.value = claude ? "claude" : mode === "chatgpt" ? "openai" : "mafia";
+    if (!this.current) this.form.elements.egressProfile.value = agy ? "google" : claude ? "claude" : mode === "chatgpt" ? "openai" : "mafia";
     this.dialog.querySelector("[data-account-home]").hidden = mode !== "adopt";
-    this.dialog.querySelector("[data-account-provider]").hidden = subscription || !claude && mode !== "custom";
+    this.dialog.querySelector("[data-account-provider]").hidden = subscription || google || !agy && !claude && mode !== "custom";
     this.dialog.querySelector("[data-account-login-email]").hidden = !subscription;
     this.dialog.querySelector("[data-account-period-end]").hidden = !subscription;
-    this.dialog.querySelector("[data-account-api-key]").hidden = subscription;
+    this.dialog.querySelector("[data-account-api-key]").hidden = subscription || google;
     this.form.elements.home.required = mode === "adopt";
     this.form.elements.baseUrl.required = claude && !subscription || mode === "custom";
     this.form.elements.loginEmail.required = subscription;
     this.form.elements.claudeModel.required = claude;
     if (subscription && !this.form.elements.claudeModel.value) this.form.elements.claudeModel.value = "opus";
     this.form.elements.region.required = claude && mode === "bedrock";
-    this.dialog.querySelector("[data-account-claude-model]").hidden = !claude;
+    this.dialog.querySelector("[data-account-claude-model]").hidden = !claude && !agy;
+    this.form.elements.claudeModel.placeholder = agy ? "使用账号默认模型" : "claude-opus-5-5";
     this.dialog.querySelector("[data-account-claude-effort]").hidden = !claude;
     this.dialog.querySelector("[data-account-region]").hidden = !claude || mode !== "bedrock";
-    this.dialog.querySelector("[data-account-environment]").hidden = claude;
-    this.dialog.querySelector("[data-account-start]").textContent = claude ? "启用" : "启动";
-    this.dialog.querySelector("[data-account-delete]").hidden = claude;
-    this.dialog.querySelector("[data-account-stop]").textContent = claude ? "停用" : "停止";
-    this.dialog.querySelector("[data-account-login]").textContent = subscription ? "登录 Claude.ai" : "登录";
+    this.dialog.querySelector("[data-account-environment]").hidden = claude || agy;
+    this.dialog.querySelector("[data-account-start]").textContent = claude || agy ? "启用" : "启动";
+    this.dialog.querySelector("[data-account-delete]").hidden = claude || agy;
+    this.dialog.querySelector("[data-account-stop]").textContent = claude || agy ? "停用" : "停止";
+    this.dialog.querySelector("[data-account-login]").textContent = google ? "登录 Google" : subscription ? "登录 Claude.ai" : "登录";
     const provider = this.current?.account.reportedAppServer?.provider?.id;
-    const custom = subscription ? false : claude || mode === "custom" || (provider && provider !== "openai");
+    const custom = subscription || google ? false : agy || claude || mode === "custom" || (provider && provider !== "openai");
     for (const action of ["login", "logout", "cancel-login"]) this.dialog.querySelector(`[data-account-${action}]`).hidden = custom;
-    this.dialog.querySelector("[data-account-clear-key]").hidden = subscription || !claude && mode !== "custom";
-    this.dialog.querySelector("[data-account-key-hint]").textContent = subscription ? "使用 Claude 官方 OAuth 登录；凭据只写入所选节点。" : claude || mode === "custom" ? "密钥只写入所选节点。留空保留已有密钥。" : mode === "adopt" ? "现有 config.toml 与凭据继续由原文件管理；环境设置可在下方补充。" : "使用 ChatGPT 登录，或填写 OpenAI API Key 后点击「登录」。";
+    this.dialog.querySelector("[data-account-clear-key]").hidden = subscription || google || !agy && !claude && mode !== "custom";
+    this.dialog.querySelector("[data-account-key-hint]").textContent = agy ? google ? "浏览器完成 Google 授权后，将回调地址或授权码粘贴到此处。" : "密钥只写入所选节点。留空保留已有密钥。" : subscription ? "使用 Claude 官方 OAuth 登录；凭据只写入所选节点。" : claude || mode === "custom" ? "密钥只写入所选节点。留空保留已有密钥。" : mode === "adopt" ? "现有 config.toml 与凭据继续由原文件管理；环境设置可在下方补充。" : "使用 ChatGPT 登录，或填写 OpenAI API Key 后点击「登录」。";
   }
 
   egressChanged() {
@@ -225,6 +232,7 @@ export class CodexAccounts {
   }
 
   async save() {
+    if (this.form.elements.engine.value === "antigravity") return this.saveAntigravity();
     if (this.form.elements.engine.value === "claude") return this.saveClaude();
     const fields = this.form.elements, mode = fields.mode.value;
     const body = { environmentFiles: lines(fields.environmentFiles.value), inheritEnv: lines(fields.inheritEnv.value) };
@@ -258,6 +266,31 @@ export class CodexAccounts {
     this.dialog.querySelector("[data-account-actions]").hidden = false;
     this.dialog.querySelector("[data-account-profile]").textContent = "配置已保存。启动账号后可查看额度或登录。";
     this.form.elements.node.disabled = this.form.elements.mode.disabled = this.form.elements.home.disabled = true;
+  }
+
+  async saveAntigravity() {
+    const fields = this.form.elements;
+    const nodeId = fields.node.value, name = fields.name.value.trim();
+    const accounts = "/v1/antigravity/accounts";
+    if (!this.current) {
+      const account = await this.api(accounts, { method: "POST", body: JSON.stringify({ nodeId, name, authType: fields.mode.value }) });
+      this.current = { node: { nodeId }, account };
+      fields.node.disabled = fields.mode.disabled = fields.engine.disabled = true;
+    }
+    const id = this.current.account.nodeAccountId;
+    if (this.current.account.name !== name) await this.api(`${accounts}/${id}`, { method: "PATCH", body: JSON.stringify({ name }) });
+    const config = { model: fields.claudeModel.value.trim(), baseUrl: fields.baseUrl.value.trim() };
+    if (fields.apiKey.value || fields.clearKey.checked) config.apiKey = fields.apiKey.value;
+    try {
+      await this.api(`${accounts}/${id}/configure`, { method: "POST", body: JSON.stringify(config) });
+      if (this.nodes.find(n => n.nodeId === nodeId)?.capabilities?.accountEgressV1) await this.saveEgress(nodeId, id);
+    } finally { this.clearSecrets(); }
+    await this.refresh();
+    const node = this.nodes.find(n => n.nodeId === nodeId);
+    const account = node?.antigravityAccounts?.find(a => a.nodeAccountId === id);
+    if (account) this.current = { node, account };
+    this.dialog.querySelector("[data-account-actions]").hidden = false;
+    this.dialog.querySelector("[data-account-profile]").textContent = fields.mode.value === "google" ? "账号已保存，可开始 Google 登录。" : "Gemini 账号已保存。";
   }
 
   async saveClaude() {
@@ -321,18 +354,18 @@ export class CodexAccounts {
       await this.api(this.endpoint(""), { method: "DELETE" });
       this.dialog.close(); this.current = null; await this.refresh(); this.notice("账号已删除，历史会话保留"); return;
     }
-    if (this.current.account.engine === "claude") {
-      if (this.current.account.authType === "subscription" && action === "login") {
+    if (isNativeEngine(this.current.account.engine)) {
+      if (["google","subscription"].includes(this.current.account.authType) && action === "login") {
         await this.startClaudeLogin(); return;
       }
-      if (this.current.account.authType === "subscription" && action === "logout") {
-        if (!confirm("退出此 Claude.ai 订阅账号？对话历史会保留。")) return;
-        await this.api(`/v1/claude/accounts/${this.current.account.nodeAccountId}/logout`, { method: "POST", body: "{}" });
-        await this.refresh(); this.notice("Claude 账号已退出"); return;
+      if (["google","subscription"].includes(this.current.account.authType) && action === "logout") {
+        if (!confirm("退出此账号？对话历史会保留。")) return;
+        await this.api(`/v1/${this.current.account.engine}/accounts/${this.current.account.nodeAccountId}/logout`, { method: "POST", body: "{}" });
+        await this.refresh(); this.notice("账号已退出"); return;
       }
       if (action !== "start" && action !== "stop") return;
-      await this.api(`/v1/claude/accounts/${this.current.account.nodeAccountId}`, { method: "PATCH", body: JSON.stringify({ enabled: action === "start" }) });
-      if (action === "start") await this.api(`/v1/claude/runtimes/${this.current.node.nodeId}/prepare`, { method: "POST", body: "{}" });
+      await this.api(`/v1/${this.current.account.engine}/accounts/${this.current.account.nodeAccountId}`, { method: "PATCH", body: JSON.stringify({ enabled: action === "start" }) });
+      if (action === "start") await this.api(`/v1/${this.current.account.engine}/runtimes/${this.current.node.nodeId}/prepare`, { method: "POST", body: "{}" });
       await this.refresh();
       this.dialog.querySelector("[data-account-profile]").textContent = action === "start" ? "账号已启用" : "账号已停用，历史会话保留";
       return;
@@ -358,27 +391,27 @@ export class CodexAccounts {
   }
 
   async waitForClaudeRuntime() {
-    const endpoint = `/v1/claude/runtimes/${this.current.node.nodeId}/status`;
+    const endpoint = `/v1/${this.current.account.engine}/runtimes/${this.current.node.nodeId}/status`;
     const deadline = Date.now() + 2 * 60_000;
     while (Date.now() < deadline) {
       const result = await this.api(endpoint, { method: "POST", body: "{}" });
       if (result.status === "ready") return;
-      if (result.status === "error") throw new Error(result.error || "Claude 运行环境准备失败");
+      if (result.status === "error") throw new Error(result.error || "运行环境准备失败");
       await new Promise(resolve => setTimeout(resolve, 1000));
     }
-    throw new Error("Claude 运行环境仍未准备完成，请稍后重试。");
+    throw new Error("运行环境仍未准备完成，请稍后重试。");
   }
 
   async startClaudeLogin() {
     const accountId = this.current.account.nodeAccountId;
-    await this.api(`/v1/claude/runtimes/${this.current.node.nodeId}/prepare`, { method: "POST", body: "{}" });
+    await this.api(`/v1/${this.current.account.engine}/runtimes/${this.current.node.nodeId}/prepare`, { method: "POST", body: "{}" });
     await this.waitForClaudeRuntime();
-    const result = await this.api(`/v1/claude/accounts/${accountId}/login`, { method: "POST", body: JSON.stringify({ email: this.form.elements.loginEmail.value.trim() }) });
+    const result = await this.api(`/v1/${this.current.account.engine}/accounts/${accountId}/login`, { method: "POST", body: JSON.stringify({ email: this.form.elements.loginEmail.value.trim() }) });
     this.login = {
-      type: "claude",
-      endpoint: `/v1/claude/accounts/${accountId}/login`,
-      cancel: `/v1/claude/accounts/${accountId}/login/cancel`,
-      complete: `/v1/claude/accounts/${accountId}/login/complete`,
+      type: this.current.account.engine,
+      endpoint: `/v1/${this.current.account.engine}/accounts/${accountId}/login`,
+      cancel: `/v1/${this.current.account.engine}/accounts/${accountId}/login/cancel`,
+      complete: `/v1/${this.current.account.engine}/accounts/${accountId}/login/complete`,
       id: result.sessionId,
     };
     this.renderClaudeLogin(result);
@@ -387,11 +420,11 @@ export class CodexAccounts {
 
   renderClaudeLogin(result) {
     const info = this.dialog.querySelector("[data-account-login-info]");
-    info.replaceChildren(el("p", "请在已配置美国代理的隔离浏览器中登录，然后粘贴回调页显示的授权码。"));
+    info.replaceChildren(el("p", "在浏览器中登录，然后粘贴回调页显示的授权码或地址。"));
     try {
       const url = new URL(result.verificationUrl);
       if (url.protocol === "https:") {
-        const link = el("a", "打开 Claude 登录页面 ↗");
+        const link = el("a", "打开登录页面 ↗");
         link.href = url.href; link.target = "_blank"; link.rel = "noopener noreferrer"; info.append(link);
       }
     } catch { /* Keep the form usable if the URL is temporarily absent. */ }
@@ -400,13 +433,13 @@ export class CodexAccounts {
     const submit = el("button", "完成登录", "primary"); submit.type = "button";
     form.append(input, submit);
     const complete = () => {
-      const login = this.login; if (login?.type !== "claude" || !input.value.trim()) return;
+      const login = this.login; if (!isNativeEngine(login?.type) || !input.value.trim()) return;
       void this.run(async () => {
         const state = await this.api(login.complete, { method: "POST", body: JSON.stringify({ sessionId: login.id, code: input.value.trim() }) });
         if (state.status === "completed") {
-          this.login = null; info.textContent = "Claude 登录完成"; await this.refresh();
+          this.login = null; info.textContent = engineLabel(login.type) + " 登录完成"; await this.refresh();
         } else if (state.status === "failed") {
-          this.login = null; info.textContent = state.error || "Claude 登录失败，请重新发起。";
+          this.login = null; info.textContent = state.error || "账号登录失败，请重新发起。";
         } else this.pollLogin();
       });
     };
@@ -421,7 +454,7 @@ export class CodexAccounts {
     this.loginTimer = setTimeout(async () => {
       try {
         const result = await this.api(`${login.endpoint}?sessionId=${encodeURIComponent(login.id)}`); if (this.login !== login) return;
-        if (result.status === "pending" || result.status === "starting") { this.pollLogin(); return; }
+        if (result.status === "pending" || result.status === "starting") { if (isNativeEngine(login.type) && result.verificationUrl && !this.dialog.querySelector("[data-account-login-info] a")) this.renderClaudeLogin(result); this.pollLogin(); return; }
         this.login = null; this.dialog.querySelector("[data-account-login-info]").textContent = result.status === "completed" ? "登录完成" : result.error || "登录未完成，可重新发起。"; await this.refresh();
       } catch { if (this.login === login) this.pollLogin(); }
     }, 2000);

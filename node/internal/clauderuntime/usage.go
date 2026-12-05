@@ -16,6 +16,8 @@ import (
 	"strings"
 	"time"
 	"unicode/utf8"
+
+	"github.com/ssine/mira/node/internal/procgroup"
 )
 
 // usageReads bounds concurrent plan-usage workers on one Node. Each read starts
@@ -193,14 +195,14 @@ func (m *Manager) usage(accountID string) (any, error) {
 	cmd := exec.CommandContext(ctx, nodeBinary(), filepath.Join(dir, "worker.mjs"))
 	cmd.Env = append(env, m.debugLogEnv("usage", accountID, rand.Text())...)
 	cmd.Dir = dir
-	configureCommand(cmd)
+	procgroup.Configure(cmd)
 	cmd.Stdin = bytes.NewReader([]byte("{\"action\":\"usage\"}\n"))
-	cmd.Cancel = func() error { killCommand(cmd); return nil }
+	cmd.Cancel = func() error { procgroup.Kill(cmd); return nil }
 	cmd.WaitDelay = 5 * time.Second
 	output := &boundedOutput{limit: 1024 * 1024}
 	cmd.Stdout = output
 	err = cmd.Run()
-	settleProcessGroup(cmd, processSettleGrace) // Before the deferred egress release.
+	procgroup.Settle(cmd, processSettleGrace) // Before the deferred egress release.
 	if err != nil {
 		return nil, errors.New("Could not read Claude plan usage")
 	}

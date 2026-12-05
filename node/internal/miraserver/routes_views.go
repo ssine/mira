@@ -86,10 +86,10 @@ func (server *Server) routeViews(ctx context.Context, response http.ResponseWrit
 			return true, &HTTPError{Status: 400, Code: "invalid_request", Message: "match must be all or any"}
 		}
 		switch engine := query.Get("engine"); engine {
-		case "", "codex", "claude":
+		case "", "codex", "claude", "antigravity":
 			options.Engine = engine
 		default:
-			return true, &HTTPError{Status: 400, Code: "invalid_request", Message: "engine must be codex or claude"}
+			return true, &HTTPError{Status: 400, Code: "invalid_request", Message: "engine must be codex, claude or antigravity"}
 		}
 		if since := query.Get("since"); since != "" {
 			parsed, err := time.Parse(time.RFC3339, since)

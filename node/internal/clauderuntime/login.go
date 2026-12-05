@@ -12,6 +12,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/ssine/mira/node/internal/procgroup"
 )
 
 var oauthURLPattern = regexp.MustCompile(`https://claude\.com/cai/oauth/authorize\?[^\s\x1b\x07]+`)
@@ -208,7 +210,7 @@ func (m *Manager) startLogin(params map[string]any) (any, error) {
 	}
 	command.Env = env
 	command.Dir = m.dir
-	configureCommand(command)
+	procgroup.Configure(command)
 	input, err := command.StdinPipe()
 	if err != nil {
 		release()
@@ -228,9 +230,9 @@ func (m *Manager) startLogin(params map[string]any) (any, error) {
 		m.mu.Unlock()
 		return nil, err
 	}
-	cleanup, err := guardProcessTree(command)
+	cleanup, err := procgroup.Guard(command)
 	if err != nil {
-		killCommand(command)
+		procgroup.Kill(command)
 		_ = input.Close()
 		_ = command.Wait()
 		release()
@@ -389,11 +391,11 @@ func (m *Manager) logoutAccount(params map[string]any) (any, error) {
 		command := exec.CommandContext(ctx, binary, "auth", "logout")
 		command.Env = env
 		command.Dir = m.dir
-		configureCommand(command)
+		procgroup.Configure(command)
 		output := &boundedOutput{limit: 256 * 1024}
 		command.Stdout = output
 		command.Stderr = output
-		command.Cancel = func() error { killCommand(command); return nil }
+		command.Cancel = func() error { procgroup.Kill(command); return nil }
 		command.WaitDelay = 2 * time.Second
 		if err = command.Run(); err != nil {
 			return nil, errors.New("Claude logout failed: " + strings.TrimSpace(terminalEscapePattern.ReplaceAllString(string(output.Bytes()), "")))

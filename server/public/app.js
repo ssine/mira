@@ -1,3 +1,4 @@
+import { conversationPath, engineLabel, isNativeEngine } from "/engines.js";
 import { SchedulesPanel } from "/schedules.js";
 import { SitesPanel } from "/sites.js";
 import { MiraSocket, configureMiraTransport } from "./mira-socket.js";
@@ -55,6 +56,8 @@ let dashboardNodes = new Map();
 let nodeMetadataTarget = null;
 
 const claudeRuntime = new ClaudeRuntime(api);
+const antigravityRuntime = new ClaudeRuntime(api, "antigravity");
+function nativeRuntime(engine) { return engine === "antigravity" ? antigravityRuntime : claudeRuntime; }
 let claudePollTimer = null, claudeHistoryJob = null, claudeLive = null;
 
 const themeStorageKey = "mira.theme";
@@ -328,8 +331,8 @@ const conversationTimeline = new ConversationTimeline({
   load: (threadId, cursor) => {
     const thread = agent.threads.find(item => item.threadId === threadId);
     const query = cursor ? `cursor=${encodeURIComponent(cursor)}` : "";
-    return engineOf(threadId) === "claude"
-      ? api(`/v1/claude/sessions/${encodeURIComponent(thread?.sessionId || threadId)}/timeline${query ? `?${query}` : ""}`)
+    return isNativeEngine(engineOf(threadId))
+      ? api(`/v1/${engineOf(threadId)}/sessions/${encodeURIComponent(thread?.sessionId || threadId)}/timeline${query ? `?${query}` : ""}`)
       : api(`/v1/codex/threads/${encodeURIComponent(threadId)}/timeline?storeId=personal${query ? `&${query}` : ""}`);
   },
   onJump: (threadId, seq, role) => void openConversationAt(threadId, seq, role),
@@ -393,19 +396,20 @@ function acceptClaudeSummary(thread) {
   acceptThreadActivity(thread); rememberThreadCost(thread);
   if (thread.threadId === agent.threadId) {
     agent.threadRuntimeNodeId = thread.runtimeNodeId;
-    setConversationTitle(thread.title || "Claude 会话");
+    setConversationTitle(thread.title || engineLabel(thread.engine) + " 会话");
   }
 }
 
 async function loadClaudeTranscript(threadId, options = {}) {
   const thread = agent.threads.find(t => t.threadId === threadId);
+  const runtime = nativeRuntime(thread?.engine);
   if (!thread || agent.threadId !== threadId) return;
   if (claudeHistoryJob?.threadId === threadId && claudeHistoryJob.epoch === agent.selectionEpoch) return claudeHistoryJob.promise;
   clearTimeout(claudePollTimer);
   const epoch = agent.selectionEpoch, job = { threadId, epoch };
   claudeHistoryJob = job;
   job.promise = (async () => {
-    const result = await claudeRuntime.history(thread, { older: !!options.prepend, poll: !!options.poll });
+    const result = await runtime.history(thread, { older: !!options.prepend, poll: !!options.poll });
     if (!result || agent.threadId !== threadId || agent.selectionEpoch !== epoch) return;
     job.backlog = result.more;
     const activeBefore = agent.activeTurns.get(threadId) ?? null;
@@ -437,11 +441,11 @@ async function loadClaudeTranscript(threadId, options = {}) {
   finally {
     if (claudeHistoryJob === job) claudeHistoryJob = null;
     if (agent.threadId === threadId && agent.selectionEpoch === epoch && document.body.dataset.view === "agentView") {
-      if (!thread.subpath) openClaudeLive(threadId, thread);
+      if (thread.engine === "claude" && !thread.subpath) openClaudeLive(threadId, thread);
       // A full page, or a durable signal that arrived during this read, means the
       // Server holds more events: catch up immediately. The live stream pushes
       // durable signals, so polling is only a fallback while it is connected.
-      const behind = job.backlog || claudeLive?.threadId === threadId && claudeLive.durable > claudeRuntime.cursor;
+      const behind = job.backlog || claudeLive?.threadId === threadId && claudeLive.durable > runtime.cursor;
       const live = claudeLive?.threadId === threadId && claudeLive.source.readyState === EventSource.OPEN;
       const active = agent.activeTurns.has(threadId);
       claudePollTimer = setTimeout(() => {
@@ -654,14 +658,14 @@ function claudeQuestionForm(question, sessionId) {
     for (const o of q.options || []) {
       const label = element("label", "claude-question-option"), choice = element("input");
       choice.type = q.multiSelect ? "checkbox" : "radio";
-      choice.name = `choice-${question.questionId}-${index}`; choice.value = o.label;
+      choice.name = `choice-${question.questionId}-${index}`; choice.value = o.value ?? o.label;
       const text = element("span"); text.append(element("strong", "", o.label));
       if (o.description) text.append(element("span", "claude-question-description", o.description));
       label.append(choice, text); field.append(label); choices.push(choice);
     }
     const label = element("label", "claude-question-custom", "补充说明 / 其他答案"), input = element("textarea");
     input.name = `text-${index}`; input.rows = 2; label.append(input); field.append(label); form.append(field);
-    fields.push({ question: q.question, choices, input });
+    fields.push({ question: q.key ?? q.question, valueType: q.valueType, optional: q.optional, choices, input });
     field.addEventListener("input", () => input.setCustomValidity(""));
     field.addEventListener("change", () => input.setCustomValidity(""));
   }
@@ -680,17 +684,18 @@ function claudeQuestionForm(question, sessionId) {
     if (!active || sending || submitted) return;
     if (agent.activeTurns.get(sessionId) !== question.turnId) { form.setActive(false); return; }
     const answers = [];
-    for (const { question: text, choices, input } of fields) {
+    for (const { question: text, valueType, optional, choices, input } of fields) {
       const selected = choices.filter(choice => choice.checked).map(choice => choice.value).join(", ");
       const answer = [selected, input.value.trim()].filter(Boolean).join("\n");
+      if (!answer && optional) continue;
       input.setCustomValidity(answer ? "" : "请选择选项或填写答案。");
       if (!input.reportValidity()) return;
-      answers.push([text, answer]);
+      answers.push([text, valueType === "boolean" ? answer === "true" : ["integer","number"].includes(valueType) ? Number(answer) : answer]);
     }
     sending = true; feedback.textContent = ""; feedback.classList.remove("error"); form.setActive(active);
     try {
-      await claudeRuntime.call(`sessions/${sessionId}/answer`, { questionId: question.questionId, answers: Object.fromEntries(answers) });
-      submitted = true; feedback.textContent = "回答已发送，等待 Claude 继续…";
+      await nativeRuntime(engineOf(sessionId)).call(`sessions/${sessionId}/answer`, { expectedTurnId: question.turnId, questionId: question.questionId, answers: Object.fromEntries(answers) });
+      submitted = true; feedback.textContent = "回答已发送，等待继续…";
     } catch (error) {
       feedback.textContent = `提交失败：${error.message}，可重试。`; feedback.classList.add("error");
     } finally { sending = false; form.setActive(active && agent.activeTurns.get(sessionId) === question.turnId); }
@@ -701,17 +706,18 @@ function claudeQuestionForm(question, sessionId) {
 // Input sent while Claude runs joins that turn at its next tool boundary. When
 // the turn is already finishing, its uploaded input starts the next turn instead.
 async function steerClaudeTurn(thread, text, attachments, progress) {
-  let body = claudeRuntime.steerRequests.get(thread.sessionId);
+  const runtime = nativeRuntime(thread.engine);
+  let body = runtime.steerRequests.get(thread.sessionId);
   if (!body) {
     const node = dashboardNodes.get(thread.runtimeNodeId);
-    if (node && !node.capabilities?.claudeSteerV1) throw new Error("此执行节点升级后才能在 Claude 运行时追加消息，请等待本轮结束后再发送");
+    if (thread.engine === "claude" && node && !node.capabilities?.claudeSteerV1) throw new Error("此执行节点升级后才能在 Claude 运行时追加消息，请等待本轮结束后再发送");
     const expectedTurnId = agent.activeTurns.get(thread.threadId);
     const uploaded = await prepareTurnInput(text, attachments, progress);
     body = { expectedTurnId, text: text || "请查看附件。", attachments: uploaded.nativeAttachments };
   }
   updateReplyProgress(progress, { threadId: thread.threadId, phase: "正在加入本轮…" });
   try {
-    await claudeRuntime.steer(thread, body);
+    await runtime.steer(thread, body);
   } catch (error) {
     // Both codes mean the message did not join the turn. "Unknown" may be one
     // slow probe of a busy Node, so it gets the same short confirmation wait.
@@ -720,13 +726,13 @@ async function steerClaudeTurn(thread, text, attachments, progress) {
     const deadline = Date.now() + 120_000;
     let unknownSince = 0;
     for (;;) {
-      const session = await claudeRuntime.call(`sessions/${thread.sessionId}`);
+      const session = await runtime.call(`sessions/${thread.sessionId}`);
       if (!session.activeTurn) break;
       if (session.activeTurn !== body.expectedTurnId) throw new Error("消息未发送：会话已进入另一轮，请刷新后重试");
       // A finishing worker can disappear while we wait. Reconciliation requires
       // stop evidence; an execution that stays unknown fails within seconds.
       try {
-        await claudeRuntime.call(`sessions/${thread.sessionId}/reconcile`, {});
+        await runtime.call(`sessions/${thread.sessionId}/reconcile`, {});
         unknownSince = 0;
       } catch (error) {
         unknownSince ||= Date.now();
@@ -739,45 +745,46 @@ async function steerClaudeTurn(thread, text, attachments, progress) {
       if (Date.now() > deadline) throw new Error("消息未发送：Claude 仍在结束上一轮，请稍后重试");
       await new Promise(resolve => setTimeout(resolve, unknownSince ? 1500 : 750));
     }
-    await loadClaudeTranscript(thread.threadId, { poll: claudeRuntime.cursor > 0 });
+    await loadClaudeTranscript(thread.threadId, { poll: runtime.cursor > 0 });
     return { text: body.text, attachments: body.attachments };
   }
   replyProgress.finish(progress);
   renderReplyProgress();
-  await loadClaudeTranscript(thread.threadId, { poll: claudeRuntime.cursor > 0 });
+  await loadClaudeTranscript(thread.threadId, { poll: runtime.cursor > 0 });
   return null;
 }
 
 async function sendClaudeMessage(text, attachments, progress) {
+  const runtime = nativeRuntime(conversationEngine());
   if (currentAgentThread()?.subpath) throw new Error("请在主会话中继续子 Agent 的工作");
   let input = null;
   const current = currentAgentThread();
-  if (current && !claudeRuntime.turnRequests.has(current.sessionId) &&
-      (agent.activeTurns.has(current.threadId) || claudeRuntime.steerRequests.has(current.sessionId))) {
+  if (current && !runtime.turnRequests.has(current.sessionId) &&
+      (agent.activeTurns.has(current.threadId) || runtime.steerRequests.has(current.sessionId))) {
     input = await steerClaudeTurn(current, text, attachments, progress);
     if (!input) return;
   }
   const latest = currentAgentThread();
-  if (claudeHistoryAcknowledgementRequired(latest) && !claudeRuntime.turnRequests.has(latest.sessionId) && !$("#claudeContinue").checked) {
+  if (claudeHistoryAcknowledgementRequired(latest) && !runtime.turnRequests.has(latest.sessionId) && !$("#claudeContinue").checked) {
     $("#claudeContinue").focus();
     throw new Error("部分历史可能未保存。请先勾选“已知晓，使用已保存的记录继续”，再发送消息。");
   }
   const node = selectedAccountNode();
   const nodeId = node?.nodeId, nodeAccountId = node?.nodeAccountId || "";
-  if (!node || node.status !== "online") throw new Error("请选择在线的 Claude 运行节点");
+  if (!node || node.status !== "online") throw new Error("请选择在线的执行节点");
   const cwd = $("#conversationCwd").value.trim();
   if (!cwd) throw new Error("请填写执行节点上的项目目录");
   stopAgentRecovery(); closeAgentSocket({ preserveSubmission: true });
-  updateReplyProgress(progress, { phase: "正在准备 Claude…" });
-  await claudeRuntime.prepare(nodeId, phase => updateReplyProgress(progress, { phase }));
+  updateReplyProgress(progress, { phase: `正在准备 ${engineLabel(runtime.engine)}…` });
+  await runtime.prepare(nodeId, phase => updateReplyProgress(progress, { phase }));
   if (!agent.threadId) {
     if (!agent.newThreadRequestId) {
       agent.newThreadRequestId = crypto.randomUUID();
       agent.newThreadRequestSignature = JSON.stringify({ requestId: agent.newThreadRequestId, nodeId, nodeAccountId, cwd, title: text.slice(0, 100), model: selectedConversationModel() || "" });
     }
-    const session = await claudeRuntime.call("sessions", JSON.parse(agent.newThreadRequestSignature));
-    const thread = await api(`/v1/claude/conversations/${session.sessionId}`);
-    agent.threadId = thread.threadId; acceptClaudeSummary(thread); claudeRuntime.reset(thread.threadId);
+    const session = await runtime.call("sessions", JSON.parse(agent.newThreadRequestSignature));
+    const thread = await api(`${conversationPath(runtime.engine)}/${session.sessionId}`);
+    agent.threadId = thread.threadId; acceptClaudeSummary(thread); runtime.reset(thread.threadId);
     // The created conversation becomes the timeline's subject (a pinned panel opens).
     conversationTimeline.select(thread.threadId);
     composerDraftRemoveKey = composerDraftKey; composerDraftKey = `personal:thread:${thread.threadId}`; saveComposerDraft();
@@ -786,40 +793,44 @@ async function sendClaudeMessage(text, attachments, progress) {
     agent.draftProject = null; agent.projectOpen.set(projectForThread(thread).key, true);
     refreshAccountChoices(nodeAccountId); renderAgentThreads();
     updateReplyProgress(progress, { threadId: thread.threadId });
-    if (text.trim()) agent.untitledNewThreadIds.add(thread.threadId);
+    if (text.trim() && runtime.engine === "claude") agent.untitledNewThreadIds.add(thread.threadId);
   }
   const thread = currentAgentThread();
-  let body = claudeRuntime.turnRequests.get(thread.sessionId);
+  let body = runtime.turnRequests.get(thread.sessionId);
   if (!body) {
     input ??= { text: text || "请查看附件。", attachments: (await prepareTurnInput(text, attachments, progress)).nativeAttachments };
     body = { ...input, nodeId, nodeAccountId, cwd,
       model: selectedConversationModel() || "", effort: selectedConversationEffort() || "", continueAcknowledgedHistory: $("#claudeContinue").checked };
   }
-  const result = await claudeRuntime.send(thread, body);
+  const result = await runtime.send(thread, body);
   agent.activeTurns.set(thread.threadId, result.turnId);
-  updateReplyProgress(progress, { threadId: thread.threadId, turnId: result.turnId, phase: "Claude 正在处理，等待回复…" });
+  updateReplyProgress(progress, { threadId: thread.threadId, turnId: result.turnId, phase: `${engineLabel(runtime.engine)} 正在处理，等待回复…` });
   $("#claudeContinue").checked = false;
   // Like Codex, the first message of a new conversation gets a generated title.
   if (text.trim() && agent.untitledNewThreadIds.delete(thread.threadId)) {
     void regenerateThreadTitle(thread.threadId, { automatic: true, firstMessage: text });
   }
-  await loadClaudeTranscript(thread.threadId, { poll: claudeRuntime.cursor > 0 });
+  await loadClaudeTranscript(thread.threadId, { poll: runtime.cursor > 0 });
   void loadAgentThreads().catch(() => {});
 }
 
 $("#claudeReconcile").addEventListener("click", async () => {
   const thread = currentAgentThread();
-  if (thread?.engine !== "claude" || thread.subpath || $("#conversationDetails").dataset.threadId !== thread.threadId) return;
-  try { await claudeRuntime.call(`sessions/${thread.sessionId}/reconcile`, {}); await loadClaudeTranscript(thread.threadId, { poll: true }); }
+  if (!isNativeEngine(thread?.engine) || thread.subpath || $("#conversationDetails").dataset.threadId !== thread.threadId) return;
+  try { await nativeRuntime(thread.engine).call(`sessions/${thread.sessionId}/reconcile`, {}); await loadClaudeTranscript(thread.threadId, { poll: true }); }
   catch (error) { toast(error.message); }
 });
 
 function engineOf(threadId) { return agent.threads.find(t => t.threadId === threadId)?.engine || "codex"; }
 function conversationEngine() { return agent.threadId ? engineOf(agent.threadId) : selectedAccountNode()?.engine || "codex"; }
 async function readConversation(threadId, { includeCost = false, ...options } = {}) {
-  if (engineOf(threadId) === "claude") return api(`/v1/claude/conversations/${encodeURIComponent(threadId)}`, options);
-  try { return await api(`/v1/codex/threads/${encodeURIComponent(threadId)}?storeId=personal${includeCost ? "&includeCost=1" : ""}`, options); }
-  catch (error) { if (error.status !== 404) throw error; return api(`/v1/claude/conversations/${encodeURIComponent(threadId)}`, options); }
+  const engine = engineOf(threadId);
+  if (isNativeEngine(engine)) return api(`${conversationPath(engine)}/${encodeURIComponent(threadId)}`, options);
+  for (const candidate of ["codex", "claude", "antigravity"]) {
+    const query = candidate === "codex" ? `?storeId=personal${includeCost ? "&includeCost=1" : ""}` : "";
+    try { return await api(`${conversationPath(candidate)}/${encodeURIComponent(threadId)}${query}`, options); }
+    catch (error) { if (error.status !== 404 || candidate === "antigravity") throw error; }
+  }
 }
 function refreshAccountChoices(preferred) {
   const node = dashboardNodes.get($("#agentRuntimeNode").value);
@@ -828,10 +839,10 @@ function refreshAccountChoices(preferred) {
   const codex = (node?.capabilities?.appServer ? node.codexAccounts?.length ? node.codexAccounts : [{ name: "默认账号", nodeAccountId: "", enabled: true, isDefault: true }] : []).filter(a => !a.deletedAt);
   const claude = node?.capabilities?.claudeRuntimeV1 ? (node.claudeAccounts || []) : [];
   for (const select of [$("#conversationAccount"), $("#agentRuntimeAccount"), $("#conversationDetailsAccount")]) {
-    const accounts = select.id === "agentRuntimeAccount" ? codex : [...codex, ...claude].filter(a => !engine || (a.engine || "codex") === engine);
+    const accounts = select.id === "agentRuntimeAccount" ? codex : [...codex, ...claude, ...(node?.antigravityAccounts || [])].filter(a => !engine || (a.engine || "codex") === engine);
     select.replaceChildren(...accounts.map(account => {
-      const option = new Option(`${account.engine === "claude" ? "Claude" : "Codex"} · ${account.name}`, account.nodeAccountId);
-      option.disabled = !account.enabled || account.engine === "claude" && !account.configured; return option;
+      const option = new Option(`${engineLabel(account.engine)} · ${account.name}`, account.nodeAccountId);
+      option.disabled = !account.enabled || isNativeEngine(account.engine) && !account.configured; return option;
     }));
     const wanted = engine === "claude" && !previous ? "claude-default" : previous;
     select.value = accounts.some(a => a.nodeAccountId === wanted) ? wanted : accounts.find(a => a.isDefault)?.nodeAccountId ?? accounts.find(a => a.enabled)?.nodeAccountId ?? "";
@@ -849,12 +860,12 @@ function selectConversationAccount(bindingId) {
   if (!agent.threadId && agent.draftProject) moveComposerDraft(`personal:new:${agent.draftProject.key}:${bindingId}`);
   if (agent.threadId) {
     const boundId = agent.threads.find(thread => thread.threadId === agent.threadId)?.nodeAccountId;
-    const accounts = [...(dashboardNodes.get(nodeId)?.codexAccounts ?? []), ...(dashboardNodes.get(nodeId)?.claudeAccounts ?? [])];
+    const accounts = [...(dashboardNodes.get(nodeId)?.codexAccounts ?? []), ...(dashboardNodes.get(nodeId)?.claudeAccounts ?? []), ...(dashboardNodes.get(nodeId)?.antigravityAccounts ?? [])];
     const bound = accounts.find(account => account.nodeAccountId === boundId)?.name;
     const target = accounts.find(account => account.nodeAccountId === bindingId)?.name ?? "所选账号";
     setConversationNotice(`${bound ? `当前对话绑定：${bound}。` : ""}下次发送将尝试使用 ${target}；切换成功后才会更新绑定。`, "info");
   }
-  accountRecovery.select(conversationEngine() === "claude" ? null : agent.threadId, bindingId);
+  accountRecovery.select(isNativeEngine(conversationEngine()) ? null : agent.threadId, bindingId);
 }
 const conversationDetailsWide = window.matchMedia("(min-width: 1100px)");
 let conversationDetailsCloseTimer = null;
@@ -934,8 +945,8 @@ function renderTurnActivity(entry) {
   const running = Boolean(["running", "unknown"].includes(activity.state) && phase !== "failed");
   const visible = Boolean(entry) || running;
   const unknown = !entry && activity.state === "unknown";
-  const engine = engineOf(agent.threadId) === "claude" ? "Claude" : "Codex";
-  const waiting = !entry && engine === "Claude" && agent.transcriptThreadId === agent.threadId &&
+  const engine = engineLabel(engineOf(agent.threadId));
+  const waiting = !entry && isNativeEngine(conversationEngine()) && agent.transcriptThreadId === agent.threadId &&
     agent.transcriptItems.some(item => item.turnId === turnId && item.questionState === "pending");
   const thinking = visible && !unknown && phase === "thinking";
   const text = thinking ? `${engine} 正在思考…` : entry ? (agent.uploadState ? "正在上传附件…" : entry.phase)
@@ -985,7 +996,7 @@ function renderTurnActivity(entry) {
 
 function syncComposerPlaceholder() {
   const input = $("#conversationInput");
-  const placeholder = agent.statusPlaceholder || (conversationEngine() === "claude" ? "给 Claude 发消息…" : "给 Codex 发消息…");
+  const placeholder = agent.statusPlaceholder || `给 ${engineLabel(conversationEngine())} 发消息…`;
   if (input.placeholder !== placeholder) input.placeholder = placeholder;
 }
 
@@ -998,7 +1009,7 @@ function setStatusDetails(open) {
 }
 
 function activityLabel(activity, threadId) {
-  if (activity.state === "running") return `${engineOf(threadId) === "claude" ? "Claude" : "Codex"} 正在运行`;
+  if (activity.state === "running") return `${engineLabel(engineOf(threadId))} 正在运行`;
   if (activity.state === "failed") return "上轮运行失败";
   if (activity.state === "interrupted") return "上轮已中断";
   if (activity.reason === "offline") return "节点离线，运行状态待确认";
@@ -1096,7 +1107,7 @@ function acceptThreadActivity(thread, checkedAt = Date.now()) {
   const projection = agent.threads.find(item => item.threadId === thread.threadId);
   if (projection && Object.hasOwn(thread, "model")) projection.model = thread.model;
   const current = threadActivity(thread.threadId);
-  if ((current.state === "running" || thread.engine === "claude" && current.state === "unknown") && current.turnId) {
+  if ((current.state === "running" || isNativeEngine(thread.engine) && current.state === "unknown") && current.turnId) {
     // A reload discards the page-local turn map, while PostgreSQL still knows
     // that this turn is running. Rehydrate it from the canonical projection so
     // the composer cannot offer another send in place of the stop control.
@@ -1261,8 +1272,8 @@ function scheduleThreadRead() {
     agent.readTimer = null;
     const current = visibleReadPosition();
     if (!current || current.threadId !== position.threadId || current.generation !== position.generation) return;
-    const claude = agent.threads.find(t => t.threadId === position.threadId && t.engine === "claude");
-    const operation = api(claude ? `/v1/claude/sessions/${encodeURIComponent(claude.sessionId)}/read`
+    const native = agent.threads.find(t => t.threadId === position.threadId && isNativeEngine(t.engine));
+    const operation = api(native ? `/v1/${native.engine}/sessions/${encodeURIComponent(native.sessionId)}/read`
       : `/v1/codex/threads/${encodeURIComponent(position.threadId)}/read?storeId=personal`, {
       method: "POST", body: JSON.stringify({ generation: position.generation, itemCount: position.itemCount }), signal: AbortSignal.timeout(12_000),
     });
@@ -1313,7 +1324,7 @@ async function refreshThreadActivity() {
           if (rect.height && rect.bottom > bounds.top && rect.top < bounds.bottom) ids.add(row.dataset.threadRow);
         }
         const query = new URLSearchParams({ storeId: "personal", view: "refresh", limit: "100", archived: archived ? "1" : "0" });
-        for (const id of ids) if (engineOf(id) !== "claude") query.append("id", id);
+        for (const id of ids) if (!isNativeEngine(engineOf(id))) query.append("id", id);
         response = await api(`/v1/codex/threads?${query}`, { signal });
         if (stale()) return;
 
@@ -1335,7 +1346,7 @@ async function refreshThreadActivity() {
       // A read-only window may have no App Server subscription (including CLI
       // threads on another Node). Follow the canonical history in every window.
       // Avoid interrupting older-page loads or resetting a reader's position.
-      if (current && current.engine !== "claude" && Number.isSafeInteger(current.itemCount) && !agent.transcriptLoadingOlder &&
+      if (current && !isNativeEngine(current.engine) && Number.isSafeInteger(current.itemCount) && !agent.transcriptLoadingOlder &&
           (agent.transcriptGap || agent.transcriptGeneration !== current.generation || agent.transcriptActivityCount !== current.itemCount)) {
         // Windows without an App Server subscription learn of new records here.
         conversationTimeline.notify();
@@ -1467,7 +1478,7 @@ function show(view) {
   document.title = view === "agentView" ? `${$("#conversationTitle").textContent} · Mira` : "Mira";
   if (view === "agentView") {
     setAgentThreadDrawer(agentThreadDrawerOpen, { focus: false });
-    if (agent.threadId && engineOf(agent.threadId) === "claude") void loadClaudeTranscript(agent.threadId, { poll: true }).catch(() => {});
+    if (agent.threadId && isNativeEngine(engineOf(agent.threadId))) void loadClaudeTranscript(agent.threadId, { poll: true }).catch(() => {});
   }
   else if (!agentSidebarDocked) setAgentThreadDrawer(false);
   syncAccountSidebar();
@@ -2958,6 +2969,7 @@ function setConversationMeta(cwd, model) {
 // Codex residency is the App Server's memory; Claude has no resident process
 // between turns, so "loaded" means the Node's disk cache holds the transcript.
 function threadResidencyTarget(thread) {
+  if (thread?.engine === "antigravity") return { node: dashboardNodes.get(thread.runtimeNodeId), key: thread.threadId };
   if (thread?.engine === "claude") {
     const node = dashboardNodes.get(thread.runtimeNodeId || thread.sourceNodeId);
     const subpath = thread.subpath || "";
@@ -2974,6 +2986,7 @@ function threadResidencyTarget(thread) {
 const residencyStaleMs = 3 * 60_000;
 
 function renderThreadResidency(indicator, thread) {
+  if (thread?.engine === "antigravity") { indicator.title = "会话从 Mira 数据库恢复"; return; }
   const { node, key } = threadResidencyTarget(thread);
   const entry = agent.residency.entries.get(key);
   const observation = entry?.observation;
@@ -3085,7 +3098,7 @@ function scheduleAgentHeartbeat() {
 }
 
 async function recoverAgentSession({ probe = false, refresh = true } = {}) {
-  if (conversationEngine() === "claude") {
+  if (isNativeEngine(conversationEngine())) {
     if (agent.threadId && !document.hidden && document.body.dataset.view === "agentView") await loadClaudeTranscript(agent.threadId, { poll: true }).catch(() => {});
     return;
   }
@@ -3206,13 +3219,13 @@ function syncConversationSendUi() {
   $("#threadDelete").disabled = busy;
   syncTitleMenu();
   const running = agent.activeTurns.has(agent.threadId);
-  const native = conversationEngine() === "claude", child = !!currentAgentThread()?.subpath;
+  const native = isNativeEngine(conversationEngine()), child = !!currentAgentThread()?.subpath;
   const stopping = agent.interruptRequests.has(JSON.stringify([agent.threadId, agent.turnId]));
   $("#conversationSend").classList.toggle("hidden", running);
   $("#conversationSend").disabled = busy || !composerDraftKey || composerDraftLoading || !selectedNode || native && (running || child);
   $("#conversationInput").disabled = !composerDraftKey || composerDraftLoading || child;
   syncComposerPlaceholder();
-  $("#conversationInput").setAttribute("aria-label", native ? "给 Claude 发消息" : "给 Codex 发消息");
+  $("#conversationInput").setAttribute("aria-label", `给 ${engineLabel(conversationEngine())} 发消息`);
   const stop = $("#agentInterrupt");
   stop.classList.toggle("hidden", !running);
   stop.disabled = stopping || !agent.turnId;
@@ -3264,7 +3277,7 @@ function lastUsedConversationSettings() {
 
 async function loadLastAccountSettings() {
   const node = selectedAccountNode(), key = node?.nodeAccountId;
-  if (agent.threadId || node?.engine === "claude" || !key || agent.lastAccountSettings?.key === key) return;
+  if (agent.threadId || isNativeEngine(node?.engine) || !key || agent.lastAccountSettings?.key === key) return;
   if (agent.lastAccountSettingsJob?.key === key) return agent.lastAccountSettingsJob.promise;
   const job = { key };
   agent.lastAccountSettingsJob = job;
@@ -3283,7 +3296,7 @@ async function loadLastAccountSettings() {
 
 function conversationSupportsFast() {
   const node = selectedAccountNode();
-  if (!node || node.engine === "claude") return false;
+  if (!node || isNativeEngine(node.engine)) return false;
   const provider = node.reportedAppServer?.provider;
   if (provider?.id && provider.id !== "openai") return false;
   const type = node.accountSnapshot?.account?.type;
@@ -3429,7 +3442,7 @@ function renderConversationModel() {
   const details = $("#conversationDetails");
   const current = (details.dataset.threadId || null) === (agent.threadId || null);
   $("#conversationDetailsSettings").classList.toggle("hidden", !current);
-  $("#claudeReconcile").hidden = !current || conversationEngine() !== "claude" || !!currentAgentThread()?.subpath || !agent.activeTurns.has(agent.threadId);
+  $("#claudeReconcile").hidden = !current || !isNativeEngine(conversationEngine()) || !!currentAgentThread()?.subpath || !agent.activeTurns.has(agent.threadId);
   const detailsModel = $("#conversationDetailsModel"), detailsEffort = $("#conversationDetailsEffort");
   if (detailsModel.dataset.signature !== signature) {
     detailsModel.replaceChildren(...(models.length ? models.map(item => new Option(item.displayName || item.model, item.model)) : [new Option(placeholder, "")]));
@@ -3511,13 +3524,13 @@ async function loadConversationModels({ refresh = false } = {}) {
   }
   if (!refresh && agent.modelCatalog && Date.now() - agent.modelCatalogLoadedAt < 300_000) { agent.modelCatalogKey = key; renderConversationModel(); return; }
   agent.modelCatalogKey = key;
-  if (node?.status !== "online" || node.engine !== "claude" && node.reportedAppServer?.status !== "running") { renderConversationModel(); return; }
+  if (node?.status !== "online" || !isNativeEngine(node.engine) && node.reportedAppServer?.status !== "running") { renderConversationModel(); return; }
   const job = { key };
   agent.modelCatalogJob = job;
   renderConversationModel();
   job.promise = (async () => {
     try {
-      const catalog = node.engine === "claude" ? await claudeRuntime.models(node) : await readModelCatalog(node.nodeId, $("#conversationCwd").value.trim(), { refresh, nodeAccountId: node.nodeAccountId, accountRevision: node.accountRevision, runtimeId: node.reportedAppServer?.runtimeId });
+      const catalog = isNativeEngine(node.engine) ? await nativeRuntime(node.engine).models(node) : await readModelCatalog(node.nodeId, $("#conversationCwd").value.trim(), { refresh, nodeAccountId: node.nodeAccountId, accountRevision: node.accountRevision, runtimeId: node.reportedAppServer?.runtimeId });
       if (conversationModelKey() !== key || agent.modelCatalogJob !== job) return;
       agent.modelCatalog = catalog;
       agent.modelCatalogLoadedAt = Date.now();
@@ -4611,8 +4624,9 @@ async function loadToolDetails(card) {
 }
 
 function scheduleTranscriptCosts(threadId, transcript) {
+  if (engineOf(threadId) === "antigravity") return;
   // A running Claude turn is priced by its summary; fetch its footer once it settles.
-  const running = engineOf(threadId) === "claude" ? agent.activeTurns.get(threadId) : null;
+  const running = isNativeEngine(engineOf(threadId)) ? agent.activeTurns.get(threadId) : null;
   const turnIds = [...new Set((transcript.trace ?? [])
     .filter((item) => item.kind === "assistant" && item.turnId && item.turnId !== running &&
       (item.turnCostEstimate == null || item.turnCostEstimate.running))
@@ -4629,7 +4643,7 @@ function scheduleTranscriptCosts(threadId, transcript) {
       if (agent.threadId !== threadId) return;
       const query = new URLSearchParams({ storeId: "personal" });
       for (const turnId of batch) query.append("turnId", turnId);
-      const result = await api(`${engineOf(threadId) === "claude" ? "/v1/claude/sessions" : "/v1/codex/threads"}/${encodeURIComponent(threadId)}/costs?${query}`);
+      const result = await api(`${isNativeEngine(engineOf(threadId)) ? "/v1/claude/sessions" : "/v1/codex/threads"}/${encodeURIComponent(threadId)}/costs?${query}`);
       if (agent.threadId !== threadId || agent.transcriptGeneration !== result.generation) return;
       const turns = new Set(batch);
       for (const item of agent.transcriptItems) {
@@ -5109,7 +5123,7 @@ function renderTranscript(fallbackThread, options = {}) {
 }
 
 async function loadAgentTranscript(threadId, fallbackThread = null, options = {}) {
-  if (engineOf(threadId) === "claude") return loadClaudeTranscript(threadId, options);
+  if (isNativeEngine(engineOf(threadId))) return loadClaudeTranscript(threadId, options);
   const epoch = agent.selectionEpoch;
   const request = ++agent.transcriptRequest;
   const liveRevision = agent.liveRevision;
@@ -5180,9 +5194,9 @@ function saveOpenTranscript() {
   const threadId = agent.threadId, epoch = agent.selectionEpoch;
   if (!threadId || agent.transcriptThreadId !== threadId) return;
   const current = () => agent.threadId === threadId && agent.selectionEpoch === epoch && agent.transcriptThreadId === threadId;
-  if (engineOf(threadId) === "claude") {
-    clientCache.write(transcriptCacheKey(threadId), () => current() && claudeRuntime.id === threadId && !claudeRuntime.restored
-      ? { engine: "claude", ...claudeRuntime.snapshot() } : undefined);
+  if (isNativeEngine(engineOf(threadId))) {
+    clientCache.write(transcriptCacheKey(threadId), () => current() && nativeRuntime(engineOf(threadId)).id === threadId && !nativeRuntime(engineOf(threadId)).restored
+      ? { engine: engineOf(threadId), ...nativeRuntime(engineOf(threadId)).snapshot() } : undefined);
     return;
   }
   // Evaluated when flushed: a tail read that just discovered a gap must not
@@ -5198,10 +5212,10 @@ function saveOpenTranscript() {
 // caller may revalidate incrementally instead of reloading the latest page.
 function restoreCachedTranscript(threadId, thread, cached) {
   if (!cached || !thread || agent.threadId !== threadId) return false;
-  if (cached.engine === "claude" && thread.engine === "claude" && Array.isArray(cached.rows)) {
-    claudeRuntime.restore(threadId, cached);
+  if (isNativeEngine(thread.engine) && cached.engine === thread.engine && Array.isArray(cached.rows)) {
+    nativeRuntime(thread?.engine).restore(threadId, cached);
     const activeTurn = thread.subpath ? null : agent.activeTurns.get(threadId) ?? null;
-    const result = { ...claudeRuntime.trace(thread, activeTurn), session: { activeTurn } };
+    const result = { ...nativeRuntime(thread?.engine).trace(thread, activeTurn), session: { activeTurn } };
     Object.assign(agent, { transcriptThreadId: threadId, transcriptGeneration: 1, transcriptItems: result.trace,
       transcriptCursor: cached.earliest, transcriptTotal: result.trace.length, transcriptActivityCount: thread.itemCount });
     renderTranscript(null, { anchorBottom: true });
@@ -5210,7 +5224,7 @@ function restoreCachedTranscript(threadId, thread, cached) {
     scrollTraceToBottom();
     return true;
   }
-  if (cached.engine !== "codex" || thread.engine === "claude" || !Array.isArray(cached.items)) return false;
+  if (cached.engine !== "codex" || isNativeEngine(thread.engine) || !Array.isArray(cached.items)) return false;
   // A new generation rewrote history; a long absence is cheaper to reload.
   if (Number.isSafeInteger(thread.generation) && thread.generation !== cached.generation) return false;
   // A complete outline catches up with one ?after= read however far behind it is.
@@ -5321,7 +5335,7 @@ new MutationObserver(scheduleMessageRailUpdate).observe($("#conversationTrace"),
 // its model-facing message) may differ by a few positions.
 function transcriptItemForSeq(seq, role) {
   const kind = role === "assistant" ? "assistant" : "user";
-  const sequence = item => engineOf(agent.threadId) === "claude" ? item.rowSeq : item.sourceItemSeq;
+  const sequence = item => isNativeEngine(engineOf(agent.threadId)) ? item.rowSeq : item.sourceItemSeq;
   const candidates = agent.transcriptItems.filter(item => item.kind === kind && Number.isFinite(sequence(item)));
   return candidates.find(item => sequence(item) === seq) ?? candidates
     .filter(item => Math.abs(sequence(item) - seq) <= 5)
@@ -5365,20 +5379,21 @@ async function fillTranscriptHistory(threadId) {
   if (!current() || agent.transcriptCursor === null || agent.transcriptFilling) return;
   agent.transcriptFilling = true;
   try {
-    if (engineOf(threadId) === "claude") {
+    if (isNativeEngine(engineOf(threadId))) {
       const thread = agent.threads.find(item => item.threadId === threadId);
-      if (!thread || claudeRuntime.id !== threadId) return;
+      const runtime = nativeRuntime(thread?.engine);
+      if (!thread || runtime.id !== threadId) return;
       agent.transcriptLoadingOlder = true;
       updateHistoryLoader();
       try {
-        await claudeRuntime.loadAllOlder(thread, { cancelled: () => !current() });
+        await runtime.loadAllOlder(thread, { cancelled: () => !current() });
       } finally {
         if (current()) agent.transcriptLoadingOlder = false;
       }
       if (!current()) return;
       const activeTurn = thread.subpath ? null : agent.activeTurns.get(threadId) ?? null;
-      const result = { ...claudeRuntime.trace(thread, activeTurn), session: claudeRuntime.session ?? { activeTurn },
-        nextCursor: claudeRuntime.earliest };
+      const result = { ...runtime.trace(thread, activeTurn), session: runtime.session ?? { activeTurn },
+        nextCursor: runtime.earliest };
       paintClaudeTranscript(threadId, thread, result, { prepend: true });
       updateHistoryLoader();
       saveOpenTranscript();
@@ -5704,7 +5719,7 @@ function applyAgentNodes(nodes) {
   const previousSource = sourceSelect.value;
   clear(runtimeSelect);
   clear(sourceSelect);
-  for (const node of nodes.filter((value) => (value.capabilities?.appServer === true || value.capabilities?.claudeRuntimeV1 === true))) {
+  for (const node of nodes.filter((value) => (value.capabilities?.appServer === true || value.capabilities?.claudeRuntimeV1 === true || value.capabilities?.antigravityRuntimeV1 === true))) {
     const option = element("option", "", `${nodeUserName(node)} · ${node.platform} · ${node.status}`);
     option.value = node.nodeId;
     runtimeSelect.append(option);
@@ -5805,7 +5820,7 @@ function renderAgentThreadRow(thread) {
   renderThreadResidency(residency, thread);
   meta.append(residency, status, usage, cost);
   button.append(element("strong", "", button.title), meta);
-  meta.prepend(element("span", "thread-engine", thread.engine === "claude" ? "Claude" : "Codex"));
+  meta.prepend(element("span", "thread-engine", engineLabel(thread.engine)));
   row.append(button);
   return row;
 }
@@ -5927,7 +5942,7 @@ function renderAgentThreads(revealSelection = false) {
     const add = element("button", "chat-icon-button project-new-thread", "+");
     add.type = "button";
     add.dataset.projectNew = group.key;
-    add.dataset.projectNode = (node?.capabilities?.appServer === true || node?.capabilities?.claudeRuntimeV1 === true) ? group.nodeId : "";
+    add.dataset.projectNode = (node?.capabilities?.appServer === true || node?.capabilities?.claudeRuntimeV1 === true || node?.capabilities?.antigravityRuntimeV1 === true) ? group.nodeId : "";
     add.dataset.projectPath = group.cwd;
     add.disabled = Boolean(agent.sendPromise || agent.forkPromise || agent.threadActionPromise) || !add.dataset.projectNode;
     add.title = add.dataset.projectNode ? `在 ${group.cwd || "默认目录"} 新建对话` : "该项目未关联可运行 Codex 的机器";
@@ -6292,7 +6307,7 @@ function installConversationDetailsGestures() {
 }
 
 async function openConversationDetails(threadId) {
-  void automaticRecovery.select(engineOf(threadId) === "claude" ? null : threadId);
+  void automaticRecovery.select(isNativeEngine(engineOf(threadId)) ? null : threadId);
   const panel = $("#conversationDetails");
   const revision = (panel._miraRevision ?? 0) + 1;
   panel._miraRevision = revision;
@@ -6395,9 +6410,10 @@ function installThreadListMenu() {
 function openThreadMenu(threadId, anchor, point = null) {
   if (!threadId) return;
   agent.menuThreadId = threadId;
-  const native = engineOf(threadId) === "claude";
+  const native = isNativeEngine(engineOf(threadId));
   for (const id of ["threadFork", "threadDelete"]) $("#"+id).classList.toggle("hidden", native);
   for (const id of ["threadArchive", "threadRename", "threadRegenerateTitle"]) $("#"+id).classList.toggle("hidden", !!agent.threads.find(t => t.threadId === threadId)?.subpath);
+  if (engineOf(threadId) === "antigravity") $("#threadRegenerateTitle").classList.add("hidden");
   syncTitleMenu();
   const menu = $("#threadOptionsMenu");
   $("#threadOpenWindow").href = `/?thread=${encodeURIComponent(threadId)}`;
@@ -6436,10 +6452,10 @@ async function exportThread(threadId, includeTools, signal) {
   const summary = agent.threads.find(t => t.threadId === threadId);
   if (!summary) throw new Error("找不到这个对话");
   const thread = await readConversation(threadId, { signal }).catch(() => summary);
-  const engine = summary.engine === "claude" || thread.engine === "claude" ? "claude" : "codex";
+  const engine = summary.engine || thread.engine || "codex";
   let items;
-  if (engine === "claude") {
-    const runtime = new ClaudeRuntime(api);
+  if (isNativeEngine(engine)) {
+    const runtime = new ClaudeRuntime(api, engine);
     setThreadExportStatus("正在读取对话…");
     await runtime.history(summary, { trace: false });
     await runtime.loadAllOlder(summary, { cancelled: () => signal.aborted, onPage: pages => setThreadExportStatus(`正在读取对话…（${pages + 1} 页）`) });
@@ -6848,7 +6864,7 @@ function threadPageFallback(view, key) {
 }
 
 async function loadThreadPath(threadId, epoch) {
-  if (engineOf(threadId) === "claude") {
+  if (isNativeEngine(engineOf(threadId))) {
     const child = agent.threads.find(t => t.threadId === threadId);
     if (child?.subpath && !agent.threads.some(t => t.threadId === child.sessionId)) {
       const root = await api(`/v1/claude/conversations/${child.sessionId}`);
@@ -6910,7 +6926,7 @@ async function archiveThreadFromMenu() {
   $("#threadOptionsMenu").hidePopover();
   const operation = (async () => {
     const thread = await readConversation(threadId);
-    if (thread.engine === "claude") await api(`/v1/claude/sessions/${thread.sessionId}`, { method: "PATCH", body: JSON.stringify({ archived: action === "archive" }) });
+    if (isNativeEngine(thread.engine)) await api(`/v1/${thread.engine}/sessions/${thread.sessionId}`, { method: "PATCH", body: JSON.stringify({ archived: action === "archive" }) });
     else await api(`/v1/codex/threads/${encodeURIComponent(threadId)}/${action}?storeId=personal`, {
       method: "POST", body: JSON.stringify({ generation: thread.generation, operationId: crypto.randomUUID() }),
     });
@@ -7238,7 +7254,7 @@ async function resumeAgentThread(threadId, { updateRoute = true } = {}) {
   saveOpenTranscript();
   void clientCache.flush(); // Settle the previous conversation's pending copy first.
   const cachedTranscript = clientCache.read(transcriptCacheKey(threadId));
-  clearTimeout(claudePollTimer); claudeRuntime.reset();
+  clearTimeout(claudePollTimer); claudeRuntime.reset(); antigravityRuntime.reset();
   if (updateRoute) writeBrowserRoute("agent", threadId);
   const epoch = ++agent.selectionEpoch;
   agent.modelChoice = null;
@@ -7288,7 +7304,7 @@ async function resumeAgentThread(threadId, { updateRoute = true } = {}) {
     await loadThreadPath(threadId, epoch);
     if (epoch === agent.selectionEpoch) renderAgentThreads(true);
   })().catch(error => { if (epoch === agent.selectionEpoch) toast(`父级列表暂未加载：${error.message}`); });
-  if (projected?.engine === "claude") {
+  if (isNativeEngine(projected?.engine)) {
     // This selection already invalidated prior work. Preserve its epoch so
     // child-path reads and native polling can complete for the new selection.
     agent.connectionWanted = false; agent.runtimePromise = null; closeAgentSocket();
@@ -7300,7 +7316,7 @@ async function resumeAgentThread(threadId, { updateRoute = true } = {}) {
     $("#agentRuntimeNode").value = preferredNode;
     refreshAccountChoices(projected?.nodeAccountId);
   }
-  setConversationTitle(projected?.title || "Codex 会话");
+  setConversationTitle(projected?.title || engineLabel(projected?.engine) + " 会话");
   setConversationMeta(projected?.cwd, projected?.model);
   $("#conversationCwd").value = projected?.cwd || "";
   void loadConversationModels();
@@ -7310,17 +7326,17 @@ async function resumeAgentThread(threadId, { updateRoute = true } = {}) {
   // Browsing only reads the authoritative transcript. If editing began while
   // its metadata was loading, prepare the runtime now that its Node is known.
   if (agent.resumeRequestedThreadId === threadId) void prepareEditedThread(threadId, epoch);
-  accountRecovery.select(projected?.engine === "claude" ? null : threadId, $("#conversationAccount").value);
+  accountRecovery.select(isNativeEngine(projected?.engine) ? null : threadId, $("#conversationAccount").value);
   const cached = await cachedTranscript;
   if (epoch !== agent.selectionEpoch) return;
   const restored = restoreCachedTranscript(threadId, projected, cached);
-  if (restored && projected?.engine !== "claude") await syncPersistedTranscript(threadId);
+  if (restored && !isNativeEngine(projected?.engine)) await syncPersistedTranscript(threadId);
   else await loadAgentTranscript(threadId, null, { restored });
   void fillTranscriptHistory(threadId);
 }
 
 async function prepareEditedThread(threadId, epoch) {
-  if (engineOf(threadId) === "claude") return;
+  if (isNativeEngine(engineOf(threadId))) return;
   if (!currentAgentThread() || agent.threadId !== threadId || agent.selectionEpoch !== epoch) return;
   try {
     await startAgentRuntime();
@@ -7365,7 +7381,7 @@ function newAgentThread({ updateRoute = true, project = null, force = false, cho
   agent.selectionEpoch++;
   closeClaudeLive();
   agent.threadId = null;
-  clearTimeout(claudePollTimer); claudeRuntime.reset(); refreshAccountChoices(preferredAccount);
+  clearTimeout(claudePollTimer); claudeRuntime.reset(); antigravityRuntime.reset(); refreshAccountChoices(preferredAccount);
   accountRecovery.select(null, "");
   agent.modelChoice = null;
   agent.effortChoice = null;
@@ -7425,7 +7441,7 @@ function recentSendAccount(nodeId) {
 
 function runnableProject(project) {
   const node = dashboardNodes.get(project?.nodeId);
-  return Boolean(node && (node.capabilities?.appServer === true || node.capabilities?.claudeRuntimeV1 === true)
+  return Boolean(node && (node.capabilities?.appServer === true || node.capabilities?.claudeRuntimeV1 === true || node.capabilities?.antigravityRuntimeV1 === true)
     && [...$("#agentRuntimeNode").options].some(option => option.value === project.nodeId));
 }
 
@@ -7685,7 +7701,7 @@ async function prepareTurnInput(text, attachments, progress) {
   let directory = null;
   let uploaded = 0;
   const total = attachments.reduce((sum, file) => sum + file.size, 0);
-  const nodeId = conversationEngine() === "claude" ? $("#agentRuntimeNode").value : agent.socketNodeId;
+  const nodeId = isNativeEngine(conversationEngine()) ? $("#agentRuntimeNode").value : agent.socketNodeId;
   const nativeAttachments = [];
   if (attachments.length) agent.uploadState = { attachments, index: 0, offset: 0 };
   try {
@@ -7799,7 +7815,7 @@ function addComposerFiles(files) {
 }
 
 async function sendAgentMessage(text, attachments = [], progress = null) {
-  if (conversationEngine() === "claude") return sendClaudeMessage(text, attachments, progress);
+  if (isNativeEngine(conversationEngine())) return sendClaudeMessage(text, attachments, progress);
   await loadLastAccountSettings();
   const tier = selectedConversationTier();
   const requestedTier = conversationSupportsFast() ? (tier === "default" ? null : tier === "fast" ? "priority" : tier) : undefined;
@@ -7950,7 +7966,7 @@ async function openAgentConsole() {
     try { project = await composerDrafts.read("personal:new-project"); } catch { /* Reported by the composer. */ }
     newAgentThread({ project });
   }
-  if (agent.threadId && engineOf(agent.threadId) !== "claude" && agent.resumeRequestedThreadId === agent.threadId) {
+  if (agent.threadId && !isNativeEngine(engineOf(agent.threadId)) && agent.resumeRequestedThreadId === agent.threadId) {
     agent.connectionWanted = true;
     void recoverAgentSession({ probe: true });
   }
@@ -8033,7 +8049,7 @@ for (const id of ["globalAccounts", "agentManageAccounts"]) $("#" + id).addEvent
 for (const id of ["conversationAccount", "conversationDetailsAccount"]) $("#" + id).addEventListener("change", event => selectConversationAccount(event.target.value));
 
 $("#agentRuntimeAccount").addEventListener("change", event => {
-  if (agent.threadId && engineOf(agent.threadId) === "claude") { closeAgentSocket(); return; }
+  if (agent.threadId && isNativeEngine(engineOf(agent.threadId))) { closeAgentSocket(); return; }
   selectConversationAccount(event.target.value);
 });
 
@@ -8461,7 +8477,7 @@ $("#agentInterrupt").addEventListener("click", async () => {
   syncConversationSendUi();
   try {
     const thread = await readConversation(threadId);
-    if (thread.engine === "claude") { await claudeRuntime.call(`sessions/${thread.sessionId}/interrupt`, {}); await loadClaudeTranscript(threadId, { poll: true }); }
+    if (isNativeEngine(thread.engine)) { await nativeRuntime(thread.engine).call(`sessions/${thread.sessionId}/interrupt`, { expectedTurnId: agent.activeTurns.get(threadId) }); await loadClaudeTranscript(threadId, { poll: true }); }
     else await interruptThread({ threadId, turnId, nodeId: thread.runtimeNodeId, nodeAccountId: thread.nodeAccountId });
     void refreshThreadActivity();
   }
@@ -8568,8 +8584,8 @@ $("#threadRenameForm").addEventListener("submit", async (event) => {
   save.disabled = true;
   $("#threadRenameError").textContent = "";
   try {
-    const thread = rename.engine === "claude" ? await (async () => {
-      await api(`/v1/claude/sessions/${rename.threadId}`, { method: "PATCH", body: JSON.stringify({ title: name }) });
+    const thread = isNativeEngine(rename.engine) ? await (async () => {
+      await api(`/v1/${rename.engine}/sessions/${rename.threadId}`, { method: "PATCH", body: JSON.stringify({ title: name }) });
       return readConversation(rename.threadId);
     })() : await api(`/v1/codex/threads/${encodeURIComponent(rename.threadId)}?storeId=personal`, {
       method: "PATCH", body: JSON.stringify({ name, expectedName: rename.expectedName, generation: rename.generation, operationId: rename.operationId }),
