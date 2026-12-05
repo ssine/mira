@@ -69,6 +69,7 @@ type Node struct {
 	ReportedAppServer     map[string]any   `json:"reportedAppServer"`
 	CodexAccounts         []CodexAccount   `json:"codexAccounts"`
 	ClaudeAccounts        []map[string]any `json:"claudeAccounts"`
+	AntigravityAccounts   []map[string]any `json:"antigravityAccounts"`
 	SelectedNodeAccountID string           `json:"-"`
 	SelectedAccountID     string           `json:"-"`
 	MachineStatus         map[string]any   `json:"machineStatus"`

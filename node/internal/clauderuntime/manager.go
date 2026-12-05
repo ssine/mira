@@ -21,6 +21,7 @@ import (
 	"time"
 
 	"github.com/ssine/mira/node/internal/accountegress"
+	"github.com/ssine/mira/node/internal/procgroup"
 )
 
 //go:embed assets/*.mjs assets/package*.json
@@ -133,7 +134,7 @@ func (m *Manager) install(ctx context.Context) (string, error) {
 		return "", errors.New("Claude runtime is unavailable on Android")
 	}
 	cmd := exec.CommandContext(ctx, nodeBinary(), "-e", "if(Number(process.versions.node.split('.')[0])<22)process.exit(1)")
-	configureCommand(cmd)
+	procgroup.Configure(cmd)
 	if err := cmd.Run(); err != nil {
 		return "", errors.New("Claude requires Node.js 22 or newer on this execution Node (MIRA_NODE_CLAUDE_NODE may select it)")
 	}
@@ -172,8 +173,8 @@ func (m *Manager) install(ctx context.Context) (string, error) {
 		npmScript = filepath.Join(filepath.Dir(npmPath), "node_modules", "npm", "bin", "npm-cli.js")
 	}
 	cmd = exec.CommandContext(ctx, nodeBinary(), npmScript, "ci", "--ignore-scripts", "--no-audit", "--no-fund")
-	configureCommand(cmd)
-	cmd.Cancel = func() error { killCommand(cmd); return nil }
+	procgroup.Configure(cmd)
+	cmd.Cancel = func() error { procgroup.Kill(cmd); return nil }
 	cmd.WaitDelay = 5 * time.Second
 
 	cmd.Dir = stage
@@ -282,9 +283,9 @@ func (m *Manager) describe(accountID string) (any, error) {
 	cmd := exec.CommandContext(ctx, nodeBinary(), filepath.Join(dir, "worker.mjs"))
 	cmd.Env = env
 	cmd.Dir = dir
-	configureCommand(cmd)
+	procgroup.Configure(cmd)
 	cmd.Stdin = bytes.NewReader([]byte("{\"action\":\"describe\"}\n"))
-	cmd.Cancel = func() error { killCommand(cmd); return nil }
+	cmd.Cancel = func() error { procgroup.Kill(cmd); return nil }
 	cmd.WaitDelay = 5 * time.Second
 	output := &boundedOutput{limit: 4 * 1024 * 1024}
 	cmd.Stdout = output
@@ -355,7 +356,7 @@ func (m *Manager) start(params map[string]any) (any, error) {
 	cmd := exec.Command(nodeBinary(), filepath.Join(m.dir, "worker.mjs"))
 	cmd.Env = append(env, m.debugLogEnv("turn", accountID, id)...)
 	cmd.Dir = m.dir
-	configureCommand(cmd)
+	procgroup.Configure(cmd)
 	input, err := cmd.StdinPipe()
 	if err != nil {
 		release()
@@ -372,9 +373,9 @@ func (m *Manager) start(params map[string]any) (any, error) {
 		release()
 		return nil, err
 	}
-	cleanup, err := guardProcessTree(cmd)
+	cleanup, err := procgroup.Guard(cmd)
 	if err != nil {
-		killCommand(cmd)
+		procgroup.Kill(cmd)
 		_ = input.Close()
 		_ = cmd.Wait()
 		release()
@@ -404,7 +405,7 @@ func (m *Manager) start(params map[string]any) (any, error) {
 		_ = cmd.Wait()
 		// A normal exit may leave the CLI completing an OAuth refresh; let it
 		// save before the group is killed and the account egress is released.
-		settleProcessGroup(cmd, processSettleGrace)
+		procgroup.Settle(cmd, processSettleGrace)
 		stopped := p.stop()
 		_ = input.Close()
 		m.mu.Lock()
@@ -452,14 +453,14 @@ func (m *Manager) oneShot(params map[string]any) (any, error) {
 	cmd := exec.CommandContext(ctx, nodeBinary(), filepath.Join(dir, "worker.mjs"))
 	cmd.Env = env
 	cmd.Dir = dir
-	configureCommand(cmd)
+	procgroup.Configure(cmd)
 	cmd.Stdin = bytes.NewReader(append(command, '\n'))
-	cmd.Cancel = func() error { killCommand(cmd); return nil }
+	cmd.Cancel = func() error { procgroup.Kill(cmd); return nil }
 	cmd.WaitDelay = 5 * time.Second
 	output := &boundedOutput{limit: 64 * 1024}
 	cmd.Stdout = output
 	err = cmd.Run()
-	settleProcessGroup(cmd, processSettleGrace) // Before the deferred egress release.
+	procgroup.Settle(cmd, processSettleGrace) // Before the deferred egress release.
 	if err != nil {
 		return nil, errors.New("Claude could not generate a title")
 	}

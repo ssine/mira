@@ -1,3 +1,4 @@
+import { engineLabel, isNativeEngine } from "../server/public/engines.js";
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import vm from "node:vm";
@@ -27,7 +28,7 @@ function fixture({ effort = "xhigh", cached = true, loaded = true } = {}) {
     ] },
   };
   const context = vm.createContext({
-    claudePollTimer: null, claudeRuntime: { reset() {} }, conversationEngine: () => "codex", engineOf: () => "codex", readConversation: async () => structuredClone(row),
+    claudePollTimer: null, claudeRuntime: { reset() {} }, antigravityRuntime: { reset() {} }, isNativeEngine, engineLabel, conversationEngine: () => "codex", engineOf: () => "codex", readConversation: async () => structuredClone(row),
     agent, console, clearTimeout, Date, WebSocket: { OPEN: 1 },
     $: selector => {
       if (!controls.has(selector)) controls.set(selector, {

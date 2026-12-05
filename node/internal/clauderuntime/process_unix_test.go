@@ -9,6 +9,8 @@ import (
 	"syscall"
 	"testing"
 	"time"
+
+	"github.com/ssine/mira/node/internal/procgroup"
 )
 
 // A descendant that outlives the wrapper (like the CLI saving a rotated OAuth
@@ -20,12 +22,12 @@ func TestSettleProcessGroupLetsDescendantsFinish(t *testing.T) {
 	saved, ready := filepath.Join(dir, "saved"), filepath.Join(dir, "ready")
 	cmd := exec.Command("sh", "-c", `(trap 'sleep 0.3; touch "$0"; exit 0' TERM; touch "$1"; while :; do sleep 0.05; done) &
 while [ ! -e "$1" ]; do sleep 0.01; done; exit 0`, saved, ready)
-	configureCommand(cmd)
+	procgroup.Configure(cmd)
 	if err := cmd.Run(); err != nil {
 		t.Fatal(err)
 	}
 	started := time.Now()
-	settleProcessGroup(cmd, 5*time.Second)
+	procgroup.Settle(cmd, 5*time.Second)
 	if _, err := os.Stat(saved); err != nil {
 		t.Fatalf("descendant was killed before finishing its exit path: %v", err)
 	}
@@ -36,12 +38,12 @@ while [ ! -e "$1" ]; do sleep 0.01; done; exit 0`, saved, ready)
 	stuckReady := filepath.Join(dir, "stuck-ready")
 	stuck := exec.Command("sh", "-c", `(trap '' TERM; touch "$0"; while :; do sleep 0.05; done) &
 while [ ! -e "$0" ]; do sleep 0.01; done; exit 0`, stuckReady)
-	configureCommand(stuck)
+	procgroup.Configure(stuck)
 	if err := stuck.Run(); err != nil {
 		t.Fatal(err)
 	}
 	started = time.Now()
-	settleProcessGroup(stuck, 300*time.Millisecond)
+	procgroup.Settle(stuck, 300*time.Millisecond)
 	time.Sleep(100 * time.Millisecond)
 	if syscall.Kill(-stuck.Process.Pid, 0) != syscall.ESRCH {
 		t.Fatal("a descendant ignoring SIGTERM survived the deadline")

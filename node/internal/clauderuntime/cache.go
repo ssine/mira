@@ -15,6 +15,8 @@ import (
 	"regexp"
 	"strings"
 	"time"
+
+	"github.com/ssine/mira/node/internal/procgroup"
 )
 
 // Mirrors DEFAULT_CACHE_BYTES and the per-transcript reserve in session-cache.mjs.
@@ -45,8 +47,8 @@ catch { process.stderr.write("Claude cache settings or storage are unavailable")
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, nodeBinary(), "--input-type=module", "-e", script)
-	configureCommand(cmd)
-	cmd.Cancel = func() error { killCommand(cmd); return nil }
+	procgroup.Configure(cmd)
+	cmd.Cancel = func() error { procgroup.Kill(cmd); return nil }
 	cmd.WaitDelay = time.Second
 	cmd.Stdin = strings.NewReader(string(body))
 	output := &boundedOutput{limit: 4096}

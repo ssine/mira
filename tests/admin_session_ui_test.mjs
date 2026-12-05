@@ -1,3 +1,4 @@
+import { engineLabel, isNativeEngine } from "../server/public/engines.js";
 import assert from "node:assert/strict";
 import fs from "node:fs/promises";
 import test from "node:test";
@@ -76,7 +77,7 @@ function recoveryFixture(error) {
   const context = vm.createContext({
     agent: { selectionEpoch: 1, connectionWanted: true, threadId: "thread", socketInitialized: false },
     WebSocket: { OPEN: 1 },
-    conversationEngine: () => "codex",
+    isNativeEngine, engineLabel, conversationEngine: () => "codex",
     agentRecoveryAllowed: () => true, traceNearBottom: () => false,
     loadAgentTranscript: async () => {}, startAgentRuntime: async () => { throw error; },
     stopAgentRecovery: () => { context.agent.connectionWanted = false; },

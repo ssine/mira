@@ -1,0 +1,291 @@
+package miraserver
+
+import (
+	"bytes"
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"strconv"
+
+	"github.com/jackc/pgx/v5"
+)
+
+// Only the reserved turn's Node can read its base checkpoint or stage a successor.
+// Chunks are immutable and deduplicated within a session. The head advances in
+// the same transaction as the completion receipt and terminal event.
+const agyChunkSize = 1 << 20
+
+func agyDigest(b []byte) []byte { h := sha256.Sum256(b); return h[:] }
+func agyBody(r *http.Request, n int64) ([]byte, error) {
+	data, err := io.ReadAll(io.LimitReader(r.Body, n+1))
+	if int64(len(data)) > n {
+		return nil, claudeError(413, "Request is too large")
+	}
+	return data, err
+}
+
+type agyCheckpoint struct {
+	NativeID    string `json:"nativeId"`
+	Version     string `json:"version"`
+	Count       int64  `json:"chunks"`
+	Bytes       int64  `json:"bytes"`
+	Hash        string `json:"hash"`
+	Error       string `json:"error,omitempty"`
+	Interrupted bool   `json:"interrupted,omitempty"`
+}
+
+func (s *Server) agyStorage(ctx context.Context, w http.ResponseWriter, r *http.Request, node string, parts []string) error {
+	if len(parts) < 2 || !claudeUUID(parts[0]) {
+		return claudeError(404, "Unknown Antigravity turn")
+	}
+	turn, op := parts[0], parts[1]
+	tx, err := s.pool.Begin(ctx)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback(ctx)
+	var id, status, active, base string
+	var complete []byte
+	// Acquire the session lock first, then read the turn in a fresh statement.
+	// A concurrent identical finish may commit while this transaction waits.
+	err = tx.QueryRow(ctx, `SELECT s.id::text FROM mira_agy_sessions s JOIN mira_agy_turns t ON t.session_id=s.id WHERE t.id=$1 AND t.node_id=$2 FOR UPDATE OF s`, turn, node).Scan(&id)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return claudeError(403, "This Node does not own the turn")
+	}
+	if err != nil {
+		return err
+	}
+	err = tx.QueryRow(ctx, `SELECT t.status,coalesce(s.active_turn::text,''),coalesce(t.base_turn::text,''),t.completion_digest
+ FROM mira_agy_turns t JOIN mira_agy_sessions s ON s.id=t.session_id WHERE t.id=$1`, turn).Scan(&status, &active, &base, &complete)
+	if err != nil {
+		return err
+	}
+	if op == "finish" && len(parts) == 2 && r.Method == "POST" {
+		raw, e := agyBody(r, 32<<10)
+		if e != nil {
+			return e
+		}
+		if complete != nil {
+			if !bytes.Equal(complete, agyDigest(raw)) {
+				return claudeError(409, "Completion receipt differs")
+			}
+			return writeJSON(w, 200, map[string]bool{"ok": true})
+		}
+		if active != turn || status != "running" {
+			return claudeError(409, "Turn is no longer active")
+		}
+		var c agyCheckpoint
+		if json.Unmarshal(raw, &c) != nil {
+			return claudeError(400, "Invalid checkpoint")
+		}
+		if err = s.agyFinish(ctx, tx, id, turn, c, raw); err != nil {
+			return err
+		}
+	} else {
+		if active != turn || status != "running" {
+			return claudeError(409, "Turn is no longer active")
+		}
+		switch {
+		case op == "base" && len(parts) == 2 && r.Method == "GET":
+			if base == "" {
+				return writeJSON(w, 200, nil)
+			}
+			var c agyCheckpoint
+			err = tx.QueryRow(ctx, `SELECT native_id::text,runtime_version,chunk_count,byte_count,manifest_hash FROM mira_agy_turns WHERE id=$1`, base).Scan(&c.NativeID, &c.Version, &c.Count, &c.Bytes, &c.Hash)
+			if err != nil {
+				return err
+			}
+			return writeJSON(w, 200, c)
+		case (op == "base" || op == "parts") && len(parts) == 3:
+			n, e := strconv.ParseInt(parts[2], 10, 64)
+			if e != nil || n < 0 {
+				return claudeError(400, "Invalid part ordinal")
+			}
+			if op == "base" && r.Method == "GET" && base != "" {
+				var data []byte
+				var hash string
+				err = tx.QueryRow(ctx, `SELECT c.body,p.hash FROM mira_agy_parts p JOIN mira_agy_chunks c USING(session_id,hash) WHERE p.turn_id=$1 AND p.ordinal=$2`, base, n).Scan(&data, &hash)
+				if errors.Is(err, pgx.ErrNoRows) {
+					return claudeError(409, "Confirmed checkpoint part is missing")
+				}
+				if err != nil {
+					return err
+				}
+				if hex.EncodeToString(agyDigest(data)) != hash {
+					return claudeError(409, "Checkpoint part is damaged")
+				}
+				w.Header().Set("Content-Type", "application/octet-stream")
+				_, err = w.Write(data)
+				return err
+			}
+			if op != "parts" || r.Method != "PUT" {
+				return claudeError(405, "Invalid checkpoint operation")
+			}
+			data, e := agyBody(r, agyChunkSize)
+			if e != nil {
+				return e
+			}
+			if len(data) == 0 {
+				return claudeError(400, "Empty checkpoint part")
+			}
+			hash := hex.EncodeToString(agyDigest(data))
+			_, err = tx.Exec(ctx, `INSERT INTO mira_agy_chunks VALUES($1,$2,$3) ON CONFLICT DO NOTHING`, id, hash, data)
+			if err != nil {
+				return err
+			}
+			tag, e := tx.Exec(ctx, `INSERT INTO mira_agy_parts VALUES($1,$2,$3,$4,$5) ON CONFLICT(turn_id,ordinal) DO UPDATE SET hash=excluded.hash WHERE mira_agy_parts.hash=excluded.hash`, turn, n, id, hash, len(data))
+			if e != nil {
+				return e
+			}
+			if tag.RowsAffected() == 0 {
+				return claudeError(409, "Checkpoint part already has different content")
+			}
+		case op == "events" && len(parts) == 3 && claudeUUID(parts[2]) && r.Method == "POST":
+			data, e := agyBody(r, 64<<20)
+			if e != nil {
+				return e
+			}
+			if !json.Valid(data) {
+				return claudeError(400, "Invalid Antigravity event")
+			}
+			if err = agyAppendEvent(ctx, tx, id, turn, parts[2], data); err != nil {
+				return err
+			}
+		default:
+			return claudeError(404, "Unknown Antigravity storage operation")
+		}
+	}
+	if err = tx.Commit(ctx); err != nil {
+		return err
+	}
+	return writeJSON(w, 200, map[string]bool{"ok": true})
+}
+
+func agyAppendEvent(ctx context.Context, tx pgx.Tx, id, turn, operation string, raw []byte) error {
+	digest := agyDigest(raw)
+	var old []byte
+	var owner string
+	err := tx.QueryRow(ctx, "SELECT turn_id::text,digest FROM mira_agy_events WHERE event_id=$1", operation).Scan(&owner, &old)
+	if err == nil {
+		if owner != turn || !bytes.Equal(old, digest) {
+			return claudeError(409, "Event operation already used")
+		}
+		return nil
+	}
+	if !errors.Is(err, pgx.ErrNoRows) {
+		return err
+	}
+	var seq int64
+	err = tx.QueryRow(ctx, `UPDATE mira_agy_sessions SET next_seq=next_seq+1,updated_at=now() WHERE id=$1 RETURNING next_seq-1`, id).Scan(&seq)
+	if err != nil {
+		return err
+	}
+	_, err = tx.Exec(ctx, `INSERT INTO mira_agy_events(session_id,seq,turn_id,event_id,payload,digest) VALUES($1,$2,$3,$4,$5::json,$6)`, id, seq, turn, operation, string(raw), digest)
+	if err != nil {
+		return err
+	}
+	// Index only known prose. ACP tool content is an array and future ACP
+	// notifications can carry arbitrary shapes. The original event remains canonical.
+	var p map[string]any
+	if json.Unmarshal(raw, &p) != nil {
+		return nil
+	}
+	var role, body string
+	update, _ := p["update"].(map[string]any)
+	if p["type"] == "user" {
+		role = "user"
+		body, _ = p["text"].(string)
+	} else if update["sessionUpdate"] == "agent_message_chunk" {
+		content, _ := update["content"].(map[string]any)
+		if content["type"] == "text" {
+			role = "assistant"
+			body, _ = content["text"].(string)
+		}
+	}
+	if body == "" {
+		return nil
+	}
+	if role == "assistant" {
+		if _, err = tx.Exec(ctx, "UPDATE mira_agy_sessions SET latest_prose=$2 WHERE id=$1", id, seq); err != nil {
+			return err
+		}
+	}
+	body = stringsNoNUL(body)
+	if role == "assistant" {
+		// Join consecutive stream fragments so a phrase spanning two chunks is searchable.
+		tag, e := tx.Exec(ctx, `UPDATE mira_conversation_messages SET body=body||$3
+     WHERE engine='antigravity' AND store_id='' AND thread_id=$1 AND generation=1 AND role='assistant' AND octet_length(body)<65536 AND item_seq=(
+       SELECT max(item_seq) FROM mira_conversation_messages WHERE engine='antigravity' AND store_id='' AND thread_id=$1 AND generation=1)
+     AND EXISTS(SELECT 1 FROM mira_agy_events WHERE session_id=$1::text::uuid AND seq=$2::bigint-1 AND turn_id=$4 AND payload->'update'->>'sessionUpdate'='agent_message_chunk')`, id, seq, body, turn)
+		if e != nil || tag.RowsAffected() > 0 {
+			return e
+		}
+	}
+	_, err = tx.Exec(ctx, `INSERT INTO mira_conversation_messages(engine,store_id,thread_id,generation,item_seq,role,body,recorded_at) VALUES('antigravity','',$1,1,$2,$3,$4,now())`, id, seq, role, body)
+	return err
+}
+func (s *Server) agyFinish(ctx context.Context, tx pgx.Tx, id, turn string, c agyCheckpoint, raw []byte) error {
+	status := "failed"
+	if c.Error == "" {
+		if !claudeUUID(c.NativeID) || len(c.Version) == 0 || len(c.Version) > 128 || c.Count <= 0 || c.Bytes <= 0 || len(c.Hash) != 64 {
+			return claudeError(400, "Incomplete native checkpoint")
+		}
+		rows, err := tx.Query(ctx, `SELECT ordinal,hash,size FROM mira_agy_parts WHERE turn_id=$1 ORDER BY ordinal`, turn)
+		if err != nil {
+			return err
+		}
+		h := sha256.New()
+		var count, total int64
+		for rows.Next() {
+			var n, size int64
+			var hash string
+			if err = rows.Scan(&n, &hash, &size); err != nil {
+				rows.Close()
+				return err
+			}
+			if n != count {
+				rows.Close()
+				return claudeError(409, "Missing checkpoint part")
+			}
+			fmt.Fprintln(h, hash)
+			count++
+			total += size
+		}
+		rows.Close()
+		if err = rows.Err(); err != nil {
+			return err
+		}
+		if c.Count != count || c.Bytes != total || c.Hash != hex.EncodeToString(h.Sum(nil)) {
+			return claudeError(409, "Checkpoint manifest mismatch")
+		}
+		status = "completed"
+		if c.Interrupted {
+			status = "interrupted"
+		}
+		_, err = tx.Exec(ctx, `UPDATE mira_agy_sessions SET saved_turn=$2 WHERE id=$1`, id, turn)
+		if err != nil {
+			return err
+		}
+	} else if len(c.Error) > 4096 {
+		return claudeError(400, "Invalid error length")
+	}
+	_, err := tx.Exec(ctx, `UPDATE mira_agy_turns SET status=$2,native_id=NULLIF($3,'')::uuid,runtime_version=$4,chunk_count=$5,byte_count=$6,manifest_hash=$7,completion_digest=$8 WHERE id=$1`, turn, status, c.NativeID, c.Version, c.Count, c.Bytes, c.Hash, agyDigest(raw))
+	if err != nil {
+		return err
+	}
+	_, err = tx.Exec(ctx, `UPDATE mira_agy_sessions SET active_turn=NULL WHERE id=$1`, id)
+	if err != nil {
+		return err
+	}
+	ev, _ := json.Marshal(map[string]any{"type": "finished", "status": status, "error": c.Error})
+	op, err := randomUUID()
+	if err != nil {
+		return err
+	}
+	return agyAppendEvent(ctx, tx, id, turn, op, ev)
+}

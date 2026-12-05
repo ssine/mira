@@ -1,3 +1,4 @@
+import { engineLabel } from "./engines.js";
 // Single-file HTML export of one conversation. The export is a presentation
 // copy built from the same transcript projections the console shows; it never
 // writes back to, or replaces, the authoritative history.
@@ -125,7 +126,7 @@ export function renderConversationHtml({ title, engine, threadId, exportedAt = n
   const options = { includeTools, markdown, images };
   const body = exportBlocks(items).map(block => renderBlock(block, options)).filter(Boolean).join("\n");
   const name = title || "未命名对话";
-  const facts = [engine === "claude" ? "Claude" : "Codex", `导出于 ${timestamp(exportedAt)}`,
+  const facts = [engineLabel(engine), `导出于 ${timestamp(exportedAt)}`,
     includeTools ? "包含工具调用详情" : "不含工具调用详情"].map(escapeHtml).join(" · ");
   return `<!doctype html>
 <html lang="zh-CN">

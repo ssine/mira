@@ -23,6 +23,7 @@ import (
 )
 
 const (
+	ProfileGoogle = "google"
 	ProfileClaude = "claude"
 	ProfileMafia  = "mafia"
 	ProfileOpenAI = "openai"
@@ -97,6 +98,14 @@ type routeProfile struct {
 
 func profileFor(name string) *routeProfile {
 	switch name {
+	case ProfileGoogle:
+		return &routeProfile{
+			exactDomains:   []string{"accounts.google.com", "oauth2.googleapis.com", "generativelanguage.googleapis.com", "cloudcode-pa.googleapis.com", "daily-cloudcode-pa.googleapis.com", "antigravity.google"},
+			domainSuffixes: []string{"googleapis.com", "gstatic.com", "antigravity.google"},
+			healthURL:      "https://generativelanguage.googleapis.com/v1beta/models",
+			expected:       map[int]bool{http.StatusOK: true, http.StatusForbidden: true, http.StatusUnauthorized: true},
+			noProxy:        defaultNoProxy,
+		}
 	case ProfileClaude:
 		return &routeProfile{
 			exactDomains: []string{

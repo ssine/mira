@@ -935,7 +935,7 @@ Delivery retries every 30 seconds for up to 12 hours; the command returns once
 the alert is queued. It fails with no_notification_device when no device has
 notifications enabled. Authenticates with this Node's credential.`,
 		"conversation": `Usage:
-  mira conversation search <terms...> [--any] [--engine codex|claude] [--since YYYY-MM-DD]
+  mira conversation search <terms...> [--any] [--engine codex|claude|antigravity] [--since YYYY-MM-DD]
       [--archived include|exclude|only] [--limit 20] [--json]
   mira conversation read <conversation-id> [--tail N] [--max N] [--after SEQ]
       [--kind user,assistant,tool,compaction,error,notice] [--tool-output-limit BYTES] [--no-tools] [--json]

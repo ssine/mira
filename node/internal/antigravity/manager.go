@@ -1,0 +1,454 @@
+package antigravity
+
+import (
+	"bufio"
+	"context"
+	"crypto/rand"
+	"encoding/json"
+	"errors"
+	"io"
+	"net/url"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"regexp"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/ssine/mira/node/internal/accountegress"
+	"github.com/ssine/mira/node/internal/installation"
+	"github.com/ssine/mira/node/internal/procgroup"
+)
+
+var uuid = regexp.MustCompile(`(?i)^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$`)
+
+func str(m map[string]any, k string) string { v, _ := m[k].(string); return v }
+
+type account struct {
+	AuthType string `json:"authType"`
+	APIKey   string `json:"apiKey,omitempty"`
+	BaseURL  string `json:"baseUrl,omitempty"`
+	Model    string `json:"model,omitempty"`
+	LoggedIn bool   `json:"loggedIn,omitempty"`
+}
+type process struct {
+	account  string
+	in       io.WriteCloser
+	describe bool
+	mu       sync.Mutex
+	wait     map[string]chan map[string]any
+	done     chan struct{}
+}
+type Manager struct {
+	mu                                                        sync.Mutex
+	root, accounts, runtimeID, binary, worker, state, problem string
+	cancel                                                    context.CancelFunc
+	ctx                                                       context.Context
+	closed                                                    bool
+	egress                                                    *accountegress.Manager
+	running                                                   map[string]*process
+	unreaped                                                  bool
+	logins                                                    map[string]*login
+	wg                                                        sync.WaitGroup
+}
+
+func New(identity string, egress *accountegress.Manager) *Manager {
+	ctx, cancel := context.WithCancel(context.Background())
+	return &Manager{root: filepath.Join(identity, "runtimes", "antigravity"), accounts: filepath.Join(identity, "accounts"), runtimeID: rand.Text(), state: "stopped", ctx: ctx, cancel: cancel, egress: egress, running: map[string]*process{}, logins: map[string]*login{}}
+}
+
+// Mark a start before it reaches ACP. Reconciliation can mark a delayed
+// start first; an exclusive create then prevents it from sampling. These
+// receipts contain only UUIDs and last for this runtime incarnation.
+func (m *Manager) markTurn(id string, exclusive bool) error {
+	dir := filepath.Join(m.root, "receipts", m.runtimeID)
+	if err := os.MkdirAll(dir, 0700); err != nil {
+		return err
+	}
+	flags := os.O_CREATE | os.O_WRONLY
+	if exclusive {
+		flags |= os.O_EXCL
+	}
+	f, err := os.OpenFile(filepath.Join(dir, id), flags, 0600)
+	if err != nil {
+		return err
+	}
+	return f.Close()
+}
+func (m *Manager) profile(id string) string { return filepath.Join(m.accounts, id, "antigravity") }
+func (m *Manager) read(id string) (account, error) {
+	var a account
+	if !uuid.MatchString(id) {
+		return a, errors.New("Invalid Antigravity account")
+	}
+	b, e := os.ReadFile(filepath.Join(m.profile(id), "account.json"))
+	if e != nil {
+		return a, e
+	}
+	e = json.Unmarshal(b, &a)
+	return a, e
+}
+func (m *Manager) write(id string, a account) error {
+	dir := m.profile(id)
+	if e := os.MkdirAll(dir, 0700); e != nil {
+		return e
+	}
+	b, e := json.Marshal(a)
+	if e != nil {
+		return e
+	}
+	return (installation.OSFileSystem{}).AtomicWrite(filepath.Join(dir, "account.json"), b, 0600)
+}
+func (m *Manager) busy(id string) bool {
+	for _, p := range m.running {
+		if p.account == id {
+			return true
+		}
+	}
+	return false
+}
+func (m *Manager) Call(ctx context.Context, b map[string]any) (any, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.closed {
+		return nil, errors.New("Antigravity runtime is shutting down")
+	}
+	action, id, acct := str(b, "action"), str(b, "turn"), str(b, "account")
+	switch action {
+	case "prepare", "status":
+		if action == "prepare" && (m.state == "stopped" || m.state == "error") {
+			m.state = "preparing"
+			m.problem = ""
+			m.wg.Add(1)
+			go func() {
+				defer m.wg.Done()
+				ctx, cancel := context.WithTimeout(m.ctx, 10*time.Minute)
+				defer cancel()
+				bin, worker, e := m.install(ctx)
+				m.mu.Lock()
+				defer m.mu.Unlock()
+				if e != nil {
+					m.state = "error"
+					m.problem = e.Error()
+					return
+				}
+				m.binary, m.worker, m.state = bin, worker, "ready"
+			}()
+		}
+		return map[string]any{"status": m.state, "error": m.problem, "runtimeId": m.runtimeID}, nil
+	case "reconcile":
+		if !uuid.MatchString(id) {
+			return nil, errors.New("Invalid turn")
+		}
+		state := "unknown"
+		rid := str(b, "runtimeId")
+		if rid == m.runtimeID {
+			if m.running[id] != nil {
+				state = "running"
+			} else if !m.unreaped && m.markTurn(id, false) == nil {
+				state = "stopped"
+			}
+		} else if regexp.MustCompile(`^[A-Za-z0-9]{20,64}$`).MatchString(rid) {
+			if _, e := os.Stat(filepath.Join(m.root, "closed", rid)); e == nil {
+				state = "stopped"
+			}
+		}
+		return map[string]string{"state": state}, nil
+	case "interrupt", "answer", "steer":
+		p := m.running[id]
+		if str(b, "runtimeId") != m.runtimeID || p == nil {
+			return nil, errors.New("Antigravity turn is no longer running")
+		}
+		// Do not hold the manager lock while waiting for worker acknowledgement.
+		m.mu.Unlock()
+		val, e := p.control(ctx, b)
+		m.mu.Lock()
+		return val, e
+	}
+	if !uuid.MatchString(acct) {
+		return nil, errors.New("Choose an Antigravity account")
+	}
+	if strings.HasPrefix(action, "account/") {
+		if m.busy(acct) {
+			return nil, errors.New("Account is in use")
+		}
+		if action != "account/configure" {
+			return m.loginCall(acct, action, b)
+		}
+		if l := m.logins[acct]; l != nil && l.pending() {
+			return nil, errors.New("Login in progress")
+		}
+		a, e := m.read(acct)
+		if e != nil && !os.IsNotExist(e) {
+			return nil, e
+		}
+		a.AuthType = str(b, "authType")
+		if a.AuthType != "api_key" && a.AuthType != "google" {
+			return nil, errors.New("Unknown authentication type")
+		}
+		a.Model = str(b, "model")
+		if u, ok := b["baseUrl"].(string); ok {
+			if u != "" {
+				v, e := url.Parse(u)
+				if e != nil || v.Host == "" || (v.Scheme != "https" && v.Scheme != "http") || v.User != nil || v.RawQuery != "" || v.Fragment != "" {
+					return nil, errors.New("Invalid Gemini API base URL")
+				}
+			}
+			a.BaseURL = u
+		}
+		if k, ok := b["apiKey"].(string); ok {
+			a.APIKey = k
+		}
+		if a.AuthType == "google" {
+			a.APIKey = ""
+			a.BaseURL = ""
+		}
+		if e = m.write(acct, a); e != nil {
+			return nil, e
+		}
+		return map[string]bool{"configured": a.APIKey != "" || a.LoggedIn}, nil
+	}
+	if m.state != "ready" {
+		return nil, errors.New("Prepare Antigravity first")
+	}
+	a, e := m.read(acct)
+	if e != nil {
+		return nil, e
+	}
+	if (a.AuthType == "google" && !a.LoggedIn) || (a.AuthType == "api_key" && a.APIKey == "") {
+		return nil, errors.New("Antigravity account is not configured")
+	}
+	if action != "start" && action != "describe" {
+		return nil, errors.New("Unknown Antigravity action")
+	}
+	if action == "start" {
+		if str(b, "runtimeId") != m.runtimeID || !uuid.MatchString(id) || !uuid.MatchString(str(b, "session")) {
+			return nil, errors.New("Stale or invalid Antigravity turn")
+		}
+		if p := m.running[id]; p != nil {
+			return map[string]bool{"accepted": true}, nil
+		}
+	} else {
+		id = "describe-" + rand.Text()
+	}
+	if len(m.running) >= 8 {
+		return nil, errors.New("Antigravity process limit reached")
+	}
+	if s := m.logins[acct]; s != nil && s.pending() {
+		return nil, errors.New("Finish Google login first")
+	}
+	// The turn and model discovery both use a private copy of the Google token.
+	// Let a discovery worker finish persisting a rotation before a prompt starts.
+	if a.AuthType == "google" && action == "start" {
+		for _, running := range m.running {
+			if running.account != acct || !running.describe {
+				continue
+			}
+			m.mu.Unlock()
+			select {
+			case <-running.done:
+			case <-ctx.Done():
+				m.mu.Lock()
+				return nil, ctx.Err()
+			}
+			v, e := m.Call(ctx, b)
+			m.mu.Lock()
+			return v, e
+		}
+	}
+	// Concurrent writers could lose a Google refresh-token rotation.
+	if a.AuthType == "google" && m.busy(acct) {
+		return nil, errors.New("Google login profile already in use")
+	}
+	if m.unreaped {
+		return nil, errors.New("Antigravity could not confirm worker cleanup")
+	}
+	if action == "start" {
+		if err := m.markTurn(id, true); err != nil {
+			return nil, errors.New("Antigravity turn is already fenced or cannot be recorded")
+		}
+	}
+	p := &process{describe: action == "describe", account: acct, done: make(chan struct{}), wait: map[string]chan map[string]any{}}
+	result := make(chan map[string]any, 1)
+	m.running[id] = p
+	m.wg.Add(1)
+	go m.run(id, p, b, a, result)
+	if action == "start" {
+		return map[string]bool{"accepted": true}, nil
+	}
+	m.mu.Unlock()
+	defer m.mu.Lock()
+	select {
+	case v := <-result:
+		if v == nil {
+			return nil, errors.New("Antigravity model discovery failed")
+		}
+		if reason := str(v, "error"); reason != "" {
+			return nil, errors.New(reason)
+		}
+		return v, nil
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	case <-time.After(35 * time.Second):
+		return nil, errors.New("Model discovery timed out")
+	}
+}
+func (p *process) control(ctx context.Context, b map[string]any) (any, error) {
+	p.mu.Lock()
+	if p.in == nil {
+		p.mu.Unlock()
+		return nil, errors.New("Antigravity worker is starting")
+	}
+	id := rand.Text()
+	ch := make(chan map[string]any, 1)
+	p.wait[id] = ch
+	// Only control fields reach the worker; no endpoint or credential is echoed to ACP.
+	msg := map[string]any{"control": str(b, "action"), "id": id}
+	for _, k := range []string{"requestId", "text", "attachments", "questionId", "answers"} {
+		if v, ok := b[k]; ok {
+			msg[k] = v
+		}
+	}
+	e := json.NewEncoder(p.in).Encode(msg)
+	p.mu.Unlock()
+	defer func() { p.mu.Lock(); delete(p.wait, id); p.mu.Unlock() }()
+	if e != nil {
+		return nil, e
+	}
+	select {
+	case reply := <-ch:
+		if x := str(reply, "error"); x != "" {
+			return nil, errors.New(x)
+		}
+		return reply, nil
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	case <-p.done:
+		return nil, errors.New("Worker exited")
+	case <-time.After(25 * time.Second):
+		return nil, errors.New("Antigravity control acknowledgement timed out")
+	}
+}
+func (m *Manager) run(id string, p *process, b map[string]any, a account, result chan map[string]any) {
+	defer m.wg.Done()
+	defer func() { m.mu.Lock(); delete(m.running, id); close(p.done); m.mu.Unlock(); close(result) }()
+	// If the worker never acknowledges completion, let the Server reconcile its reservation.
+	dir, e := os.MkdirTemp(m.root, "turn-")
+	if e != nil {
+		return
+	}
+	defer os.RemoveAll(dir)
+	b["dir"], b["binary"], b["profile"] = dir, m.binary, m.profile(p.account)
+	b["config"] = a
+	env, release, e := m.egress.Acquire(p.account)
+	if e != nil {
+		return
+	}
+	defer release()
+	workerCtx := m.ctx
+	if p.describe {
+		var cancel context.CancelFunc
+		workerCtx, cancel = context.WithTimeout(m.ctx, 40*time.Second)
+		defer cancel()
+	}
+	cmd := exec.Command(nodeBinary(), m.worker)
+	cmd.Env = append(os.Environ(), accountegress.EnvList(env)...)
+	procgroup.Configure(cmd)
+	in, e := cmd.StdinPipe()
+	if e != nil {
+		return
+	}
+	out, e := cmd.StdoutPipe()
+	if e != nil {
+		return
+	}
+	if e = cmd.Start(); e != nil {
+		return
+	}
+	guard, e := procgroup.Guard(cmd)
+	if e != nil {
+		procgroup.Kill(cmd)
+		_ = cmd.Wait()
+		return
+	}
+	defer func() {
+		if !guard() {
+			m.mu.Lock()
+			m.unreaped = true
+			m.mu.Unlock()
+		}
+	}()
+	p.mu.Lock()
+	if e = json.NewEncoder(in).Encode(b); e == nil {
+		p.in = in
+	}
+	p.mu.Unlock()
+	if e != nil {
+		procgroup.Kill(cmd)
+	}
+	go func() {
+		select {
+		case <-workerCtx.Done():
+			go func() {
+				p.mu.Lock()
+				defer p.mu.Unlock()
+				if p.in != nil {
+					_ = json.NewEncoder(p.in).Encode(map[string]string{"control": "interrupt"})
+				}
+			}()
+			select {
+			case <-p.done:
+			case <-time.After(5 * time.Second):
+				procgroup.Kill(cmd)
+			}
+		case <-p.done:
+		}
+	}()
+	scanner := bufio.NewScanner(out)
+	scanner.Buffer(make([]byte, 4096), 1<<20)
+	for scanner.Scan() {
+		var v map[string]any
+		if json.Unmarshal(scanner.Bytes(), &v) != nil {
+			continue
+		}
+		if str(v, "kind") == "description" {
+			select {
+			case result <- v:
+			default:
+			}
+			continue
+		}
+		p.mu.Lock()
+		if ch := p.wait[str(v, "id")]; ch != nil {
+			select {
+			case ch <- v:
+			default:
+			}
+		}
+		p.mu.Unlock()
+	}
+	if scanner.Err() != nil {
+		procgroup.Kill(cmd)
+	}
+	_ = cmd.Wait()
+	p.mu.Lock()
+	p.in = nil
+	p.mu.Unlock()
+}
+func (m *Manager) Close() {
+	m.mu.Lock()
+	m.closed = true
+	m.cancel()
+	for _, l := range m.logins {
+		if l.cancel != nil {
+			l.cancel()
+		}
+	}
+	m.mu.Unlock()
+	m.wg.Wait()
+	dir := filepath.Join(m.root, "closed")
+	if !m.unreaped && os.MkdirAll(dir, 0700) == nil && os.WriteFile(filepath.Join(dir, m.runtimeID), nil, 0600) == nil {
+		_ = os.RemoveAll(filepath.Join(m.root, "receipts", m.runtimeID))
+	}
+}

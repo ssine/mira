@@ -1,0 +1,466 @@
+import { spawn } from "node:child_process";
+import { randomUUID } from "node:crypto";
+import {
+  chmod,
+  copyFile,
+  mkdir,
+  readFile,
+  rename,
+  rm,
+  writeFile,
+} from "node:fs/promises";
+import path from "node:path";
+import { createInterface } from "node:readline";
+import { deviceBridge } from "./mcp.mjs";
+import { restoreCheckpoint, saveCheckpoint, storage } from "./storage.mjs";
+
+const controls = createInterface({ input: process.stdin, crlfDelay: Infinity })[
+  Symbol.asyncIterator
+]();
+const emit = (v) => process.stdout.write(JSON.stringify(v) + "\n");
+const first = await controls.next();
+if (first.done) process.exit(1);
+const spec = JSON.parse(first.value);
+const store = spec.action === "start" ? storage(spec) : null;
+const home = path.join(spec.dir, "home");
+const google = spec.config.authType === "google";
+const tokenName = "antigravity-oauth-token";
+const native = path.join(home, ".gemini", "antigravity-cli");
+const cwd = spec.cwd || spec.dir;
+const answers = new Map(),
+  steers = new Map(),
+  extraPrompts = new Set();
+let child,
+  childExit,
+  outputDone,
+  sessionId,
+  bridge,
+  recording = false,
+  finished = false,
+  stopping = false;
+let eventQueue = Promise.resolve(),
+  queuedBytes = 0,
+  failed,
+  primaryPrompt;
+const pending = new Map();
+let nextId = 0;
+const reply = (id, result) => send({ id, result });
+function send(v) {
+  if (!child?.stdin.writable) throw new Error("Antigravity ACP closed");
+  child.stdin.write(JSON.stringify({ jsonrpc: "2.0", ...v }) + "\n");
+}
+function rpc(method, params, timeout = 30_000) {
+  return new Promise((resolve, reject) => {
+    const id = ++nextId;
+    let timer;
+    const done = (fn, value) => {
+      clearTimeout(timer);
+      pending.delete(id);
+      fn(value);
+    };
+    pending.set(id, {
+      yes: (v) => done(resolve, v),
+      no: (e) => done(reject, e),
+    });
+    if (timeout)
+      timer = setTimeout(
+        () => done(reject, new Error("ACP timed out: " + method)),
+        timeout,
+      );
+    try {
+      send({ id, method, params });
+    } catch (e) {
+      done(reject, e);
+    }
+  });
+}
+function abort(e) {
+  failed ??= e;
+  for (const call of pending.values()) call.no(failed);
+  child?.kill();
+}
+function event(v, id) {
+  const bytes = Buffer.byteLength(JSON.stringify(v));
+  queuedBytes += bytes;
+  if (queuedBytes > 72 * 1024 * 1024) {
+    abort(new Error("Antigravity event queue exceeded its limit"));
+    return Promise.reject(failed);
+  }
+  eventQueue = eventQueue
+    .then(() => store.event(v, id))
+    .finally(() => {
+      queuedBytes -= bytes;
+    });
+  eventQueue.catch(abort);
+  return eventQueue;
+}
+function receive(m) {
+  if (!m.method) {
+    const p = pending.get(m.id);
+    if (p)
+      m.error
+        ? p.no(new Error("ACP: " + String(m.error.message).slice(0, 450)))
+        : p.yes(m.result);
+    return;
+  }
+  if (m.method === "session/update") {
+    if (recording && m.params?.sessionId === sessionId)
+      void event({ type: "acp", ...m.params }).catch(abort);
+    return;
+  }
+  if (m.id == null) return;
+  if (
+    recording &&
+    (m.method === "session/request_permission" ||
+      m.method === "elicitation/create")
+  ) {
+    const key = randomUUID();
+    answers.set(key, { id: m.id, method: m.method, params: m.params });
+    void event({
+      type: "question",
+      questionId: key,
+      method: m.method,
+      params: m.params,
+    });
+    return;
+  }
+  send({
+    id: m.id,
+    error: { code: -32601, message: "Unsupported client operation" },
+  });
+}
+async function consume() {
+  let chunks = [],
+    size = 0;
+  for await (const data of child.stdout) {
+    let at = 0;
+    while (at < data.length) {
+      const end = data.indexOf(10, at),
+        piece = data.subarray(at, end < 0 ? data.length : end);
+      chunks.push(piece);
+      size += piece.length;
+      if (size > 64 * 1024 * 1024) throw new Error("Oversized ACP message");
+      if (end < 0) break;
+      if (size)
+        receive(JSON.parse(Buffer.concat(chunks, size).toString("utf8")));
+      chunks = [];
+      size = 0;
+      at = end + 1;
+    }
+    if (queuedBytes > 6 * 1024 * 1024) await eventQueue;
+  }
+}
+function attachmentText(b) {
+  const paths = (b.attachments || [])
+    .map((a) => a.path || a.absolutePath)
+    .filter((v) => typeof v === "string");
+  return [b.text, ...paths].filter(Boolean).join("\n");
+}
+function prompt(b) {
+  return rpc(
+    "session/prompt",
+    { sessionId, prompt: [{ type: "text", text: attachmentText(b) }] },
+    0,
+  );
+}
+async function control(v) {
+  if (v.control === "interrupt") {
+    stopping = true;
+    if (sessionId && !finished)
+      send({ method: "session/cancel", params: { sessionId } });
+    for (const [key, request] of answers) {
+      reply(
+        request.id,
+        request.method === "session/request_permission"
+          ? { outcome: { outcome: "cancelled" } }
+          : { action: "cancel" },
+      );
+      answers.delete(key);
+    }
+    if (child && !finished) {
+      const timer = setTimeout(() => {
+        if (!finished)
+          abort(new Error("Antigravity did not acknowledge cancellation"));
+      }, 8000);
+      timer.unref();
+    }
+    return { accepted: true };
+  }
+  if (!recording || finished || stopping)
+    throw new Error("Antigravity turn is not accepting input");
+  if (v.control === "answer") {
+    const q = answers.get(v.questionId);
+    if (!q) throw new Error("Question is no longer pending");
+    const data = v.answers || {};
+    let result;
+    if (q.method === "session/request_permission") {
+      const value = Object.values(data)[0],
+        chosen = Array.isArray(value) ? value[0] : value;
+      const option = q.params.options.find(
+        (o) => o.optionId === chosen || o.name === chosen,
+      );
+      if (!option) throw new Error("Choose one of the permission options");
+      result = { outcome: { outcome: "selected", optionId: option.optionId } };
+    } else {
+      result = { action: "accept", content: data };
+    }
+    answers.delete(v.questionId);
+    await event(
+      { type: "answer", questionId: v.questionId, answers: data },
+      v.questionId,
+    );
+    reply(q.id, result);
+    return { accepted: true };
+  }
+  if (v.control === "steer") {
+    if (!v.requestId || !v.text) throw new Error("Invalid additional input");
+    const signature = JSON.stringify([v.text, v.attachments || []]);
+    const prior = steers.get(v.requestId);
+    if (prior) {
+      if (prior.signature !== signature)
+        throw new Error("Additional input ID conflict");
+      return prior.acceptance;
+    }
+    // Register this operation before the first await. A finishing primary
+    // prompt must drain it before freezing the native session.
+    let acknowledge, reject;
+    const acceptance = new Promise((yes, no) => {
+      acknowledge = yes;
+      reject = no;
+    });
+    steers.set(v.requestId, { signature, acceptance });
+    const delivery = (async () => {
+      await event(
+        { type: "user", text: v.text, attachments: v.attachments, steer: true },
+        v.requestId,
+      );
+      const response = prompt(v);
+      response.catch(abort);
+      await event({ type: "steer_ack", requestId: v.requestId });
+      acknowledge({ accepted: true, turnId: spec.turn });
+      await response;
+    })();
+    extraPrompts.add(delivery);
+    delivery
+      .catch((e) => {
+        reject(e);
+        abort(e);
+      })
+      .finally(() => extraPrompts.delete(delivery));
+    return acceptance;
+  }
+  throw new Error("Unknown Antigravity control");
+}
+async function watchControls() {
+  for await (const line of controls) {
+    const b = JSON.parse(line);
+    void control(b).then(
+      (v) => {
+        if (b.id) emit({ id: b.id, ...v });
+      },
+      (e) => {
+        if (b.id) emit({ id: b.id, error: e.message });
+      },
+    );
+  }
+  if (!finished) abort(new Error("Mira worker control disconnected"));
+}
+async function stopChild() {
+  if (!child || child.exitCode !== null) return;
+  child.stdin.end();
+  let timer = setTimeout(() => child.kill(), 4500);
+  timer.unref();
+  let force = setTimeout(() => child.kill("SIGKILL"), 7000);
+  force.unref();
+  try {
+    await childExit;
+  } finally {
+    clearTimeout(timer);
+    clearTimeout(force);
+  }
+}
+// Persist a refreshed credential independently from conversation storage.
+async function saveCredential() {
+  if (!google || !child) return;
+  const to = path.join(spec.profile, tokenName);
+  const updated = await readFile(path.join(native, tokenName));
+  if (!updated.length)
+    throw new Error("Missing Google credential after native exit");
+  if (updated.equals(await readFile(to))) return;
+  const staging = to + "." + randomUUID();
+  try {
+    await writeFile(staging, updated, { mode: 0o600, flag: "wx" });
+    await rename(staging, to);
+  } finally {
+    await rm(staging, { force: true });
+  }
+}
+const scalars = (opt) => (opt?.options || []).flatMap((o) => o.options || [o]);
+async function run() {
+  await mkdir(native, { recursive: true, mode: 0o700 });
+  if (google) {
+    await copyFile(
+      path.join(spec.profile, tokenName),
+      path.join(native, tokenName),
+    );
+    await chmod(path.join(native, tokenName), 0o600);
+  }
+  const settings = { trustedWorkspaces: [cwd] };
+  if (spec.config.authType === "api_key") settings.modelProvider = "gemini";
+  await writeFile(
+    path.join(native, "settings.json"),
+    JSON.stringify(settings),
+    { mode: 0o600 },
+  );
+  await writeFile(
+    path.join(home, ".gemini", "GEMINI.md"),
+    spec.instructions || "",
+    { mode: 0o600 },
+  );
+  const env = { ...process.env };
+  for (const k of Object.keys(env))
+    if (
+      /^(MIRA_|GOOGLE_|GEMINI_|CLOUDSDK_|ANTIGRAVITY_|AGY_|OPENAI_API_KEY$|ANTHROPIC_API_KEY$)/i.test(
+        k,
+      )
+    )
+      delete env[k];
+  Object.assign(env, {
+    AGY_CLI_FORCE_FILE_TOKEN_STORAGE: "1",
+    HOME: home,
+    USERPROFILE: home,
+    APPDATA: path.join(home, "config"),
+    LOCALAPPDATA: path.join(home, "local"),
+    XDG_CONFIG_HOME: path.join(home, "config"),
+    XDG_DATA_HOME: path.join(home, "data"),
+    XDG_CACHE_HOME: path.join(home, "cache"),
+  });
+  if (spec.config.authType === "api_key") {
+    env.GEMINI_API_KEY = spec.config.apiKey;
+    if (spec.config.baseUrl) env.GOOGLE_GEMINI_BASE_URL = spec.config.baseUrl;
+  }
+  if (store) bridge = await deviceBridge(spec.endpoint, spec.credential);
+  if (stopping) throw new Error("Turn cancelled before sampling");
+  const version = "1.5.25",
+    base = store ? await restoreCheckpoint(store, native, version) : null;
+  child = spawn(spec.binary, ["acp", "--disable-telemetry"], {
+    cwd,
+    env,
+    windowsHide: true,
+    stdio: ["pipe", "pipe", "ignore"],
+  });
+  childExit = new Promise((resolve) => {
+    child.once("error", (e) => {
+      abort(e);
+      resolve();
+    });
+    child.once("close", () => {
+      for (const p of pending.values())
+        p.no(new Error("Antigravity ACP exited"));
+      resolve();
+    });
+  });
+  child.stdin.on("error", () => {});
+  outputDone = consume().catch(abort);
+  const handshake = await rpc("initialize", {
+    protocolVersion: 1,
+    clientCapabilities: { elicitation: { form: {} } },
+    clientInfo: { name: "Mira", version: "1" },
+  });
+  if (
+    handshake.protocolVersion !== 1 ||
+    handshake.agentInfo?.version !== version
+  )
+    throw new Error("Incompatible Antigravity ACP runtime");
+  if (spec.config.authType === "api_key")
+    await rpc("authenticate", { methodId: "gemini-api-key" });
+  const params = { cwd, mcpServers: bridge ? [bridge.spec] : [] };
+  const session = base
+    ? await rpc("session/load", { ...params, sessionId: base })
+    : await rpc("session/new", params);
+  sessionId = session.sessionId || base;
+  if (!sessionId || (base && sessionId !== base))
+    throw new Error("Unexpected native Antigravity session ID");
+  const opts = session.configOptions || [];
+  const modelOpt = opts.find((o) => o.category === "model" || o.id === "model");
+  const effortOpt = opts.find(
+    (o) =>
+      o.category === "thought_level" || /effort|thinking|thought/i.test(o.id),
+  );
+  if (!store) {
+    const models = (session.models?.availableModels || scalars(modelOpt)).map(
+      (m) => ({
+        id: m.modelId || m.value,
+        displayName: m.name || m.modelId,
+        supportedEffortLevels: scalars(effortOpt).map((x) => x.value),
+      }),
+    );
+    emit({
+      kind: "description",
+      models,
+      defaultModel: session.models?.currentModelId || modelOpt?.currentValue,
+    });
+    return;
+  }
+  const model = spec.model || spec.config.model;
+  if (
+    model &&
+    model !== (session.models?.currentModelId || modelOpt?.currentValue)
+  ) {
+    if (modelOpt)
+      await rpc("session/set_config_option", {
+        sessionId,
+        configId: modelOpt.id,
+        value: model,
+      });
+    else await rpc("session/set_model", { sessionId, modelId: model });
+  }
+  if (spec.effort && effortOpt)
+    await rpc("session/set_config_option", {
+      sessionId,
+      configId: effortOpt.id,
+      value: spec.effort,
+    });
+  recording = true;
+  if (stopping) throw new Error("Turn cancelled before sampling");
+  primaryPrompt = await prompt(spec);
+  while (extraPrompts.size) await Promise.all([...extraPrompts]);
+  finished = true;
+  await eventQueue;
+  if (failed) throw failed;
+  await event({ type: "result", result: primaryPrompt });
+  await stopChild();
+  await outputDone;
+  await eventQueue;
+  if (failed) throw failed;
+  await saveCredential();
+  const checkpoint = await saveCheckpoint(
+    store,
+    native,
+    spec.dir,
+    sessionId,
+    version,
+    stopping || primaryPrompt.stopReason === "cancelled",
+  );
+  await store.finish(checkpoint);
+}
+watchControls().catch(abort);
+try {
+  await run();
+} catch (e) {
+  finished = true;
+  let detail = String(e.message || "Antigravity turn failed");
+  for (const secret of [spec.credential, spec.config.apiKey])
+    if (secret) detail = detail.replaceAll(secret, "[redacted]");
+  const msg = detail
+    .replace(/(Bearer\s+|AIza)[^\s"]+/gi, "[redacted]")
+    .slice(0, 600);
+  if (store) await store.finish({ error: msg }).catch(() => {});
+  else emit({ kind: "description", error: msg });
+} finally {
+  finished = true;
+  await stopChild().catch(() => {});
+  bridge?.close();
+  await saveCredential().catch(() => {});
+  process.stdin.destroy();
+}

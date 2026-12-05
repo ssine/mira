@@ -1,3 +1,4 @@
+import { engineLabel, isNativeEngine } from "./engines.js";
 import { MiraSocket } from "./mira-socket.js";
 import { accountQuery, accountNode, accountGroups, recentAccountKeys } from "./codex-accounts.js";
 import { weeklyQuota, claudePlanQuota, claudePlanPeriod, codexPlanPeriod, planPeriodView } from "./account-quota.js";
@@ -143,7 +144,7 @@ export class AccountSidebar {
       existing.delete(group.key);
       const { node } = this.subscriptionMember(group) ?? group.members[0];
       const quota = this.groupQuota(group);
-      row.firstChild.textContent = `${group.engine === "claude" ? "Claude" : "Codex"} · ${group.name}`;
+      row.firstChild.textContent = `${engineLabel(group.engine)} · ${group.name}`;
       row.dataset.accountEngine = group.engine;
       const summary = this.summaries.get(group.key), estimate = summary?.data?.estimate;
       const cost = Number.isFinite(estimate?.amount) ? `7 天 ${estimate.status === "partial" ? "≥ " : ""}$${estimate.amount.toFixed(2)}`
@@ -156,11 +157,11 @@ export class AccountSidebar {
       const planText = subscription && claudePlanText(quota);
       if (planText) row.lastChild.textContent = planText + (plan?.data?.stale || plan?.message ? " · 上次结果" : "");
       else if (subscription && !plan && this.planJobs.has(subscription.account.nodeAccountId)) row.lastChild.textContent = "套餐用量…";
-      row.title = `${group.engine === "claude" ? "Claude" : "Codex"} · ${group.name} · ${[...new Set(group.members.map(value => value.node.displayName || value.node.hostname))].join("、")}${node.status !== "online" ? " · 上次记录" : ""}`;
+      row.title = `${engineLabel(group.engine)} · ${group.name} · ${[...new Set(group.members.map(value => value.node.displayName || value.node.hostname))].join("、")}${node.status !== "online" ? " · 上次记录" : ""}`;
       if (planText) row.title += ` · ${quota.windows.map(value => `${value.label}${value.resetsAt ? ` ${resetTime(value.resetsAt)} 重置` : ""}`).join("；")}`;
       else if (quota.remaining === null) row.title += " · 最近 7 天标准 API 价格估算，点击查看每日费用";
       if (quota.remaining === null && summary?.message) row.title += ` · ${summary.message}`;
-      row.setAttribute("aria-label", `${group.engine === "claude" ? "Claude" : "Codex"} · ${group.name}，${row.lastChild.textContent}`);
+      row.setAttribute("aria-label", `${engineLabel(group.engine)} · ${group.name}，${row.lastChild.textContent}`);
     }
     for (const row of existing.values()) row.remove();
     const more = this.root.querySelector("[data-account-more]");
@@ -280,7 +281,8 @@ export class AccountSidebar {
     this.limits = cached?.limits ?? (active ? node?.accountSnapshot?.limits : null) ?? null;
     this.message = !active ? "" : !node ? "请选择运行节点" : node.status !== "online" ? "运行节点离线"
       : node.reportedAppServer?.status !== "running" ? "Codex 尚未启动" : cached ? cached.message : "正在读取账户…";
-    this.available = Boolean(active && node?.engine !== "claude" && node?.status === "online" && node?.reportedAppServer?.status === "running");
+    this.available = Boolean(active && !isNativeEngine(node?.engine) && node?.status === "online" && node?.reportedAppServer?.status === "running");
+    if (node?.engine === "antigravity") this.message = "Antigravity 未提供账号额度。";
     if (node?.engine === "claude") this.message = node.authType === "subscription"
       ? "套餐用量来自 claude.ai，Mira Server 每 5 分钟采样一次。" : "Claude SDK 价格估算；网关实际扣费可能不同。";
     this.render();
@@ -451,7 +453,7 @@ export class AccountSidebar {
     };
     const bytes = value => value >= 1024 ** 3 ? `${(value / 1024 ** 3).toFixed(2)} GiB` : `${(value / 1024 ** 2).toFixed(0)} MiB`;
     const fragment = document.createDocumentFragment();
-    if (group?.engine === "claude") { target.replaceChildren(); return; }
+    if (isNativeEngine(group?.engine)) { target.replaceChildren(); return; }
     fragment.append(el("strong", "Codex 内存 · 节点共享"));
     const seen = new Set();
     for (const { node, account } of members) {
@@ -569,7 +571,7 @@ export class AccountSidebar {
       : deadline === "等待更新" ? "已到重置时间，等待更新" : `${deadline} 前剩余 ${remainingText}`;
     const summaryNode = find("[data-account-summary-remaining]");
     this.renderPlanUsage(group);
-    summaryNode.textContent = this.node?.engine === "claude" ? "Claude API · 查看估算费用" : this.node && !this.available ? (this.node.status !== "online" ? "运行节点离线" : "Codex 尚未启动") : summary;
+    summaryNode.textContent = this.node?.engine === "antigravity" ? "Antigravity · 额度未提供" : this.node?.engine === "claude" ? "Claude API · 查看估算费用" : this.node && !this.available ? (this.node.status !== "online" ? "运行节点离线" : "Codex 尚未启动") : summary;
     summaryNode.title = this.message || summary;
     const summaryCredits = find("[data-account-summary-credits]");
     summaryCredits.textContent = this.account?.type !== "chatgpt" ? "" : resetCount === null ? "重置未提供" : `重置 ${resetCount} 次`;
@@ -590,10 +592,10 @@ export class AccountSidebar {
     find("[data-account-refresh]").disabled = (!this.available && !group) || Boolean(this.operation);
     this.root.setAttribute("aria-busy", String(Boolean(this.operation)));
     // Subscriptions chart their remaining quota; API accounts chart estimated cost.
-    const spending = Boolean(group && remaining === null && !this.subscriptionMember(group));
-    find("[data-account-history]").classList.toggle("hidden", spending);
+    const spending = Boolean(group && group.engine !== "antigravity" && remaining === null && !this.subscriptionMember(group));
+    find("[data-account-history]").classList.toggle("hidden", spending || group?.engine === "antigravity");
     find("[data-account-spend]").classList.toggle("hidden", !spending);
-    this.history.select(this.node, this.account, Boolean(this.key) && !spending);
+    this.history.select(this.node, this.account, Boolean(this.key) && group?.engine !== "antigravity" && !spending);
     this.spend.select(group ? { nodeId: group.key } : null, null, Boolean(this.key) && spending && find("#agentAccountDetails").matches(":popover-open"));
     this.renderOverview();
     this.renderMemory();

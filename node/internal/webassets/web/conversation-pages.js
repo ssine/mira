@@ -1,42 +1,41 @@
-// Both native lists retain independent cursors. Merge their read projections only.
+import { conversationEngines, conversationPath } from "./engines.js";
+
 export function conversationPageReader(api, engineOf) {
   const directories = new Map();
   return async query => {
     if (query.get("view") === "children") {
-      const engine = engineOf(query.get("parentThreadId"));
-      return api(`${engine === "claude" ? "/v1/claude/conversations" : "/v1/codex/threads"}?${query}`);
+      return api(`${conversationPath(engineOf(query.get("parentThreadId")))}?${query}`);
     }
-    let cursors = null;
+    let cursors;
     if (query.has("cursor")) {
       try { cursors = JSON.parse(query.get("cursor")); } catch { throw new Error("会话分页已过期，请刷新"); }
     }
-    const fetchPage = async (engine) => {
-      if (cursors && cursors[engine] === null) return { data: [], nextCursor: null };
-      const q = new URLSearchParams(query); q.delete("cursor");
+    const pages = await Promise.all(conversationEngines.map(async engine => {
+      if (cursors && !cursors[engine]) return {};
+      const q = new URLSearchParams(query);
+      q.delete("cursor");
       if (cursors?.[engine]) q.set("cursor", cursors[engine]);
-      try { return await api(`${engine === "claude" ? "/v1/claude/conversations" : "/v1/codex/threads"}?${q}`, { signal: AbortSignal.timeout(15_000) }); }
-      catch (error) { if (engine === "claude" && error.status === 404) return { data: [] }; throw error; }
-    };
-    const [codex, claude] = await Promise.all([fetchPage("codex"), fetchPage("claude")]);
+      try { return await api(`${conversationPath(engine)}?${q}`, { signal: AbortSignal.timeout(15_000) }); }
+      catch (error) { if (engine !== "codex" && error.status === 404) return {}; throw error; }
+    }));
     const scope = query.get("archived") || "0";
-    const catalog = directories.get(scope) || {codex:[],claude:[]};
-    if (Array.isArray(codex.projects)) catalog.codex = codex.projects;
-    if (Array.isArray(claude.projects)) catalog.claude = claude.projects;
+    const catalog = directories.get(scope) || {};
+    const next = {};
+    pages.forEach((page, i) => {
+      const engine = conversationEngines[i];
+      if (Array.isArray(page.projects)) catalog[engine] = page.projects;
+      next[engine] = page.nextCursor || null;
+    });
     directories.set(scope, catalog);
     const projects = new Map();
     const time = p => Date.parse(p?.updatedAt) || 0;
-    for (const p of [...catalog.codex, ...catalog.claude]) {
+    for (const p of Object.values(catalog).flat()) {
       const prior = projects.get(p.key);
       projects.set(p.key, { ...p, count: (prior?.count || 0) + p.count, updatedAt: time(prior) > time(p) ? prior.updatedAt : p.updatedAt });
     }
-    const next = { codex: codex.nextCursor || null, claude: claude.nextCursor || null };
-    return { ...codex, data: [...(codex.data || []), ...(claude.data || [])].sort((a,b) => Date.parse(b.updatedAt)-Date.parse(a.updatedAt)),
-      // Order directories by latest activity across both engines; the sort is
-      // stable, so Servers without updatedAt keep their own order.
-      ...(codex.projects || claude.projects ? { projects: [...projects.values()].sort((a, b) => time(b) - time(a)) } : {}),
-      nextCursor: next.codex || next.claude ? JSON.stringify(next) : null,
-      // Legacy Codex responses already contain the full family tree. Do not
-      // reinterpret those rows as paginated roots merely because Claude pages.
-      paged: codex.paged === true, removed: [...(codex.removed || []), ...(claude.removed || [])] };
+    return { ...pages[0], data: pages.flatMap(page => page.data || []).sort((a,b) => time(b)-time(a)),
+      ...(Object.keys(catalog).length ? { projects: [...projects.values()].sort((a,b) => time(b)-time(a)) } : {}),
+      nextCursor: Object.values(next).some(Boolean) ? JSON.stringify(next) : null,
+      paged: pages[0].paged === true, removed: pages.flatMap(page => page.removed || []) };
   };
 }

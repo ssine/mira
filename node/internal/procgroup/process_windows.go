@@ -1,4 +1,4 @@
-package clauderuntime
+package procgroup
 
 import (
 	"context"
@@ -11,14 +11,14 @@ import (
 	"golang.org/x/sys/windows"
 )
 
-func configureCommand(cmd *exec.Cmd) {
+func Configure(cmd *exec.Cmd) {
 	cmd.SysProcAttr = &syscall.SysProcAttr{CreationFlags: 0x08000000}
 }
 
-// Assign before delivering the start specification: native Claude and tools
+// Assign before delivering the start specification: native CLI and tools
 // cannot spawn until the worker reads it. Closing this job kills descendants
 // even if the SDK wrapper exits first. Detached tools are outside turn liveness.
-func guardProcessTree(cmd *exec.Cmd) (func() bool, error) {
+func Guard(cmd *exec.Cmd) (func() bool, error) {
 	job, err := windows.CreateJobObject(nil, nil)
 	if err != nil {
 		return nil, err
@@ -42,19 +42,19 @@ func guardProcessTree(cmd *exec.Cmd) (func() bool, error) {
 	}
 	return func() bool { return windows.CloseHandle(job) == nil }, nil
 }
-func killCommand(cmd *exec.Cmd) {
+func Kill(cmd *exec.Cmd) {
 	if cmd.Process == nil {
 		return
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 	defer cancel()
 	killer := exec.CommandContext(ctx, "taskkill.exe", "/PID", strconv.Itoa(cmd.Process.Pid), "/T", "/F")
-	configureCommand(killer)
+	Configure(killer)
 	if killer.Run() != nil {
 		_ = cmd.Process.Kill()
 	}
 }
 
-// settleProcessGroup is a no-op on Windows: job objects end the tree when the
+// Settle is a no-op on Windows: job objects end the tree when the
 // worker's job closes, and Windows has no group SIGTERM to deliver first.
-func settleProcessGroup(cmd *exec.Cmd, grace time.Duration) {}
+func Settle(cmd *exec.Cmd, grace time.Duration) {}

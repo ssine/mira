@@ -38,6 +38,7 @@ type Server struct {
 	siteProxies           siteProxyStore
 	siteLifecycle         sync.RWMutex
 	stopClaudeExecution   func()
+	stopAntigravity       func()
 	claudeExecutionMu     sync.Mutex
 	claudeExecution       map[string]claudeExecutionObservation
 	claudeLive            claudeLiveHub
@@ -143,6 +144,7 @@ func New(ctx context.Context, configuration Config) (*Server, error) {
 	server.stopSchedules = server.startScriptScheduler(ctx)
 	server.stopRecovery = server.startAutomaticRecovery(ctx)
 	server.stopClaudeExecution = server.startClaudeExecutionReconciliation(ctx)
+	server.stopAntigravity = server.startAntigravityReconciliation(ctx)
 	server.stopErasure = StartThreadErasureWorker(ctx, pool, configuration.Logger)
 	server.stopAccountCosts = viewService.StartAccountCostProjector(ctx, configuration.Logger)
 	server.stopConversationIndex = viewService.StartConversationIndexer(ctx, configuration.Logger)
@@ -195,6 +197,9 @@ func (server *Server) Shutdown(ctx context.Context) error {
 	server.closeOnce.Do(func() {
 		if server.stopSchedules != nil {
 			server.stopSchedules()
+		}
+		if server.stopAntigravity != nil {
+			server.stopAntigravity()
 		}
 		if server.stopClaudeExecution != nil {
 			server.stopClaudeExecution()

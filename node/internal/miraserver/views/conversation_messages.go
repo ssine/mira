@@ -49,6 +49,12 @@ func (service *Service) ReadConversationMessages(ctx context.Context, storeID, t
 		}
 	}
 	if !found {
+		body, found, err = service.describeAntigravity(ctx, threadID)
+		if err != nil {
+			return Result{}, err
+		}
+	}
+	if !found {
 		return errorResult(404, "conversation not found", "not_found"), nil
 	}
 	engine, generation := body["engine"].(string), body["generation"].(int64)
@@ -59,6 +65,8 @@ func (service *Service) ReadConversationMessages(ctx context.Context, storeID, t
 	switch {
 	case options.Tools && engine == "codex":
 		items, next, err = service.readCodexItems(ctx, storeID, threadID, generation, after, options.Limit, options.ToolLimit)
+	case options.Tools && engine == "antigravity":
+		items, next, err = service.readAntigravityItems(ctx, threadID, after, options.Limit, options.ToolLimit)
 	case options.Tools:
 		items, next, err = service.readClaudeItems(ctx, body["sessionId"].(string), subpath, after, options.Limit, options.ToolLimit)
 	default:
@@ -83,7 +91,7 @@ func (service *Service) readIndexedProse(ctx context.Context, engine, storeID, t
 	}
 	limit = min(limit, conversationMessagesMax)
 	scope := storeID
-	if engine == "claude" {
+	if engine != "codex" {
 		scope = ""
 	}
 	rows, err := service.pool.Query(ctx, `SELECT item_seq,role,body,recorded_at FROM mira_conversation_messages

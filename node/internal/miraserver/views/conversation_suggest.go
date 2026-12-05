@@ -251,23 +251,24 @@ func (service *Service) loadSuggestCorpus(ctx context.Context, storeID string) (
 		if err := rows.Err(); err != nil {
 			return err
 		}
-		rows, err = tx.Query(ctx, `SELECT s.session_id::text,s.title,s.node_id::text,s.cwd,s.updated_at,
-  COALESCE((SELECT left(m.body||'',$1) FROM mira_conversation_messages m WHERE m.engine='claude' AND m.store_id='' AND m.thread_id=s.session_id::text
+		rows, err = tx.Query(ctx, `SELECT s.engine,s.session_id::text,s.title,s.node_id::text,s.cwd,s.updated_at,
+  COALESCE((SELECT left(m.body||'',$1) FROM mira_conversation_messages m WHERE m.engine=s.engine AND m.store_id='' AND m.thread_id=s.session_id::text
     AND m.role='user' ORDER BY m.generation,m.item_seq LIMIT 1),''),
-  COALESCE((SELECT left(m.body||'',$1) FROM mira_conversation_messages m WHERE m.engine='claude' AND m.store_id='' AND m.thread_id=s.session_id::text
+  COALESCE((SELECT left(m.body||'',$1) FROM mira_conversation_messages m WHERE m.engine=s.engine AND m.store_id='' AND m.thread_id=s.session_id::text
     AND m.role='user' ORDER BY m.generation DESC,m.item_seq DESC LIMIT 1),'')
- FROM mira_claude_sessions s WHERE NOT s.archived ORDER BY s.updated_at DESC,s.session_id DESC LIMIT $2`, suggestTextRunes, suggestMaxRoots)
+ FROM (SELECT 'claude' AS engine,session_id,title,node_id,cwd,updated_at FROM mira_claude_sessions WHERE NOT archived
+ UNION ALL SELECT 'antigravity',id,title,node_id,cwd,updated_at FROM mira_agy_sessions WHERE NOT archived) s ORDER BY s.updated_at DESC,s.session_id DESC LIMIT $2`, suggestTextRunes, suggestMaxRoots)
 		if err != nil {
 			return err
 		}
 		defer rows.Close()
 		for rows.Next() {
-			var id, title, nodeID, cwd, first, last string
+			var engine, id, title, nodeID, cwd, first, last string
 			var updated time.Time
-			if err := rows.Scan(&id, &title, &nodeID, &cwd, &updated, &first, &last); err != nil {
+			if err := rows.Scan(&engine, &id, &title, &nodeID, &cwd, &updated, &first, &last); err != nil {
 				return err
 			}
-			documents = append(documents, suggestDocumentFrom("claude", id, title, nodeID, cwd, updated, first, last))
+			documents = append(documents, suggestDocumentFrom(engine, id, title, nodeID, cwd, updated, first, last))
 		}
 		return rows.Err()
 	})

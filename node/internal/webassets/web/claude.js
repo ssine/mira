@@ -1,3 +1,5 @@
+import { antigravityTrace } from "./antigravity.js";
+import { engineLabel } from "./engines.js";
 // Native Claude events -> shared, ephemeral transcript items. No Codex rollouts.
 const compact = (value, limit = 160) => {
   const line = String(value ?? "").replace(/\s+/g, " ").trim();
@@ -289,7 +291,7 @@ export function claudeTrace(rows, { child = false, activeTurn = null, source = n
 }
 
 export class ClaudeRuntime {
-  constructor(api) { this.api = api; this.turnRequests = new Map(); this.steerRequests = new Map(); this.reset(); }
+  constructor(api, engine = "claude") { this.engine = engine; this.api = api; this.turnRequests = new Map(); this.steerRequests = new Map(); this.reset(); }
   reset(id = null) { this.epoch = (this.epoch || 0) + 1; this.id = id; this.rows = new Map(); this.cursor = 0; this.earliest = null; this.restored = false; this.liveCursor = 0; this.session = null; }
   // A browser-cached copy of the rows read so far. The next latest-page read
   // keeps the cached older rows only when that page overlaps them.
@@ -303,7 +305,8 @@ export class ClaudeRuntime {
     // Partial output belongs to the running turn; afterwards durable assistant
     // events hold the complete text.
     for (const [key, row] of this.rows) if (row.live && row.turnId !== activeTurn) this.rows.delete(key);
-    return claudeTrace([...this.rows.values()].sort(rowOrder), { child: !!thread.subpath, activeTurn,
+    const project = this.engine === "antigravity" ? antigravityTrace : claudeTrace;
+    return project([...this.rows.values()].sort(rowOrder), { child: !!thread.subpath, activeTurn,
       source: { nodeId: thread.runtimeNodeId ?? thread.sourceNodeId ?? null, cwd: thread.cwd ?? "" } });
   }
   // Ephemeral items pushed by the Server's live stream. Only streaming deltas
@@ -325,17 +328,17 @@ export class ClaudeRuntime {
   current(thread) {
     return { ...this.trace(thread, this.session?.activeTurn ?? null), session: this.session, nextCursor: this.earliest, changed: true, more: false };
   }
-  call(path, body) { return this.api(`/v1/claude/${path}`, body === undefined ? {} : { method: "POST", body: JSON.stringify(body) }); }
+  call(path, body) { return this.api(`/v1/${this.engine}/${path}`, body === undefined ? {} : { method: "POST", body: JSON.stringify(body) }); }
   async prepare(nodeId, progress = () => {}) {
     let state = await this.call(`runtimes/${nodeId}/prepare`, {});
     const deadline = Date.now() + 660_000;
     while (state.status === "preparing") {
-      progress("正在准备 Claude SDK…");
-      if (Date.now() > deadline) throw new Error("Claude SDK 准备超时，请稍后重试");
+      progress(`正在准备 ${engineLabel(this.engine)}…`);
+      if (Date.now() > deadline) throw new Error("运行环境准备超时，请稍后重试");
       await new Promise(resolve => setTimeout(resolve, 1000));
       state = await this.call(`runtimes/${nodeId}/status`, {});
     }
-    if (state.status !== "ready") throw new Error(state.error || "Claude 未就绪");
+    if (state.status !== "ready") throw new Error(state.error || "运行环境未就绪");
   }
   async models(node, progress) {
     await this.prepare(node.nodeId, progress);
@@ -350,7 +353,7 @@ export class ClaudeRuntime {
       const match = catalog.find(m => m.resolvedModel === provider.model) || catalog.find(m => base(m.resolvedModel) === base(provider.model));
       models.unshift({ model: provider.model, displayName: match?.displayName || provider.model, description: "账号默认模型", supportedReasoningEfforts: match ? efforts(match) : [] });
     }
-    return { defaultModel: provider.model || models[0]?.model, configuredReasoningEffort: provider.effort || null, models };
+    return { defaultModel: provider.model || info.defaultModel || models[0]?.model, configuredReasoningEffort: provider.effort || null, models };
   }
   // Reads every older page into rows without building the transcript; the
   // caller paints once. Stops on a selection change (epoch) or `cancelled()`.

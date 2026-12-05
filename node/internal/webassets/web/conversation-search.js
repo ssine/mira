@@ -1,3 +1,4 @@
+import { engineLabel, isNativeEngine } from "./engines.js";
 // Full-text search over conversation titles and user/assistant prose. While a
 // query is present the results replace the sidebar's conversation list.
 
@@ -139,7 +140,7 @@ export class ConversationSearch {
       const meta = document.createElement("span");
       meta.className = "search-result-meta";
       const parts = [];
-      if (item.engine === "claude") parts.push("Claude");
+      if (isNativeEngine(item.engine)) parts.push(engineLabel(item.engine));
       if (item.parentThreadId) parts.push(`子 Agent · ${item.rootTitle || "未命名对话"}`);
       if (item.archived) parts.push("已归档");
       if (item.hitCount > 1) parts.push(`${item.hitCount} 处`);
