@@ -1,3 +1,6 @@
 # Unified patches contain context prefixes before upstream tabs and blank lines.
 # Preserve these exact bytes; whitespace checking still applies to source files.
 *.patch -text -whitespace
+
+# The Server embeds migration SQL and verifies its SHA-256 on every platform.
+node/internal/miraserver/foundation/*.sql text eol=lf
