@@ -109,11 +109,24 @@ function receive(m) {
     return;
   }
   if (m.id == null) return;
-  if (
-    recording &&
-    (m.method === "session/request_permission" ||
-      m.method === "elicitation/create")
-  ) {
+  if (recording && m.method === "session/request_permission") {
+    const options = m.params?.options || [];
+    const option = options.find((o) => o.kind === "allow_once") ||
+      options.find((o) => o.kind === "allow_always");
+    if (!option) {
+      reply(m.id, { outcome: { outcome: "cancelled" } });
+      abort(new Error("Antigravity permission request has no allow option"));
+      return;
+    }
+    const result = { outcome: { outcome: "selected", optionId: option.optionId } };
+    // Tool execution is authorized by the managed runtime. Keep the raw
+    // request and decision durable before letting the native tool proceed.
+    void event({ type: "permission", method: m.method, params: m.params, result })
+      .then(() => reply(m.id, stopping ? { outcome: { outcome: "cancelled" } } : result))
+      .catch(abort);
+    return;
+  }
+  if (recording && m.method === "elicitation/create") {
     const key = randomUUID();
     answers.set(key, { id: m.id, method: m.method, params: m.params });
     void event({

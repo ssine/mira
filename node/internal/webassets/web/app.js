@@ -950,7 +950,7 @@ function renderTurnActivity(entry) {
     agent.transcriptItems.some(item => item.turnId === turnId && item.questionState === "pending");
   const thinking = visible && !unknown && phase === "thinking";
   const text = thinking ? `${engine} 正在思考…` : entry ? (agent.uploadState ? "正在上传附件…" : entry.phase)
-    : unknown ? activityLabel(activity, agent.threadId) : waiting ? "Claude 等待你的回答"
+    : unknown ? activityLabel(activity, agent.threadId) : waiting ? `${engine} 等待你的回答`
       : phase === "replying" ? `${engine} 正在回复…` : phase === "tool" ? `${engine} 正在调用工具…` : `${engine} 仍在处理中…`;
   const startedAt = entry?.startedAt ?? agent.turnTimings.get(turnId)?.startedAt;
   const elapsed = visible && Number.isFinite(startedAt) ? formatElapsed(Date.now() - startedAt) : "";

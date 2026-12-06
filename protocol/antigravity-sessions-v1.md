@@ -10,7 +10,7 @@ Mira Server 的 PostgreSQL 保存 Antigravity 托管会话的有序事件和原�
 
 Mira 为登录及执行设置 `AGY_CLI_FORCE_FILE_TOKEN_STORAGE=1`。每个 Google 账号保留自己的 `antigravity-oauth-token`。登录成功后，Node 只从临时目录取走该文件。会话运行前复制本账号令牌，结束时原子保存轮换后的令牌。同一账号的模型探测和执行串行使用凭据。退出账号删除本地托管令牌。
 
-共用对话页使用 ACP 协商的模型选项，可发送附件、查看工具活动与编辑、回答权限请求、在运行中追加输入或中断，再从另一浏览器打开。项目规则由原生 AGY 加载，Mira 的 Node 指令及 CLI 路径写入本轮私有 `GEMINI.md`。stdio MCP 适配器使用本轮的回环地址和临时凭据调用共享设备工具，Mira Node 身份留在父 worker。命令行可以使用 `mira conversation search <关键词> --engine antigravity` 和 `mira conversation read <会话 ID>`。[Google ACP 文档](https://antigravity.google/docs/ide/extensions/acp/)
+共用对话页使用 ACP 协商的模型选项，可发送附件、查看工具活动与编辑、回答问题、在运行中追加输入或中断，再从另一浏览器打开。工具默认获准执行。Node 收到 ACP `session/request_permission` 时选择 `allow_once`，或使用可用的 `allow_always`，将原始请求和自动答复保存为 `permission` 事件后回复原生进程。`elicitation/create` 继续显示问答表单，等待用户输入。历史权限问答仍可回放。项目规则由原生 AGY 加载，Mira 的 Node 指令及 CLI 路径写入本轮私有 `GEMINI.md`。stdio MCP 适配器使用本轮的回环地址和临时凭据调用共享设备工具，Mira Node 身份留在父 worker。命令行可以使用 `mira conversation search <关键词> --engine antigravity` 和 `mira conversation read <会话 ID>`。[Google ACP 文档](https://antigravity.google/docs/ide/extensions/acp/)
 
 ## 存储与恢复
 

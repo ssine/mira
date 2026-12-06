@@ -4,7 +4,7 @@ import fs from "node:fs/promises";
 import { fileURLToPath } from "node:url";
 
 export const questionThread = "00000000-0000-4000-8000-0000000000a1";
-export async function startQuestionFixture({ cacheHistory = false, images = false, compaction = false, longHistory = 0 } = {}) {
+export async function startQuestionFixture({ cacheHistory = false, images = false, compaction = false, longHistory = 0, engine = "claude" } = {}) {
   const nodeId = "00000000-0000-4000-8000-000000000001", accountId = "00000000-0000-4000-8000-000000000002";
   const turnId = "00000000-0000-4000-8000-000000000003", questionId = "00000000-0000-4000-8000-000000000004";
   const session = { sessionId: questionThread, nodeId, nodeAccountId: accountId, title: "Claude 问答回归", cwd: "/work", model: "opus", persistence: "pending", activeTurn: turnId };
@@ -13,7 +13,31 @@ export async function startQuestionFixture({ cacheHistory = false, images = fals
     claudeAccounts: [{ nodeAccountId: accountId, name: "Claude fixture", enabled: true, configured: true, engine: "claude", reportedAppServer: { status: "ready" } }] };
   const events = [], answers = [], turns = [];
   let failAnswer = false, delayAnswer = false, heldAnswer;
-  const emit = payload => events.push({ seq: events.length + 1, turnId, payload });
+  const emit = payload => {
+    if (engine === "antigravity") {
+      if (payload.type === "mira_user") payload = { ...payload, type: "user" };
+      if (payload.type === "mira_answer") payload = { ...payload, type: "answer" };
+      if (payload.type === "mira_completed") payload = { ...payload, type: "finished" };
+      if (payload.type === "mira_question") payload = {
+        type: "question", questionId: payload.questionId, method: "elicitation/create",
+        params: { requestedSchema: { type: "object",
+          properties: Object.fromEntries(payload.questions.map(q => [q.question, {
+            type: "string", description: q.question, ...(q.options?.length ? { enum: q.options.map(o => o.label) } : {}),
+          }])),
+          required: payload.questions.map(q => q.question),
+        } },
+      };
+    }
+    events.push({ seq: events.length + 1, turnId, payload });
+  };
+  if (engine === "antigravity") {
+    node.capabilities.antigravityRuntimeV1 = true;
+    node.antigravityAccounts = node.claudeAccounts.map(account => ({ ...account, engine, name: "Antigravity fixture" }));
+    node.claudeAccounts = [];
+    session.title = "Antigravity 问答回归";
+    emit({ type: "permission", method: "session/request_permission", params: { toolCall: { title: "Read project files" } },
+      result: { outcome: { outcome: "selected", optionId: "allow" } } });
+  }
   emit({ type: "mira_user", text: "请先让我选择，再继续。" });
   const questions = [
     { header: "部署位置", question: "这次部署到哪里？", multiSelect: false, options: [{ label: "Home Server", description: "只更新服务端" }, { label: "WSL", description: "更新当前执行节点" }] },
@@ -60,7 +84,7 @@ export async function startQuestionFixture({ cacheHistory = false, images = fals
   const pageRequests = [];
   let holdHistory = false;
   const heldHistory = new Set();
-  const summary = () => ({ ...session, threadId: questionThread, engine: "claude", runtimeNodeId: nodeId, generation: 1, listRoot: true, childCount: 0,
+  const summary = () => ({ ...session, threadId: questionThread, engine, runtimeNodeId: nodeId, generation: 1, listRoot: true, childCount: 0,
     itemCount: events.length, updatedAt: new Date().toISOString(), activity: { state: session.activeTurn ? "running" : "idle", turnId: session.activeTurn, generation: 1, itemCount: events.length } });
   const source = await fs.readFile(new URL("../node/internal/webassets/webassets.go", import.meta.url), "utf8");
   const csp = source.match(/const contentSecurityPolicy = "([^"]+)"/)[1];
@@ -79,6 +103,8 @@ export async function startQuestionFixture({ cacheHistory = false, images = fals
       if (body.action === "release") { delayAnswer = false; heldAnswer?.(); heldAnswer = null; }
       if (body.action === "poll") emit({ type: "system", subtype: "status", status: "waiting" });
       if (body.action === "question") emit({ type: "mira_question", questionId: `${questionId.slice(0, -1)}5`, questions: [questions[0]] });
+      if (body.action === "legacy-permission") emit({ type: "question", questionId: "legacy-permission", method: "session/request_permission",
+        params: { toolCall: { title: "Legacy read" }, options: [{ kind: "allow_once", optionId: "allow", name: "Allow" }] } });
       // No terminal event: reconciliation can clear the turn independently.
       if (body.action === "end") { session.activeTurn = null; session.persistence = "incomplete"; session.historyAcknowledgementRequired = true; }
       if (body.action === "complete") { session.activeTurn = null; emit({ type: "mira_completed" }); }
@@ -90,8 +116,9 @@ export async function startQuestionFixture({ cacheHistory = false, images = fals
     if (path === `/v1/nodes/${nodeId}`) return json(node);
     if (path === "/v1/codex/threads") return json({ data: [], projects: [], paged: true });
     if (path.startsWith("/v1/codex/threads/")) return json({ error: "missing" }, 404);
-    if (path === "/v1/claude/conversations") return json({ data: [summary()], projects: [{ key: JSON.stringify([nodeId, "/work"]), nodeId, cwd: "/work", count: 1 }], paged: true });
-    if (path === `/v1/claude/conversations/${questionThread}`) return json(summary());
+    if (path === `/v1/${engine}/conversations`) return json({ data: [summary()], projects: [{ key: JSON.stringify([nodeId, "/work"]), nodeId, cwd: "/work", count: 1 }], paged: true });
+    if (path === `/v1/${engine}/conversations/${questionThread}`) return json(summary());
+    if (/^\/v1\/(claude|antigravity)\/conversations\//.test(path)) return json({ error: "missing" }, 404);
     if (path.includes("/runtimes/")) return json(path.endsWith("describe") ? { models: [{ value: "opus", displayName: "Claude" }] } : { status: "ready" });
     if (path.endsWith("/events")) {
       if (holdHistory) await new Promise(resolve => { heldHistory.add(resolve); res.once("close", () => { heldHistory.delete(resolve); resolve(); }); });
@@ -144,4 +171,4 @@ export async function startQuestionFixture({ cacheHistory = false, images = fals
   await new Promise(resolve => server.listen(0, "127.0.0.1", resolve));
   return { origin: `http://127.0.0.1:${server.address().port}`, close: () => new Promise(resolve => server.close(resolve)) };
 }
-if (process.argv[1] === fileURLToPath(import.meta.url)) console.log((await startQuestionFixture({ cacheHistory: process.argv.includes("--cache") })).origin);
+if (process.argv[1] === fileURLToPath(import.meta.url)) console.log((await startQuestionFixture({ cacheHistory: process.argv.includes("--cache"), engine: process.argv.includes("--antigravity") ? "antigravity" : "claude" })).origin);
