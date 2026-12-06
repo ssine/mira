@@ -6,7 +6,7 @@ Mira 把 Windows、WSL、Linux、NAS 和 Android 组织成一个由用户批准�
 顺序和热历史；可选的对象存储只保存不可变、按哈希校验的冷历史正文（见
 [冷历史](docs/cold-history.md)）。
 
-1.0.143 修复了网页版恢复 Codex 对话时模型切回账号默认值的问题。恢复时会同时传入该对话保存的模型和思考强度，下一轮继续使用原先选择的模型。更新 Mira Server 即可生效。
+1.0.144 修复了 Antigravity 工具调用反复请求授权及等待提示误显示 Claude 的问题。托管工具默认允许执行，Ask User 问答继续等待用户回答。更新 Mira Server 和执行 Node 后生效。
 
 1.0.142 接入 Google Antigravity CLI。在「Agent 账号」选择「Google 账号登录」，即可使用个人账号的 Google AI Pro 或 Ultra 订阅。也支持 Gemini API key。保存后在共用会话页选择该账号。AGY 托管会话由 PostgreSQL 保存，每轮从独立运行目录执行和恢复。需要支持此功能的 Server 与执行 Node，数据库迁移为 schema 53。[Antigravity 会话协议](protocol/antigravity-sessions-v1.md)
 
@@ -275,13 +275,13 @@ Supervisor 和 Web 已合并进同一个原生 Mira 镜像，运行时不需要 
 Linux（也适用于 WSL，支持 amd64/arm64）：
 
 ```sh
-curl -fsSL https://raw.githubusercontent.com/ssine/mira/main/scripts/install.sh | sh -s -- --role node --server https://mira.example.com --version 1.0.143
+curl -fsSL https://raw.githubusercontent.com/ssine/mira/main/scripts/install.sh | sh -s -- --role node --server https://mira.example.com --version 1.0.144
 ```
 
 Windows x64（在管理员 PowerShell 中运行）：
 
 ```powershell
-powershell.exe -NoProfile -ExecutionPolicy Bypass -Command "& ([scriptblock]::Create((irm 'https://raw.githubusercontent.com/ssine/mira/main/scripts/install.ps1'))) -Role node -Server 'https://mira.example.com' -Version '1.0.143'"
+powershell.exe -NoProfile -ExecutionPolicy Bypass -Command "& ([scriptblock]::Create((irm 'https://raw.githubusercontent.com/ssine/mira/main/scripts/install.ps1'))) -Role node -Server 'https://mira.example.com' -Version '1.0.144'"
 ```
 
 命令会下载并校验指定 Release、安装并启动 Node，然后向 Server 提交注册申请。显式版本可以避免查询
