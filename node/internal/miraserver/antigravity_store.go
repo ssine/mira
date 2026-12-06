@@ -221,7 +221,7 @@ func agyAppendEvent(ctx context.Context, tx pgx.Tx, id, turn, operation string, 
 		tag, e := tx.Exec(ctx, `UPDATE mira_conversation_messages SET body=body||$3
      WHERE engine='antigravity' AND store_id='' AND thread_id=$1 AND generation=1 AND role='assistant' AND octet_length(body)<65536 AND item_seq=(
        SELECT max(item_seq) FROM mira_conversation_messages WHERE engine='antigravity' AND store_id='' AND thread_id=$1 AND generation=1)
-     AND EXISTS(SELECT 1 FROM mira_agy_events WHERE session_id=$1::text::uuid AND seq=$2::bigint-1 AND turn_id=$4 AND payload->'update'->>'sessionUpdate'='agent_message_chunk')`, id, seq, body, turn)
+     AND EXISTS(SELECT 1 FROM mira_agy_events WHERE session_id=$1::text::uuid AND seq=$2::bigint-1 AND turn_id=$4 AND payload::text ~ '"sessionUpdate"[[:space:]]*:[[:space:]]*"agent_message_chunk"')`, id, seq, body, turn)
 		if e != nil || tag.RowsAffected() > 0 {
 			return e
 		}

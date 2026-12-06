@@ -395,7 +395,8 @@ function selectedAccountNode(nodeId = $("#agentRuntimeNode").value) {
 
 function acceptClaudeSummary(thread) {
   agent.threads = mergeThreadPages(agent.threads, [thread]);
-  acceptThreadActivity(thread); rememberThreadCost(thread);
+  acceptThreadActivity(thread);
+  if (thread.engine === "claude" || Object.hasOwn(thread, "costEstimate")) rememberThreadCost(thread);
   if (thread.threadId === agent.threadId) {
     agent.threadRuntimeNodeId = thread.runtimeNodeId;
     setConversationTitle(thread.title || engineLabel(thread.engine) + " 会话");
@@ -521,11 +522,20 @@ function paintClaudeTranscript(threadId, thread, result, options = {}) {
   const previous = agent.transcriptThreadId === threadId ? agent.transcriptItems : null;
   agent.transcriptThreadId = threadId; agent.transcriptGeneration = 1;
   const previousCosts = new Map(agent.transcriptItems.filter(i => i.turnCostEstimate).map(i => [i.key, i.turnCostEstimate]));
+  const previousTimings = new Map(agent.transcriptItems.filter(i => Number.isFinite(i.turnElapsedMs)).map(i => [i.key, {
+    turnElapsedMs: i.turnElapsedMs, turnCompletedAt: i.turnCompletedAt, turnOutputRate: i.turnOutputRate,
+  }]));
   // Every read projects new objects. Keep those whose card would look the same,
   // so a live repaint only visits what changed.
   const known = new Map((previous ?? []).map(item => [item.key, item]));
   for (const [index, item] of result.trace.entries()) {
     item.turnCostEstimate ??= previousCosts.get(item.key);
+    const priorTiming = previousTimings.get(item.key);
+    if (priorTiming) {
+      if (!Number.isFinite(item.turnElapsedMs)) item.turnElapsedMs = priorTiming.turnElapsedMs;
+      item.turnCompletedAt ??= priorTiming.turnCompletedAt;
+      item.turnOutputRate ??= priorTiming.turnOutputRate;
+    }
     const same = known.get(item.key);
     if (sameClaudeItem(same, item)) result.trace[index] = Object.assign(same, item);
   }
@@ -601,7 +611,7 @@ function traceCard(key) {
 // The fields a Claude transcript card shows.
 function sameClaudeItem(left, right) {
   return Boolean(left) && ["kind", "title", "body", "status", "turnId", "compactionSummary", "steerState", "questionId", "questionState", "completedAt", "turnElapsedMs", "turnCompletedAt"]
-    .every(field => left[field] === right[field]) && left.image?.url === right.image?.url &&
+    .every(field => left[field] === right[field]) && left.image?.url === right.image?.url && left.image?.href === right.image?.href &&
     ["activity", "turnCostEstimate", "turnOutputRate"].every(field => left[field] === right[field] || JSON.stringify(left[field]) === JSON.stringify(right[field]));
 }
 
@@ -1152,7 +1162,7 @@ function renderConversationTokenUsage(threadId) {
 
 function acceptThreadActivity(thread, checkedAt = Date.now()) {
   acceptThreadTokenUsage(thread, checkedAt);
-  if (thread.engine === "claude") rememberThreadCost(thread);
+  if (thread.engine === "claude" || (thread.engine === "antigravity" && Object.hasOwn(thread, "costEstimate"))) rememberThreadCost(thread);
   if (thread.readState) acceptThreadReadState(thread.threadId, thread.readState);
   const incoming = thread.activity;
   if (!incoming) return;
@@ -3785,7 +3795,7 @@ function refreshTurnFooters(turnIds = null) {
     const legacy = cards.findLast((card) => card._miraTimingScope === "turn" && Number.isFinite(card._miraElapsedMs));
     const live = agent.turnTimings.get(id);
     const elapsedMs = stored?._miraTurnElapsedMs ?? (live?.completedAt ? live.elapsedMs : null) ?? legacy?._miraElapsedMs;
-    const completedAt = stored?._miraTurnCompletedAt ?? live?.completedAt ?? legacy?._miraCompletedAt;
+    const completedAt = stored?._miraTurnCompletedAt ?? cards.findLast((card) => card._miraTurnCompletedAt)?._miraTurnCompletedAt ?? live?.completedAt ?? legacy?._miraCompletedAt;
     const approximate = stored?._miraTurnElapsedApproximate ?? live?.elapsedApproximate ?? legacy?._miraElapsedApproximate;
     const costEstimate = cards.findLast((card) => card._miraTurnCostEstimate)?._miraTurnCostEstimate;
     // Claude derives the rate from loaded events; Codex receives it with the cost.
@@ -4684,9 +4694,9 @@ async function loadToolDetails(card) {
 }
 
 function scheduleTranscriptCosts(threadId, transcript) {
-  if (engineOf(threadId) === "antigravity") return;
-  // A running Claude turn is priced by its summary; fetch its footer once it settles.
-  const running = isNativeEngine(engineOf(threadId)) ? agent.activeTurns.get(threadId) : null;
+  const engine = engineOf(threadId);
+  // A running native turn is priced by its summary; fetch its footer once it settles.
+  const running = isNativeEngine(engine) ? agent.activeTurns.get(threadId) : null;
   const turnIds = [...new Set((transcript.trace ?? [])
     .filter((item) => item.kind === "assistant" && item.turnId && item.turnId !== running &&
       (item.turnCostEstimate == null || item.turnCostEstimate.running))
@@ -4698,26 +4708,45 @@ function scheduleTranscriptCosts(threadId, transcript) {
   // bounded batches, and stop once the reader has moved on.
   const batches = [];
   for (let index = 0; index < turnIds.length; index += 50) batches.push(turnIds.slice(index, index + 50));
+  const basePath = engine === "antigravity" ? "/v1/antigravity/sessions" : engine === "claude" ? "/v1/claude/sessions" : "/v1/codex/threads";
   const job = (async () => {
     for (const batch of batches) {
       if (agent.threadId !== threadId) return;
       const query = new URLSearchParams({ storeId: "personal" });
       for (const turnId of batch) query.append("turnId", turnId);
-      const result = await api(`${isNativeEngine(engineOf(threadId)) ? "/v1/claude/sessions" : "/v1/codex/threads"}/${encodeURIComponent(threadId)}/costs?${query}`);
+      const result = await api(`${basePath}/${encodeURIComponent(threadId)}/costs?${query}`);
       if (agent.threadId !== threadId || agent.transcriptGeneration !== result.generation) return;
       const turns = new Set(batch);
       for (const item of agent.transcriptItems) {
-        if (item.kind === "assistant" && turns.has(item.turnId) && Object.hasOwn(result.turnCostEstimates ?? {}, item.turnId)) {
+        if (item.kind !== "assistant" || !turns.has(item.turnId)) continue;
+        if (Object.hasOwn(result.turnCostEstimates ?? {}, item.turnId)) {
           item.turnCostEstimate = result.turnCostEstimates[item.turnId];
+          if (item.turnCostEstimate?.outputRate) item.turnOutputRate = item.turnCostEstimate.outputRate;
+        }
+        const timing = result.turnTimings?.[item.turnId];
+        if (timing && Number.isFinite(timing.elapsedMs)) {
+          item.turnElapsedMs = timing.elapsedMs;
+          if (timing.completedAt) item.turnCompletedAt = timing.completedAt;
         }
       }
       for (const card of $("#conversationTrace").querySelectorAll(".trace-card.assistant[data-turn-id]")) {
-        if (Object.hasOwn(result.turnCostEstimates ?? {}, card.dataset.turnId)) {
-          card._miraTurnCostEstimate = result.turnCostEstimates[card.dataset.turnId];
+        const tid = card.dataset.turnId;
+        if (Object.hasOwn(result.turnCostEstimates ?? {}, tid)) {
+          card._miraTurnCostEstimate = result.turnCostEstimates[tid];
+          if (card._miraTurnCostEstimate?.outputRate) card._miraTurnOutputRate = card._miraTurnCostEstimate.outputRate;
+        }
+        const timing = result.turnTimings?.[tid];
+        if (timing && Number.isFinite(timing.elapsedMs)) {
+          card._miraTurnElapsedMs = timing.elapsedMs;
+          if (timing.completedAt) card._miraTurnCompletedAt = timing.completedAt;
         }
       }
       const projected = agent.threads.find((thread) => thread.threadId === threadId);
-      if (projected) rememberThreadCost({ ...projected, ...result });
+      if (projected) {
+        const merged = { ...projected, ...result };
+        if (Object.hasOwn(result, "tokenUsage")) acceptThreadTokenUsage(merged);
+        if (Object.hasOwn(result, "costEstimate") || engine === "codex" || Object.hasOwn(projected, "costEstimate")) rememberThreadCost(merged);
+      }
       refreshTurnFooters(turns);
       renderThreadStates();
     }
@@ -4816,7 +4845,7 @@ function transcriptTraceOptions(item) {
     transcriptKey: item.key, sourceContext: { cwd: "", ...item.sourceContext, sourceThreadId: agent.threadId, sourceTurnId: item.turnId }, toolDetail: item.toolDetail, compactionSummary: item.compactionSummary ?? "",
     completedAt: item.completedAt, elapsedMs: item.elapsedMs, timingScope: item.timingScope,
     elapsedApproximate: item.elapsedApproximate,
-    ...(Number.isFinite(item.turnElapsedMs) ? {
+    ...(Number.isFinite(item.turnElapsedMs) || item.turnCompletedAt || item.turnCostEstimate || item.turnOutputRate ? {
       turnCompletedAt: item.turnCompletedAt, turnElapsedMs: item.turnElapsedMs,
       turnElapsedApproximate: item.turnElapsedApproximate, turnCostEstimate: item.turnCostEstimate,
       turnOutputRate: item.turnOutputRate,

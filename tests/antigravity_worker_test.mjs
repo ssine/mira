@@ -197,6 +197,104 @@ test("overlapping Google workers share one expired-login refresh and fence obsol
   assert.throws(() => googleLogin(profile, first), /^Error: Invalid Antigravity Google login$/);
 });
 
+test("AGY worker extracts native read_file image media, model, and usage even across parallel steps", { timeout: 15000 }, async t => {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), "mira-agy-media-"));
+  t.after(() => fs.rm(dir, { recursive: true, force: true }));
+  const pngB64 = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==";
+  const mediaFixture = String.raw`
+import { mkdirSync, writeFileSync } from "node:fs";
+import { DatabaseSync } from "node:sqlite";
+import { createInterface } from "node:readline";
+import path from "node:path";
+const sessionId = "00000000-0000-4000-8000-000000000001";
+const root = path.join(process.env.HOME, ".gemini", "antigravity-cli");
+const dbFile = path.join(root, "conversations", sessionId + ".db");
+const mediaDir = path.join(root, "brain", sessionId, ".system_generated", "logs", "media");
+const png = Buffer.from(${JSON.stringify(pngB64)}, "base64");
+const varint = (n) => { const b = []; do { let x = n & 0x7f; n >>>= 7; if (n) x |= 0x80; b.push(x); } while (n); return Buffer.from(b); };
+const field = (num, bytes) => Buffer.concat([varint((num << 3) | 2), varint(bytes.length), bytes]);
+const makeMeta = (callId) => field(4, field(1, Buffer.from(callId)));
+const makePayload = (mime, data) => field(140, field(2, field(4, Buffer.concat([field(1, Buffer.from(mime)), field(2, data)]))));
+const send = (v) => process.stdout.write(JSON.stringify({ jsonrpc: "2.0", ...v }) + "\n");
+const input = createInterface({ input: process.stdin });
+let db;
+input.on("line", (line) => {
+  const m = JSON.parse(line);
+  if (m.method === "initialize") return send({ id: m.id, result: { protocolVersion: 1, agentInfo: { version: "1.5.25" } } });
+  if (m.method === "authenticate") return send({ id: m.id, result: {} });
+  if (m.method === "session/new") {
+    mkdirSync(path.dirname(dbFile), { recursive: true });
+    mkdirSync(mediaDir, { recursive: true });
+    db = new DatabaseSync(dbFile);
+    db.exec("CREATE TABLE steps (idx INTEGER PRIMARY KEY, status INTEGER, metadata BLOB, step_payload BLOB)");
+    return send({ id: m.id, result: { sessionId, models: { currentModelId: "gemini-4-neon-xhigh" } } });
+  }
+  if (m.method === "session/prompt") {
+    // Simulate two parallel read_file steps: step 1 starts running while step 2 completes first.
+    db.prepare("INSERT INTO steps(idx, status, metadata, step_payload) VALUES(?,?,?,?)").run(1, 2, makeMeta("call_slow"), Buffer.alloc(0));
+    db.prepare("INSERT INTO steps(idx, status, metadata, step_payload) VALUES(?,?,?,?)").run(2, 3, makeMeta("call_fast"), makePayload("image/png", png));
+    send({ method: "session/update", params: { sessionId, update: {
+      sessionUpdate: "tool_call_update", toolCallId: "call_fast", status: "completed",
+      rawOutput: "Showing binary file of type image/png",
+      content: [{ type: "content", content: { type: "text", text: "Showing binary file of type image/png" } }],
+    } } });
+    // Now step 1 completes using the logs/media fallback.
+    writeFileSync(path.join(mediaDir, "step_1_media_0.png"), png);
+    db.prepare("UPDATE steps SET status=3 WHERE idx=1").run();
+    send({ method: "session/update", params: { sessionId, update: {
+      sessionUpdate: "tool_call_update", toolCallId: "call_slow", status: "completed",
+      rawOutput: "Showing binary file of type image/png",
+      content: [{ type: "content", content: { type: "text", text: "Showing binary file of type image/png" } }],
+    } } });
+    db.close();
+    return send({ id: m.id, result: {
+      stopReason: "end_turn",
+      usage: { inputTokens: 1200, cachedReadTokens: 3400, outputTokens: 560, thoughtTokens: 200, totalTokens: 5160 },
+    } });
+  }
+});
+`;
+  const native = path.join(dir, "native-media.mjs");
+  await fs.writeFile(native, "#!" + process.execPath + "\n" + mediaFixture, { mode: 0o700 });
+  const events = [];
+  let finish;
+  const server = http.createServer(async (req, res) => {
+    const chunks = [];
+    for await (const chunk of req) chunks.push(chunk);
+    const raw = Buffer.concat(chunks);
+    const suffix = req.url.split("/storage/turn/")[1];
+    let body = {};
+    if (suffix === "base") body = null;
+    if (suffix.startsWith("events/")) events.push(JSON.parse(raw));
+    if (suffix === "finish") finish = JSON.parse(raw);
+    res.writeHead(200, { "Content-Type": "application/json" });
+    res.end(JSON.stringify(body));
+  });
+  await new Promise(resolve => server.listen(0, "127.0.0.1", resolve));
+  t.after(() => new Promise(resolve => server.close(resolve)));
+  const child = spawn(process.execPath, [worker.pathname], { stdio: ["pipe", "pipe", "pipe"] });
+  const exit = once(child, "exit");
+  t.after(async () => { if (child.exitCode === null) { child.kill(); await exit; } });
+  let stderr = "";
+  child.stderr.on("data", data => { stderr += data; });
+  child.stdout.resume();
+  child.stdin.write(JSON.stringify({
+    action: "start", dir, cwd: dir, binary: native, turn: "turn",
+    endpoint: "http://127.0.0.1:" + server.address().port, credential: "fixture-only",
+    config: { authType: "api_key", apiKey: "fixture-only" }, text: "Check screenshots",
+  }) + "\n");
+  const [code] = await exit;
+  assert.equal(code, 0, stderr);
+  assert.equal(finish.error, undefined);
+  const fast = events.find(e => e.update?.toolCallId === "call_fast");
+  const slow = events.find(e => e.update?.toolCallId === "call_slow");
+  assert.equal(fast?.update.content.find(c => c.content?.type === "image")?.content.data, pngB64);
+  assert.equal(slow?.update.content.find(c => c.content?.type === "image")?.content.data, pngB64);
+  const result = events.find(e => e.type === "result");
+  assert.equal(result?.model, "gemini-4-neon-xhigh");
+  assert.equal(result?.result.usage.outputTokens, 560);
+});
+
 test("Google quota keeps zero, unknowns and distinct model groups while discarding private fields", async () => {
   const { planUsage } = await import("../node/internal/antigravity/assets/usage.mjs");
   const { googlePlanQuota } = await import("../server/public/account-quota.js");

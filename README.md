@@ -6,6 +6,8 @@ Mira 把 Windows、WSL、Linux、NAS 和 Android 组织成一个由用户批准�
 顺序和热历史；可选的对象存储只保存不可变、按哈希校验的冷历史正文（见
 [冷历史](docs/cold-history.md)）。
 
+1.0.147 为 Antigravity 对话补齐每轮结束页脚的单轮总耗时、端到端输出速率（tok/s）与按 Gemini / Claude 公开标准价估算的费用及会话详情用量统计；同时支持工具读图时将原生模型侧图片随事件按需懒加载显示在会话中，并修复工具输出含 `\u0000` 转义时导致时间线与 `conversation read` 报错的问题。升级 Server 后已有历史对话立即显示耗时、速率与费用；读图内联显示与每轮模型记录在升级执行 Node 后的新回合生效；无数据库迁移。
+
 1.0.146 修复 Antigravity 对话时间线在中文长回复上触发 PostgreSQL TOAST 截断报错，以及直链打开误查 Codex 时间线和运行中不随轮询刷新的问题；同时在对话页输入框上方集成实时工作步骤（Steps）清单，并将 `update_steps` 工具记录渲染为可读步骤摘要（兼容 Claude `TodoWrite`）。只需升级 Server 并刷新页面；无数据库迁移。
 
 1.0.145 支持同一 Google 登录账号并发使用 Antigravity。账号详情分别显示 Gemini 与 Claude/GPT 模型的 5 小时和周额度、重置时间及历史。升级 Server 与执行 Node 后开始采样，数据库迁移为 schema 54。
@@ -279,13 +281,13 @@ Supervisor 和 Web 已合并进同一个原生 Mira 镜像，运行时不需要 
 Linux（也适用于 WSL，支持 amd64/arm64）：
 
 ```sh
-curl -fsSL https://raw.githubusercontent.com/ssine/mira/main/scripts/install.sh | sh -s -- --role node --server https://mira.example.com --version 1.0.146
+curl -fsSL https://raw.githubusercontent.com/ssine/mira/main/scripts/install.sh | sh -s -- --role node --server https://mira.example.com --version 1.0.147
 ```
 
 Windows x64（在管理员 PowerShell 中运行）：
 
 ```powershell
-powershell.exe -NoProfile -ExecutionPolicy Bypass -Command "& ([scriptblock]::Create((irm 'https://raw.githubusercontent.com/ssine/mira/main/scripts/install.ps1'))) -Role node -Server 'https://mira.example.com' -Version '1.0.146'"
+powershell.exe -NoProfile -ExecutionPolicy Bypass -Command "& ([scriptblock]::Create((irm 'https://raw.githubusercontent.com/ssine/mira/main/scripts/install.ps1'))) -Role node -Server 'https://mira.example.com' -Version '1.0.147'"
 ```
 
 命令会下载并校验指定 Release、安装并启动 Node，然后向 Server 提交注册申请。显式版本可以避免查询

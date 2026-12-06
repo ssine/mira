@@ -7,6 +7,7 @@ import {
 import path from "node:path";
 import { createInterface } from "node:readline";
 import { googleLogin } from "./google-login.mjs";
+import { createMediaReader, hasImageContent } from "./media.mjs";
 import { readPlanUsage } from "./usage.mjs";
 import { deviceBridge } from "./mcp.mjs";
 import { restoreCheckpoint, saveCheckpoint, storage } from "./storage.mjs";
@@ -31,6 +32,8 @@ let child,
   childExit,
   outputDone,
   sessionId,
+  activeModel = "",
+  mediaReader,
   bridge,
   recording = false,
   finished = false,
@@ -101,8 +104,35 @@ function receive(m) {
     return;
   }
   if (m.method === "session/update") {
-    if (recording && m.params?.sessionId === sessionId)
-      void event({ type: "acp", ...m.params }).catch(abort);
+    if (recording && m.params?.sessionId === sessionId) {
+      let params = m.params;
+      const update = params.update;
+      if (update?.sessionUpdate === "config_option_update") {
+        const opts = update.configOptions || [];
+        const modelOpt = opts.find(
+          (o) => o?.category === "model" || o?.id === "model",
+        );
+        if (modelOpt?.currentValue) activeModel = modelOpt.currentValue;
+      } else if (
+        update?.sessionUpdate === "tool_call_update" &&
+        (update.status === "completed" || update.status === "failed") &&
+        update.toolCallId &&
+        !hasImageContent(update.content) &&
+        mediaReader
+      ) {
+        const media = mediaReader.forToolCall(update.toolCallId);
+        if (media.length) {
+          params = {
+            ...params,
+            update: {
+              ...update,
+              content: [...(update.content || []), ...media],
+            },
+          };
+        }
+      }
+      void event({ type: "acp", ...params }).catch(abort);
+    }
     return;
   }
   if (m.id == null) return;
@@ -248,7 +278,16 @@ async function control(v) {
       response.catch(abort);
       await event({ type: "steer_ack", requestId: v.requestId });
       acknowledge({ accepted: true, turnId: spec.turn });
-      await response;
+      const steerResult = await response;
+      if (steerResult) {
+        await event({
+          type: "result",
+          steer: true,
+          requestId: v.requestId,
+          result: steerResult,
+          ...(activeModel ? { model: activeModel } : {}),
+        });
+      }
     })();
     extraPrompts.add(delivery);
     delivery
@@ -401,6 +440,7 @@ async function run() {
     return;
   }
   const model = spec.model || spec.config.model;
+  activeModel = session.models?.currentModelId || modelOpt?.currentValue || "";
   if (
     model &&
     model !== (session.models?.currentModelId || modelOpt?.currentValue)
@@ -412,13 +452,16 @@ async function run() {
         value: model,
       });
     else await rpc("session/set_model", { sessionId, modelId: model });
+    activeModel = model;
   }
+  if (!activeModel && model) activeModel = model;
   if (spec.effort && effortOpt)
     await rpc("session/set_config_option", {
       sessionId,
       configId: effortOpt.id,
       value: spec.effort,
     });
+  mediaReader = createMediaReader(native, sessionId);
   recording = true;
   if (stopping) throw new Error("Turn cancelled before sampling");
   primaryPrompt = await prompt(spec);
@@ -426,7 +469,11 @@ async function run() {
   finished = true;
   await eventQueue;
   if (failed) throw failed;
-  await event({ type: "result", result: primaryPrompt });
+  await event({
+    type: "result",
+    result: primaryPrompt,
+    ...(activeModel ? { model: activeModel } : {}),
+  });
   await stopChild();
   await outputDone;
   await eventQueue;

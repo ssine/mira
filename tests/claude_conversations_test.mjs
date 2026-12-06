@@ -606,3 +606,47 @@ test("Antigravity update_steps, ACP plan updates, and Claude TodoWrite project i
   ], { activeTurn: "c1" });
   assert.deepEqual(claude.steps.items, [{ title: "Read code", status: "done" }, { title: "Patch bug", status: "in_progress" }]);
 });
+
+test("antigravityTrace projects turn elapsed time, output rate, and lazy or inline tool images", () => {
+  const acp = update => ({ type: "acp", update });
+  const t0 = "2026-12-06T12:00:00.000Z";
+  const t2 = "2026-12-06T12:00:02.000Z";
+  const t12 = "2026-12-06T12:00:12.000Z";
+  const t28 = "2026-12-06T12:00:28.000Z";
+  const t30 = "2026-12-06T12:00:30.000Z";
+  const t32 = "2026-12-06T12:00:32.000Z";
+  const png = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==";
+  const rows = [
+    { seq: 1, turnId: "t1", createdAt: t0, payload: { type: "user", text: "Read screenshots" } },
+    { seq: 2, turnId: "t1", createdAt: t2, payload: acp({ sessionUpdate: "tool_call", toolCallId: "img1", kind: "read", title: "File a.png" }) },
+    { seq: 3, turnId: "t1", createdAt: t12, payload: acp({
+      sessionUpdate: "tool_call_update", toolCallId: "img1", status: "completed",
+      rawOutput: "Showing binary file of type image/png",
+      content: [
+        { type: "content", content: { type: "text", text: "Showing binary file of type image/png" } },
+        { type: "content", content: { type: "image", mimeType: "image/png", href: "/v1/antigravity/sessions/s1/image?seq=3&index=0" } },
+      ],
+    }) },
+    // Repeated update with the same image href must not duplicate the image card.
+    { seq: 4, turnId: "t1", createdAt: t12, payload: acp({
+      sessionUpdate: "tool_call_update", toolCallId: "img1", status: "completed",
+      content: [{ type: "content", content: { type: "image", mimeType: "image/png", href: "/v1/antigravity/sessions/s1/image?seq=3&index=0" } }],
+    }) },
+    { seq: 5, turnId: "t1", createdAt: t28, payload: acp({ sessionUpdate: "agent_message_chunk", content: { type: "text", text: "Saw the screenshot." } }) },
+    { seq: 6, turnId: "t1", createdAt: t28, payload: acp({ sessionUpdate: "agent_message_chunk", content: { type: "image", mimeType: "image/jpg", data: png } }) },
+    { seq: 7, turnId: "t1", createdAt: t30, payload: { type: "result", result: { stopReason: "end_turn", usage: { inputTokens: 1000, cachedReadTokens: 2000, outputTokens: 2400 } } } },
+    { seq: 8, turnId: "t1", createdAt: t32, payload: { type: "finished", status: "completed" } },
+  ];
+  const { trace } = antigravityTrace(rows, { activeTurn: null });
+  const images = trace.filter(item => item.kind === "image");
+  assert.equal(images.length, 2);
+  assert.deepEqual(images[0].image, { href: "/v1/antigravity/sessions/s1/image?seq=3&index=0" });
+  assert.equal(images[0].key, "agy:3:img:0");
+  assert.equal(images[1].image.url, `data:image/jpeg;base64,${png}`);
+  const tool = trace.find(item => item.kind === "tool");
+  assert.doesNotMatch(tool.body, /"type":\s*"image"/);
+  const assistant = trace.find(item => item.kind === "assistant");
+  assert.equal(assistant.turnElapsedMs, 30000);
+  assert.equal(assistant.turnCompletedAt, t30);
+  assert.deepEqual(assistant.turnOutputRate, { outputTokens: 2400, activeMs: 20000 });
+});

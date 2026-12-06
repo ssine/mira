@@ -93,27 +93,103 @@ function printable(value) {
       : JSON.stringify(value, null, 2);
 }
 
+function imageSource(block) {
+  if (!block || block.type !== "image") return null;
+  if (typeof block.href === "string" && block.href.startsWith("/")) {
+    return { href: block.href };
+  }
+  const mime = String(block.mimeType || "")
+    .trim()
+    .toLowerCase()
+    .replace(/^image\/jpg$/, "image/jpeg");
+  if (
+    typeof block.data === "string" &&
+    block.data &&
+    /^image\/(png|jpeg|webp|gif|bmp|avif)$/.test(mime)
+  ) {
+    return { url: `data:${mime};base64,${block.data}` };
+  }
+  return null;
+}
+
+function activeMillis(start, end, spans) {
+  if (!(end > start)) return 0;
+  const intervals = [];
+  for (const span of spans) {
+    if (Number.isFinite(span.start) && Number.isFinite(span.end) && span.end > span.start) {
+      intervals.push([span.start, span.end]);
+    }
+  }
+  intervals.sort((a, b) => a[0] - b[0]);
+  let covered = 0,
+    cursor = start;
+  for (const [s, e] of intervals) {
+    const from = Math.max(s, cursor);
+    const to = Math.min(e, end);
+    if (to > from) {
+      covered += to - from;
+      cursor = to;
+    }
+  }
+  return end - start - covered;
+}
+
 function toolContent(parts) {
   return (parts || [])
     .map((part) => {
+      if (!part) return "";
       if (part.type === "diff")
         return [part.path, "---", part.oldText, "+++", part.newText].join("\n");
-      if (part.content?.type === "image") return "";
+      if (part.type === "image" || part.content?.type === "image") return "";
       return part.content?.text || printable(part);
     })
+    .filter(Boolean)
     .join("\n");
 }
 
-export function antigravityTrace(rows, { activeTurn, source }) {
+export function antigravityTrace(rows, { activeTurn, source } = {}) {
   const trace = [],
     questions = new Map(),
     tools = new Map(),
-    forms = new Map();
+    forms = new Map(),
+    turns = new Map();
   let segment,
     steps = null;
+  const turnState = (turnId) => {
+    if (!turnId) return null;
+    let state = turns.get(turnId);
+    if (!state) {
+      state = {
+        hasUser: false,
+        startMs: NaN,
+        toolSpans: new Map(),
+        questionSpans: new Map(),
+        hasResult: false,
+        resultAt: null,
+        resultMs: NaN,
+        finishedAt: null,
+        finishedMs: NaN,
+        outputTokens: 0,
+        usageIncomplete: false,
+      };
+      turns.set(turnId, state);
+    }
+    return state;
+  };
+  const recordSpan = (map, key, at) => {
+    if (!key || !Number.isFinite(at)) return;
+    const prev = map.get(key);
+    if (!prev) map.set(key, { start: at, end: at });
+    else {
+      if (at < prev.start) prev.start = at;
+      if (at > prev.end) prev.end = at;
+    }
+  };
   for (const { seq, turnId, payload, createdAt } of rows) {
     if (!payload || typeof payload !== "object") continue;
     const update = payload.update || {};
+    const at = Date.parse(createdAt);
+    const turn = turnState(turnId);
     const add = (kind, title, body) => {
       const item = {
         key: `agy:${seq}`,
@@ -138,6 +214,7 @@ export function antigravityTrace(rows, { activeTurn, source }) {
         update.sessionUpdate === "agent_message_chunk"
           ? "assistant"
           : "reasoning";
+      const img = imageSource(content);
       if (content.type === "text") {
         if (segment?.turnId !== turnId || segment.kind !== kind)
           segment = add(
@@ -146,14 +223,10 @@ export function antigravityTrace(rows, { activeTurn, source }) {
             "",
           );
         segment.body += content.text;
-      } else if (
-        content.type === "image" &&
-        /^image\/(png|jpeg|webp|gif)$/.test(content.mimeType)
-      ) {
+        segment.completedAt = createdAt;
+      } else if (img) {
         segment = null;
-        add("image", "图片", "").image = {
-          url: `data:${content.mimeType};base64,${content.data}`,
-        };
+        add("image", "图片", "").image = img;
       }
       continue;
     }
@@ -165,6 +238,12 @@ export function antigravityTrace(rows, { activeTurn, source }) {
     if (payload.type === "user") {
       segment = null;
       if (!payload.steer) steps = null;
+      if (turn && !payload.steer) {
+        turn.hasUser = true;
+        if (Number.isFinite(at) && (!Number.isFinite(turn.startMs) || at < turn.startMs)) {
+          turn.startMs = at;
+        }
+      }
       add(
         "user",
         "你",
@@ -179,8 +258,12 @@ export function antigravityTrace(rows, { activeTurn, source }) {
       ["tool_call", "tool_call_update"].includes(update.sessionUpdate)
     ) {
       segment = null;
+      if (turn) recordSpan(turn.toolSpans, update.toolCallId, at);
       const id = turnId + "/" + update.toolCallId;
-      const tool = tools.get(id) || { item: add("tool", "工具调用", "") };
+      const tool = tools.get(id) || {
+        item: add("tool", "工具调用", ""),
+        seenImages: new Set(),
+      };
       for (const [key, value] of Object.entries(update)) {
         if (value != null || !(key in tool)) tool[key] = value;
       }
@@ -229,19 +312,21 @@ export function antigravityTrace(rows, { activeTurn, source }) {
           ],
         };
       }
+      let imgIdx = 0;
       for (const part of update.content || []) {
-        const block = part.content;
-        if (
-          block?.type === "image" &&
-          /^image\/(png|jpeg|webp|gif)$/.test(block.mimeType)
-        ) {
-          const item = add("image", "工具图片", "");
-          item.key += ":" + trace.length;
-          item.image = { url: `data:${block.mimeType};base64,${block.data}` };
-        }
+        const block = part?.type === "image" ? part : part?.content;
+        const img = imageSource(block);
+        if (!img) continue;
+        const dedup = img.href || img.url;
+        if (tool.seenImages.has(dedup)) continue;
+        tool.seenImages.add(dedup);
+        const item = add("image", "工具图片", "");
+        item.key = `agy:${seq}:img:${imgIdx++}`;
+        item.image = img;
       }
     } else if (payload.type === "question") {
       segment = null;
+      if (turn) recordSpan(turn.questionSpans, payload.questionId, at);
       const { params, questionId, method } = payload;
       const permission = method === "session/request_permission";
       const fields = permission
@@ -276,6 +361,7 @@ export function antigravityTrace(rows, { activeTurn, source }) {
       if (activeTurn === turnId)
         questions.set(questionId, { questionId, turnId, questions: fields });
     } else if (payload.type === "answer") {
+      if (turn) recordSpan(turn.questionSpans, payload.questionId, at);
       questions.delete(payload.questionId);
       const form = forms.get(payload.questionId);
       if (form)
@@ -284,16 +370,58 @@ export function antigravityTrace(rows, { activeTurn, source }) {
           questionState: "answered",
           body: printable(payload.answers),
         });
-    } else if (
-      payload.type === "finished" &&
-      (payload.error || payload.status === "interrupted")
-    ) {
-      segment = null;
-      add(
-        payload.error ? "error" : "status",
-        payload.error ? "本轮保存失败" : "已中断",
-        payload.error || "本轮已中断。",
-      );
+    } else if (payload.type === "result") {
+      if (turn) {
+        turn.hasResult = true;
+        if (Number.isFinite(at) && (!Number.isFinite(turn.resultMs) || at >= turn.resultMs)) {
+          turn.resultMs = at;
+          turn.resultAt = createdAt;
+        }
+        const usage = payload.result?.usage;
+        if (!usage || typeof usage !== "object") {
+          turn.usageIncomplete = true;
+        } else {
+          const out = usage.outputTokens ?? 0;
+          if (Number.isSafeInteger(out) && out >= 0) turn.outputTokens += out;
+          else turn.usageIncomplete = true;
+        }
+      }
+    } else if (payload.type === "finished") {
+      if (turn && Number.isFinite(at) && (!Number.isFinite(turn.finishedMs) || at >= turn.finishedMs)) {
+        turn.finishedMs = at;
+        turn.finishedAt = createdAt;
+      }
+      if (payload.error || payload.status === "interrupted") {
+        segment = null;
+        add(
+          payload.error ? "error" : "status",
+          payload.error ? "本轮保存失败" : "已中断",
+          payload.error || "本轮已中断。",
+        );
+      }
+    }
+  }
+  for (const [turnId, turn] of turns) {
+    if (turnId === activeTurn) continue;
+    const endAt = turn.hasResult ? turn.resultAt : turn.finishedAt;
+    const endMs = turn.hasResult ? turn.resultMs : turn.finishedMs;
+    if (!endAt) continue;
+    const last = trace.findLast(
+      (item) => item.turnId === turnId && item.kind === "assistant" && item.body,
+    );
+    if (!last) continue;
+    last.turnCompletedAt = endAt;
+    if (turn.hasUser && Number.isFinite(turn.startMs) && Number.isFinite(endMs) && endMs >= turn.startMs) {
+      last.turnElapsedMs = endMs - turn.startMs;
+      if (turn.hasResult && !turn.usageIncomplete && turn.outputTokens > 0 && endMs > turn.startMs) {
+        const active = activeMillis(turn.startMs, endMs, [
+          ...turn.toolSpans.values(),
+          ...turn.questionSpans.values(),
+        ]);
+        if (active > 0) {
+          last.turnOutputRate = { outputTokens: turn.outputTokens, activeMs: active };
+        }
+      }
     }
   }
   return { trace, questions, steps };
