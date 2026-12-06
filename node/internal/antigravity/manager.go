@@ -30,21 +30,24 @@ type account struct {
 	APIKey   string `json:"apiKey,omitempty"`
 	BaseURL  string `json:"baseUrl,omitempty"`
 	Model    string `json:"model,omitempty"`
+	LoginID  string `json:"loginId,omitempty"`
 	LoggedIn bool   `json:"loggedIn,omitempty"`
 }
 type process struct {
-	account  string
-	in       io.WriteCloser
-	describe bool
-	mu       sync.Mutex
-	wait     map[string]chan map[string]any
-	done     chan struct{}
+	account string
+	in      io.WriteCloser
+	short   bool
+	mu      sync.Mutex
+	wait    map[string]chan map[string]any
+	done    chan struct{}
 }
 type Manager struct {
 	mu                                                        sync.Mutex
 	root, accounts, runtimeID, binary, worker, state, problem string
 	cancel                                                    context.CancelFunc
 	ctx                                                       context.Context
+	lastPrepare                                               time.Time
+	preparation                                               chan struct{}
 	closed                                                    bool
 	egress                                                    *accountegress.Manager
 	running                                                   map[string]*process
@@ -108,6 +111,29 @@ func (m *Manager) busy(id string) bool {
 	}
 	return false
 }
+func (m *Manager) prepareLocked() {
+	m.lastPrepare = time.Now()
+	m.preparation = make(chan struct{})
+	m.state = "preparing"
+	m.problem = ""
+	m.wg.Add(1)
+	go func() {
+		defer m.wg.Done()
+		ctx, cancel := context.WithTimeout(m.ctx, 10*time.Minute)
+		defer cancel()
+		bin, worker, e := m.install(ctx)
+		m.mu.Lock()
+		defer m.mu.Unlock()
+		defer close(m.preparation)
+		if e != nil {
+			m.state = "error"
+			m.problem = e.Error()
+			return
+		}
+		m.binary, m.worker, m.state = bin, worker, "ready"
+	}()
+}
+
 func (m *Manager) Call(ctx context.Context, b map[string]any) (any, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -118,23 +144,7 @@ func (m *Manager) Call(ctx context.Context, b map[string]any) (any, error) {
 	switch action {
 	case "prepare", "status":
 		if action == "prepare" && (m.state == "stopped" || m.state == "error") {
-			m.state = "preparing"
-			m.problem = ""
-			m.wg.Add(1)
-			go func() {
-				defer m.wg.Done()
-				ctx, cancel := context.WithTimeout(m.ctx, 10*time.Minute)
-				defer cancel()
-				bin, worker, e := m.install(ctx)
-				m.mu.Lock()
-				defer m.mu.Unlock()
-				if e != nil {
-					m.state = "error"
-					m.problem = e.Error()
-					return
-				}
-				m.binary, m.worker, m.state = bin, worker, "ready"
-			}()
+			m.prepareLocked()
 		}
 		return map[string]any{"status": m.state, "error": m.problem, "runtimeId": m.runtimeID}, nil
 	case "reconcile":
@@ -209,6 +219,24 @@ func (m *Manager) Call(ctx context.Context, b map[string]any) (any, error) {
 		}
 		return map[string]bool{"configured": a.APIKey != "" || a.LoggedIn}, nil
 	}
+	if action == "usage" && m.state != "ready" {
+		if m.state == "stopped" || (m.state == "error" && time.Since(m.lastPrepare) >= 30*time.Minute) {
+			m.prepareLocked()
+		}
+		if m.state == "preparing" {
+			prepared := m.preparation
+			m.mu.Unlock()
+			select {
+			case <-prepared:
+			case <-ctx.Done():
+			case <-time.After(8 * time.Second):
+			}
+			m.mu.Lock()
+			if m.closed || ctx.Err() != nil {
+				return nil, errors.New("Antigravity usage read cancelled")
+			}
+		}
+	}
 	if m.state != "ready" {
 		return nil, errors.New("Prepare Antigravity first")
 	}
@@ -219,8 +247,11 @@ func (m *Manager) Call(ctx context.Context, b map[string]any) (any, error) {
 	if (a.AuthType == "google" && !a.LoggedIn) || (a.AuthType == "api_key" && a.APIKey == "") {
 		return nil, errors.New("Antigravity account is not configured")
 	}
-	if action != "start" && action != "describe" {
+	if action != "start" && action != "describe" && action != "usage" {
 		return nil, errors.New("Unknown Antigravity action")
+	}
+	if action == "usage" && a.AuthType != "google" {
+		return nil, errors.New("Plan usage requires a Google subscription login")
 	}
 	if action == "start" {
 		if str(b, "runtimeId") != m.runtimeID || !uuid.MatchString(id) || !uuid.MatchString(str(b, "session")) {
@@ -230,36 +261,13 @@ func (m *Manager) Call(ctx context.Context, b map[string]any) (any, error) {
 			return map[string]bool{"accepted": true}, nil
 		}
 	} else {
-		id = "describe-" + rand.Text()
+		id = action + "-" + rand.Text()
 	}
-	if len(m.running) >= 8 {
+	if len(m.running) >= 8 || action == "usage" && len(m.running) >= 7 {
 		return nil, errors.New("Antigravity process limit reached")
 	}
 	if s := m.logins[acct]; s != nil && s.pending() {
 		return nil, errors.New("Finish Google login first")
-	}
-	// The turn and model discovery both use a private copy of the Google token.
-	// Let a discovery worker finish persisting a rotation before a prompt starts.
-	if a.AuthType == "google" && action == "start" {
-		for _, running := range m.running {
-			if running.account != acct || !running.describe {
-				continue
-			}
-			m.mu.Unlock()
-			select {
-			case <-running.done:
-			case <-ctx.Done():
-				m.mu.Lock()
-				return nil, ctx.Err()
-			}
-			v, e := m.Call(ctx, b)
-			m.mu.Lock()
-			return v, e
-		}
-	}
-	// Concurrent writers could lose a Google refresh-token rotation.
-	if a.AuthType == "google" && m.busy(acct) {
-		return nil, errors.New("Google login profile already in use")
 	}
 	if m.unreaped {
 		return nil, errors.New("Antigravity could not confirm worker cleanup")
@@ -269,7 +277,7 @@ func (m *Manager) Call(ctx context.Context, b map[string]any) (any, error) {
 			return nil, errors.New("Antigravity turn is already fenced or cannot be recorded")
 		}
 	}
-	p := &process{describe: action == "describe", account: acct, done: make(chan struct{}), wait: map[string]chan map[string]any{}}
+	p := &process{short: action != "start", account: acct, done: make(chan struct{}), wait: map[string]chan map[string]any{}}
 	result := make(chan map[string]any, 1)
 	m.running[id] = p
 	m.wg.Add(1)
@@ -282,16 +290,20 @@ func (m *Manager) Call(ctx context.Context, b map[string]any) (any, error) {
 	select {
 	case v := <-result:
 		if v == nil {
-			return nil, errors.New("Antigravity model discovery failed")
+			return nil, errors.New("Antigravity account read failed")
 		}
 		if reason := str(v, "error"); reason != "" {
 			return nil, errors.New(reason)
+		}
+		if action == "usage" {
+			delete(v, "kind")
+			v["loginId"] = a.LoginID
 		}
 		return v, nil
 	case <-ctx.Done():
 		return nil, ctx.Err()
 	case <-time.After(35 * time.Second):
-		return nil, errors.New("Model discovery timed out")
+		return nil, errors.New("Antigravity account read timed out")
 	}
 }
 func (p *process) control(ctx context.Context, b map[string]any) (any, error) {
@@ -347,7 +359,7 @@ func (m *Manager) run(id string, p *process, b map[string]any, a account, result
 	}
 	defer release()
 	workerCtx := m.ctx
-	if p.describe {
+	if p.short {
 		var cancel context.CancelFunc
 		workerCtx, cancel = context.WithTimeout(m.ctx, 40*time.Second)
 		defer cancel()
@@ -412,7 +424,7 @@ func (m *Manager) run(id string, p *process, b map[string]any, a account, result
 		if json.Unmarshal(scanner.Bytes(), &v) != nil {
 			continue
 		}
-		if str(v, "kind") == "description" {
+		if p.short && (str(v, "kind") == "description" || str(v, "kind") == "usage") {
 			select {
 			case result <- v:
 			default:

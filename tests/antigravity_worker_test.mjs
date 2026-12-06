@@ -160,3 +160,54 @@ test("AGY fails explicitly for an unsupported permission request", { timeout: 15
   assert.match(finish.error, /no allow option/);
   assert.equal(events.some(e => e.type === "question"), false);
 });
+
+test("overlapping Google workers share one expired-login refresh and fence obsolete rotations", async t => {
+  const { googleLogin } = await import("../node/internal/antigravity/assets/google-login.mjs");
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), "mira-agy-login-"));
+  t.after(() => fs.rm(root, { recursive: true, force: true }));
+  const dirs = await Promise.all(["profile", "first", "second"].map(name => fs.mkdir(path.join(root, name)).then(() => path.join(root, name))));
+  const file = dir => path.join(dir, "antigravity-oauth-token");
+  const write = (dir, access, refresh, expires) => fs.writeFile(file(dir), JSON.stringify({
+    token: { access_token: access, refresh_token: refresh, expiry: new Date(expires).toISOString() },
+    auth_method: "consumer", nativeField: 7,
+  }));
+  const [profile, first, second] = dirs, now = Date.now();
+  await write(profile, "old", "old-refresh", now - 1000);
+  const a = googleLogin(profile, first), b = googleLogin(profile, second);
+  try {
+    let refreshes = 0;
+    await Promise.all([[a, first], [b, second]].map(([worker, dir]) => worker.refreshExpired(async () => {
+      refreshes++;
+      await new Promise(resolve => setTimeout(resolve, 40));
+      await write(dir, "new", "rotated", now + 3_600_000);
+    })));
+    assert.equal(refreshes, 1);
+    await write(second, "late", "old-refresh", now + 4_000_000);
+    b.sync();
+    const read = async dir => JSON.parse(await fs.readFile(file(dir)));
+    assert.equal((await read(profile)).token.access_token, "new");
+    assert.equal((await read(second)).token.refresh_token, "rotated");
+    assert.equal((await read(profile)).nativeField, 7);
+    await write(first, "access-only", undefined, now + 7_200_000);
+    a.sync();
+    assert.equal((await read(profile)).token.access_token, "access-only");
+    assert.equal((await read(first)).token.refresh_token, "rotated");
+  } finally { a.close(); b.close(); }
+  await fs.writeFile(file(profile), "{private-fixture");
+  assert.throws(() => googleLogin(profile, first), /^Error: Invalid Antigravity Google login$/);
+});
+
+test("Google quota keeps zero, unknowns and distinct model groups while discarding private fields", async () => {
+  const { planUsage } = await import("../node/internal/antigravity/assets/usage.mjs");
+  const { googlePlanQuota } = await import("../server/public/account-quota.js");
+  const bucket = (id, remaining_fraction, reset_time) => ({ id, window: "weekly", name: "Weekly", remaining_fraction, reset_time, ignored: "private-fixture" });
+  const usage = planUsage({ status: "SUCCESS", command: { name: "usage", data: { groups: [
+    { name: "Gemini Models", buckets: [bucket("gemini-weekly", 0, "2026-12-13T12:00:00Z")] },
+    { name: "Claude and GPT models", buckets: [bucket("3p-weekly", 1, "1970-01-01T00:00:00Z"), bucket("new", undefined, null)] },
+  ] } } });
+  assert.equal(JSON.stringify(usage).includes("private-fixture"), false);
+  const quota = googlePlanQuota(usage);
+  assert.deepEqual(quota.windows.map(w => w.remaining), [0, 100, null]);
+  assert.deepEqual(quota.windows.map(w => w.resetsAt), [Date.parse("2026-12-13T12:00:00Z"), null, null]);
+  assert.equal(quota.remaining, 0);
+});

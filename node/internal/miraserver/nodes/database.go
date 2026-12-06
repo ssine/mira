@@ -29,7 +29,7 @@ const selectNodeColumns = `
  'reportedAppServer',jsonb_build_object('provider',a.provider,'status',CASE WHEN NOT a.configured THEN 'unconfigured' WHEN a.enabled THEN 'ready' ELSE 'stopped' END)
  ) ORDER BY a.name,a.node_account_id) FROM mira_claude_accounts a WHERE a.node_id=nodes.node_id),'[]'::jsonb), COALESCE((SELECT jsonb_agg(jsonb_build_object(
  'engine','antigravity','nodeAccountId',a.node_account_id,'accountId',a.node_account_id,'nodeId',a.node_id,'name',a.name,
- 'authType',a.auth_type,'enabled',a.enabled,'configured',a.configured,'credentialRevision',a.revision,
+ 'authType',a.auth_type,'enabled',a.enabled,'configured',a.configured,'credentialRevision',a.revision,'loginGeneration',a.credential_revision,
  'egress',a.egress,'egressConfigured',a.egress_configured,'desiredAppServer','{}'::jsonb,'reportedAppServer',jsonb_build_object('status',CASE WHEN NOT a.enabled THEN 'stopped' WHEN a.configured THEN 'ready' ELSE 'unconfigured' END,
  'provider',jsonb_build_object('id','google','model',a.model,'baseUrl',a.base_url))) ORDER BY a.name,a.node_account_id)
  FROM mira_agy_accounts a WHERE a.node_id=nodes.node_id),'[]'::jsonb)`
