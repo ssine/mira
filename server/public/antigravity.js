@@ -169,6 +169,9 @@ export function antigravityTrace(rows, { activeTurn, source } = {}) {
         resultMs: NaN,
         finishedAt: null,
         finishedMs: NaN,
+        steerUsers: 0,
+        steerAcks: 0,
+        resultCount: 0,
         outputTokens: 0,
         usageIncomplete: false,
       };
@@ -238,10 +241,14 @@ export function antigravityTrace(rows, { activeTurn, source } = {}) {
     if (payload.type === "user") {
       segment = null;
       if (!payload.steer) steps = null;
-      if (turn && !payload.steer) {
-        turn.hasUser = true;
-        if (Number.isFinite(at) && (!Number.isFinite(turn.startMs) || at < turn.startMs)) {
-          turn.startMs = at;
+      if (turn) {
+        if (payload.steer) {
+          turn.steerUsers++;
+        } else {
+          turn.hasUser = true;
+          if (Number.isFinite(at) && (!Number.isFinite(turn.startMs) || at < turn.startMs)) {
+            turn.startMs = at;
+          }
         }
       }
       add(
@@ -370,9 +377,12 @@ export function antigravityTrace(rows, { activeTurn, source } = {}) {
           questionState: "answered",
           body: printable(payload.answers),
         });
+    } else if (payload.type === "steer_ack") {
+      if (turn) turn.steerAcks++;
     } else if (payload.type === "result") {
       if (turn) {
         turn.hasResult = true;
+        turn.resultCount++;
         if (Number.isFinite(at) && (!Number.isFinite(turn.resultMs) || at >= turn.resultMs)) {
           turn.resultMs = at;
           turn.resultAt = createdAt;
@@ -413,7 +423,9 @@ export function antigravityTrace(rows, { activeTurn, source } = {}) {
     last.turnCompletedAt = endAt;
     if (turn.hasUser && Number.isFinite(turn.startMs) && Number.isFinite(endMs) && endMs >= turn.startMs) {
       last.turnElapsedMs = endMs - turn.startMs;
-      if (turn.hasResult && !turn.usageIncomplete && turn.outputTokens > 0 && endMs > turn.startMs) {
+      const expectedResults = 1 + Math.max(turn.steerUsers, turn.steerAcks);
+      const complete = turn.hasResult && !turn.usageIncomplete && turn.resultCount >= expectedResults;
+      if (complete && turn.outputTokens > 0 && endMs > turn.startMs) {
         const active = activeMillis(turn.startMs, endMs, [
           ...turn.toolSpans.values(),
           ...turn.questionSpans.values(),

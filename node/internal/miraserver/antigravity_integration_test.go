@@ -283,3 +283,122 @@ func TestAntigravityCostsTimingsAndImages(t *testing.T) {
 		t.Fatalf("timeline failed on NUL-bearing session: %v", timeline)
 	}
 }
+
+func TestAntigravitySteerCompletenessAndPagination(t *testing.T) {
+	f := newClaudeFixture(t)
+	ctx := context.Background()
+	f.server.views = views.New(f.server.pool)
+	id, acct := uuidClaude(), uuidClaude()
+	turnPartial, turnComplete := uuidClaude(), uuidClaude()
+	exec := func(sql string, args ...any) {
+		t.Helper()
+		if _, e := f.server.pool.Exec(ctx, sql, args...); e != nil {
+			t.Fatal(e)
+		}
+	}
+	exec("INSERT INTO mira_agy_accounts(node_account_id,node_id,name,auth_type) VALUES($1,$2,'Test','google')", acct, f.nodeID)
+	exec("INSERT INTO mira_agy_sessions(id,creation_digest,node_id,account_id,cwd,title,model) VALUES($1,'',$2,$3,'/test','AGY steer & pagination','gemini-4-neon-xhigh')", id, f.nodeID, acct)
+	base := time.Date(2026, 12, 6, 14, 0, 0, 0, time.UTC)
+	exec("INSERT INTO mira_agy_turns(id,session_id,node_id,account_id,runtime_id,request_digest,status,created_at) VALUES($1,$2,$3,$4,'fixture','','completed',$5)", turnPartial, id, f.nodeID, acct, base)
+	exec("INSERT INTO mira_agy_turns(id,session_id,node_id,account_id,runtime_id,request_digest,status,created_at) VALUES($1,$2,$3,$4,'fixture','','completed',$5)", turnComplete, id, f.nodeID, acct, base.Add(100*time.Second))
+
+	seq := 0
+	addEv := func(turn string, at time.Time, payload string) int {
+		seq++
+		exec("INSERT INTO mira_agy_events(session_id,seq,turn_id,event_id,payload,digest,created_at) VALUES($1,$2,$3,$4,$5::json,'',$6)", id, seq, turn, uuidClaude(), payload, at)
+		exec("UPDATE mira_agy_sessions SET next_seq=$2 WHERE id=$1", id, seq+1)
+		return seq
+	}
+	addMsg := func(itemSeq int, role, body string, at time.Time) {
+		exec("INSERT INTO mira_conversation_messages(engine,store_id,thread_id,generation,item_seq,role,body,recorded_at) VALUES('antigravity','',$1,1,$2,$3,$4,$5)", id, itemSeq, role, body, at)
+	}
+
+	// Turn 1: historical steered turn (< 1.0.147) where steer's result event was not saved.
+	s1 := addEv(turnPartial, base, `{"type":"user","text":"Start work","model":"gemini-4-neon-xhigh"}`)
+	addMsg(s1, "user", "Start work", base)
+	s2 := addEv(turnPartial, base.Add(10*time.Second), `{"type":"user","text":"Also fix corner","steer":true}`)
+	addMsg(s2, "user", "Also fix corner", base.Add(10*time.Second))
+	addEv(turnPartial, base.Add(10*time.Second), `{"type":"steer_ack","requestId":"r1"}`)
+	// False-positive regex matches inside agent_message_chunk prose (both indexed and chunk-appended).
+	s4 := addEv(turnPartial, base.Add(11*time.Second), `{"type":"acp","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"Discussing \"sessionUpdate\": \"tool_call\" at boundary"}}}`)
+	addMsg(s4, "assistant", `Discussing "sessionUpdate": "tool_call" at boundary`, base.Add(11*time.Second))
+	addEv(turnPartial, base.Add(11*time.Second), `{"type":"acp","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"More \"sessionUpdate\": \"tool_call_update\" prose"}}}`)
+	addEv(turnPartial, base.Add(11*time.Second), `{"type":"acp","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"And \"type\": \"finished\", \"error\": \"none\" prose"}}}`)
+	addEv(turnPartial, base.Add(12*time.Second), `{"type":"acp","update":{"sessionUpdate":"tool_call","toolCallId":"c1","title":"Check layout"}}`)
+	addEv(turnPartial, base.Add(22*time.Second), `{"type":"acp","update":{"sessionUpdate":"tool_call_update","toolCallId":"c1","status":"completed","rawOutput":"ok"}}`)
+	addEv(turnPartial, base.Add(60*time.Second), `{"type":"result","model":"gemini-4-neon-xhigh","result":{"stopReason":"end_turn","usage":{"inputTokens":2000,"cachedReadTokens":1000,"outputTokens":500,"totalTokens":3500}}}`)
+	addEv(turnPartial, base.Add(61*time.Second), `{"type":"finished","status":"completed","error":""}`)
+
+	// Turn 2: complete steered turn (1.0.147+) with both primary and steer results.
+	sEndUser := addEv(turnComplete, base.Add(100*time.Second), `{"type":"user","text":"Follow up","model":"gemini-4-neon-xhigh"}`)
+	addMsg(sEndUser, "user", "Follow up", base.Add(100*time.Second))
+	sSteer := addEv(turnComplete, base.Add(110*time.Second), `{"type":"user","text":"Include tests","steer":true}`)
+	addMsg(sSteer, "user", "Include tests", base.Add(110*time.Second))
+	addEv(turnComplete, base.Add(110*time.Second), `{"type":"steer_ack","requestId":"r2"}`)
+	addEv(turnComplete, base.Add(115*time.Second), `{"type":"acp","update":{"sessionUpdate":"tool_call","toolCallId":"c2","title":"Run tests"}}`)
+	addEv(turnComplete, base.Add(125*time.Second), `{"type":"acp","update":{"sessionUpdate":"tool_call_update","toolCallId":"c2","status":"completed","rawOutput":"pass"}}`)
+	sFinal := addEv(turnComplete, base.Add(138*time.Second), `{"type":"acp","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"All done."}}}`)
+	addMsg(sFinal, "assistant", "All done.", base.Add(138*time.Second))
+	addEv(turnComplete, base.Add(140*time.Second), `{"type":"result","steer":true,"model":"gemini-4-neon-xhigh","result":{"stopReason":"end_turn","usage":{"inputTokens":10000,"cachedReadTokens":20000,"outputTokens":3000,"totalTokens":33000}}}`)
+	addEv(turnComplete, base.Add(140*time.Second), `{"type":"result","model":"gemini-4-neon-xhigh","result":{"stopReason":"end_turn","usage":{"inputTokens":5000,"cachedReadTokens":10000,"outputTokens":1000,"totalTokens":16000}}}`)
+	addEv(turnComplete, base.Add(141*time.Second), `{"type":"finished","status":"completed","error":""}`)
+
+	// 1. Steer completeness checks in /costs.
+	costs := f.call("GET", fmt.Sprintf("/v1/antigravity/sessions/%s/costs?turnId=%s&turnId=%s", id, turnPartial, turnComplete), nil)
+	turnCosts := costs["turnCostEstimates"].(map[string]any)
+	partialCost := turnCosts[turnPartial].(map[string]any)
+	if partialCost["status"] != "partial" || partialCost["outputRate"] != nil {
+		t.Fatalf("expected partial status and omitted outputRate for missing steer result, got %+v", partialCost)
+	}
+	if !strings.Contains(fmt.Sprint(partialCost["reasons"]), "missing_request_usage") {
+		t.Fatalf("expected missing_request_usage reason, got %+v", partialCost)
+	}
+	timings := costs["turnTimings"].(map[string]any)
+	if int64(timings[turnPartial].(map[string]any)["elapsedMs"].(float64)) != 60000 {
+		t.Fatalf("expected elapsedMs preserved on partial steered turn, got %+v", timings[turnPartial])
+	}
+
+	completeCost := turnCosts[turnComplete].(map[string]any)
+	// (15000*3000 + 30000*150 + 4000*15000) / 1e9 = 0.1095
+	if completeCost["status"] != "complete" || math.Abs(completeCost["amount"].(float64)-0.1095) > 1e-9 {
+		t.Fatalf("expected complete summed steer cost 0.1095, got %+v", completeCost)
+	}
+	rate := completeCost["outputRate"].(map[string]any)
+	if int64(rate["outputTokens"].(float64)) != 4000 || int64(rate["activeMs"].(float64)) != 30000 {
+		t.Fatalf("expected summed outputRate (4000 tok / 30s active), got %+v", rate)
+	}
+	if costs["costEstimate"].(map[string]any)["status"] != "partial" || costs["tokenUsage"].(map[string]any)["status"] != "partial" {
+		t.Fatalf("expected session totals marked partial when any turn missed steer usage: %+v", costs)
+	}
+
+	// 2. Paginated CLI conversation read must cross false-positive regex rows without premature truncation.
+	var collected []map[string]any
+	after := int64(0)
+	for pages := 0; pages < 20; pages++ {
+		url := fmt.Sprintf("/v1/conversations/%s/messages?tools=1&limit=2&after=%d", id, after)
+		page := f.call("GET", url, nil)
+		for _, raw := range page["items"].([]any) {
+			collected = append(collected, raw.(map[string]any))
+		}
+		if page["nextCursor"] == nil {
+			break
+		}
+		next := int64(page["nextCursor"].(float64))
+		if next <= after {
+			t.Fatalf("non-advancing cursor: %d <= %d", next, after)
+		}
+		after = next
+	}
+	// Expected valid items: 2 users + 1 assistant + 2 tool events (turn 1) + 2 users + 2 tool events + 1 assistant (turn 2) = 10 items.
+	if len(collected) != 10 {
+		t.Fatalf("expected 10 items across pages (no truncation or lost boundary row), got %d: %+v", len(collected), collected)
+	}
+	for i := 1; i < len(collected); i++ {
+		if collected[i]["seq"].(float64) <= collected[i-1]["seq"].(float64) {
+			t.Fatalf("non-monotonic seq at %d: %+v", i, collected)
+		}
+	}
+	if collected[len(collected)-1]["text"] != "All done." {
+		t.Fatalf("expected pagination to reach final assistant message, got %+v", collected[len(collected)-1])
+	}
+}
