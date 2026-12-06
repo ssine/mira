@@ -1,3 +1,90 @@
+const stepIcons = {
+  done: "✓",
+  in_progress: "▶",
+  pending: "○",
+  skipped: "−",
+  failed: "×",
+};
+
+export function normalizeSteps(raw) {
+  if (!Array.isArray(raw)) return null;
+  const items = [];
+  for (const entry of raw) {
+    if (!entry || typeof entry !== "object") continue;
+    const title = String(entry.title ?? entry.content ?? entry.step ?? "")
+      .replace(/\s+/g, " ")
+      .trim();
+    if (!title) continue;
+    const value = String(entry.status ?? "")
+      .trim()
+      .toLowerCase()
+      .replaceAll("-", "_");
+    const status =
+      value === "done" || value === "completed"
+        ? "done"
+        : value === "in_progress" || value === "running"
+          ? "in_progress"
+          : value === "skipped" || value === "cancelled" || value === "canceled"
+            ? "skipped"
+            : value === "failed" || value === "error"
+              ? "failed"
+              : "pending";
+    items.push({ title, status });
+  }
+  return items.length ? items : null;
+}
+
+export function summarizeSteps(items) {
+  const total = items.length;
+  let done = 0,
+    skipped = 0,
+    failed = 0;
+  const inProgress = [];
+  let firstFailed = "",
+    firstPending = "";
+  for (const step of items) {
+    if (step.status === "done") done++;
+    else if (step.status === "skipped") skipped++;
+    else if (step.status === "failed") {
+      failed++;
+      firstFailed ||= step.title;
+    } else if (step.status === "in_progress") inProgress.push(step.title);
+    else firstPending ||= step.title;
+  }
+  const complete = failed === 0 && done + skipped === total;
+  const current = inProgress.length
+    ? inProgress.join(" / ")
+    : firstFailed || (complete ? "全部完成" : firstPending);
+  const count = [
+    `${done}/${total}`,
+    skipped ? `${skipped} 跳过` : "",
+    failed ? `${failed} 失败` : "",
+  ]
+    .filter(Boolean)
+    .join(" · ");
+  return { total, done, skipped, failed, inProgress, complete, current, count };
+}
+
+function parseStepTool(tool) {
+  if (!/^(run\s+)?update_steps$/i.test(String(tool.title || "").trim()))
+    return null;
+  let input = tool.rawInput;
+  if (typeof input === "string") {
+    try {
+      input = JSON.parse(input);
+    } catch {
+      return null;
+    }
+  }
+  return normalizeSteps(input?.steps);
+}
+
+function formatStepsBody(items) {
+  return items
+    .map((step) => `${stepIcons[step.status] || "○"} ${step.title}`)
+    .join("\n");
+}
+
 function printable(value) {
   return typeof value === "string"
     ? value
@@ -22,7 +109,8 @@ export function antigravityTrace(rows, { activeTurn, source }) {
     questions = new Map(),
     tools = new Map(),
     forms = new Map();
-  let segment;
+  let segment,
+    steps = null;
   for (const { seq, turnId, payload, createdAt } of rows) {
     if (!payload || typeof payload !== "object") continue;
     const update = payload.update || {};
@@ -69,8 +157,14 @@ export function antigravityTrace(rows, { activeTurn, source }) {
       }
       continue;
     }
+    if (update.sessionUpdate === "plan") {
+      const parsed = normalizeSteps(update.entries);
+      if (parsed) steps = { turnId, seq, items: parsed };
+      continue;
+    }
     if (payload.type === "user") {
       segment = null;
+      if (!payload.steer) steps = null;
       add(
         "user",
         "你",
@@ -87,33 +181,54 @@ export function antigravityTrace(rows, { activeTurn, source }) {
       segment = null;
       const id = turnId + "/" + update.toolCallId;
       const tool = tools.get(id) || { item: add("tool", "工具调用", "") };
-      Object.assign(tool, update);
+      for (const [key, value] of Object.entries(update)) {
+        if (value != null || !(key in tool)) tool[key] = value;
+      }
       tools.set(id, tool);
-      tool.item.title = tool.title || tool.kind || "工具调用";
-      tool.item.body = [
-        printable(tool.rawInput),
-        toolContent(tool.content),
-        printable(tool.rawOutput),
-      ]
-        .filter(Boolean)
-        .join("\n");
+      const parsedSteps = parseStepTool(tool);
       const status = ["completed", "failed"].includes(tool.status)
         ? tool.status
         : activeTurn === turnId
           ? "running"
           : "interrupted";
       tool.item.status = status;
-      tool.item.activity = {
-        status,
-        actions: [
-          {
-            kind: ["read", "edit", "search"].includes(tool.kind)
-              ? tool.kind
-              : "tool",
-            label: tool.item.title,
-          },
-        ],
-      };
+      if (parsedSteps) {
+        steps = { turnId, seq, items: parsedSteps };
+        const summary = summarizeSteps(parsedSteps);
+        tool.item.title = `更新步骤（${summary.count}）`;
+        tool.item.body = formatStepsBody(parsedSteps);
+        tool.item.activity = {
+          status,
+          actions: [
+            {
+              kind: "tool",
+              label: [`更新步骤 · ${summary.count}`, summary.current]
+                .filter(Boolean)
+                .join(" · "),
+            },
+          ],
+        };
+      } else {
+        tool.item.title = tool.title || tool.kind || "工具调用";
+        tool.item.body = [
+          printable(tool.rawInput),
+          toolContent(tool.content),
+          printable(tool.rawOutput),
+        ]
+          .filter(Boolean)
+          .join("\n");
+        tool.item.activity = {
+          status,
+          actions: [
+            {
+              kind: ["read", "edit", "search"].includes(tool.kind)
+                ? tool.kind
+                : "tool",
+              label: tool.item.title,
+            },
+          ],
+        };
+      }
       for (const part of update.content || []) {
         const block = part.content;
         if (
@@ -181,5 +296,5 @@ export function antigravityTrace(rows, { activeTurn, source }) {
       );
     }
   }
-  return { trace, questions };
+  return { trace, questions, steps };
 }

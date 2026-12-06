@@ -1,4 +1,4 @@
-import { antigravityTrace } from "./antigravity.js";
+import { antigravityTrace, normalizeSteps } from "./antigravity.js";
 import { engineLabel } from "./engines.js";
 // Native Claude events -> shared, ephemeral transcript items. No Codex rollouts.
 const compact = (value, limit = 160) => {
@@ -118,7 +118,7 @@ export function claudeTrace(rows, { child = false, activeTurn = null, source = n
   // Items made of partial output, and each turn's replies: scanning every item
   // per event made a long session's projection quadratic.
   const streamKeys = new Set(), replies = new Map();
-  let interrupted = false, cwd = "";
+  let interrupted = false, cwd = "", steps = null;
   // rowSeq: the durable event that first produced an item, for search and
   // timeline jumps. Live rows have none until their durable event arrives.
   let rowSeq = null;
@@ -146,6 +146,10 @@ export function claudeTrace(rows, { child = false, activeTurn = null, source = n
       if (b.type === "text") put(k, role, role === "user" ? "你" : "Claude", b.text, turnId, timing);
       else if (b.type === "thinking") { if (b.thinking?.trim()) put(k, "reasoning", "思考", b.thinking, turnId, timing); }
       else if (b.type === "tool_use") {
+        if (b.name === "TodoWrite") {
+          const parsed = normalizeSteps(b.input?.todos);
+          if (parsed) steps = { turnId, seq: rowSeq, items: parsed };
+        }
         const activity = { status: "running", durationMs: null, actions: toolActions(b.name, b.input, cwd) };
         put(`tool:${b.id}`, "tool", b.name, inputText(b), turnId, { ...timing, activity, startedAt: timestamp });
       } else if (b.type === "tool_result") {
@@ -191,6 +195,7 @@ export function claudeTrace(rows, { child = false, activeTurn = null, source = n
     if (!child && e.parent_tool_use_id && ["assistant", "user", "stream_event"].includes(e.type)) continue;
     if (e.type === "mira_user") {
       interrupted = false;
+      steps = null;
       if (!child) toolSpans.set(turnId, { spans: [], from: -Infinity, latest: -Infinity });
       userInput(key, e, turnId);
     } else if (e.type === "mira_steer") steers.set(e.steerId, { ...e, turnId });
@@ -287,7 +292,7 @@ export function claudeTrace(rows, { child = false, activeTurn = null, source = n
     const item = items.get(`question:${id}`);
     Object.assign(item, { title: "问题已结束", questionState: "cancelled", body: `${item.body}\n\n本轮已结束，此问题不再等待回答。` });
   }
-  return { trace: [...items.values()], questions };
+  return { trace: [...items.values()], questions, steps };
 }
 
 export class ClaudeRuntime {

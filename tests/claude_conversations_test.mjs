@@ -3,6 +3,7 @@ import test from "node:test";
 import fs from "node:fs/promises";
 import vm from "node:vm";
 import { claudeTrace, ClaudeRuntime, claudeHistoryAcknowledgementRequired } from "../server/public/claude.js";
+import { antigravityTrace, summarizeSteps } from "../server/public/antigravity.js";
 import { conversationPageReader } from "../server/public/conversation-pages.js";
 import { isNativeEngine } from "../server/public/engines.js";
 import { accountGroups, accountNode } from "../server/public/codex-accounts.js";
@@ -547,4 +548,61 @@ test("Antigravity preserves account identity, streamed replies, ACP tools and qu
   assert.equal(trace.filter(i=>i.title==="Edit").length,1);
   assert.match(trace[2].body,/before[\s\S]*after/);
   assert.equal(questions.get("q").questions[0].options[0].value,"allow");
+});
+
+test("Antigravity update_steps, ACP plan updates, and Claude TodoWrite project into live workflow steps", () => {
+  const acp = update => ({ type: "acp", update });
+  const rows = [
+    { seq: 1, turnId: "t1", payload: { type: "user", text: "refactor portal" } },
+    { seq: 2, turnId: "t1", payload: acp({ sessionUpdate: "tool_call", toolCallId: "s1", title: "Run update_steps", rawInput: { steps: [
+      { status: "in_progress", title: "Inspect layout" },
+      { status: "pending", title: "Update CSS" },
+      { status: "pending", title: "Run tests" },
+    ] } }) },
+    { seq: 3, turnId: "t1", payload: acp({ sessionUpdate: "tool_call_update", toolCallId: "s1", status: "completed", rawOutput: {} }) },
+    { seq: 4, turnId: "t1", payload: { type: "user", text: "also test mobile", steer: true } },
+    { seq: 5, turnId: "t1", payload: acp({ sessionUpdate: "tool_call", toolCallId: "s2", title: "Run update_steps", rawInput: JSON.stringify({ steps: [
+      { status: "done", title: "Inspect layout" },
+      { status: "skipped", title: "Update CSS" },
+      { status: "in_progress", title: "Run tests" },
+    ] }) }) },
+  ];
+  const first = antigravityTrace(rows.slice(0, 3), { activeTurn: "t1" });
+  assert.equal(first.steps.turnId, "t1");
+  assert.deepEqual(first.steps.items.map(s => [s.status, s.title]), [
+    ["in_progress", "Inspect layout"], ["pending", "Update CSS"], ["pending", "Run tests"],
+  ]);
+  assert.equal(first.trace[1].title, "更新步骤（0/3）");
+  assert.match(first.trace[1].body, /▶ Inspect layout/);
+  assert.match(first.trace[1].activity.actions[0].label, /更新步骤 · 0\/3 · Inspect layout/);
+
+  // A steer keeps the running turn's steps; the next update_steps replaces them.
+  const steered = antigravityTrace(rows.slice(0, 4), { activeTurn: "t1" });
+  assert.equal(steered.steps.items.length, 3);
+  const updated = antigravityTrace(rows, { activeTurn: "t1" });
+  assert.deepEqual(summarizeSteps(updated.steps.items), {
+    total: 3, done: 1, skipped: 1, failed: 0, inProgress: ["Run tests"], complete: false,
+    current: "Run tests", count: "1/3 · 1 跳过",
+  });
+
+  // ACP standard plan updates also populate steps; a fresh primary turn resets them.
+  const planned = antigravityTrace([...rows, { seq: 6, turnId: "t1", payload: acp({ sessionUpdate: "plan", entries: [
+    { content: "Step A", status: "completed" }, { content: "Step B", status: "failed" },
+  ] }) }], { activeTurn: "t1" });
+  assert.deepEqual(planned.steps.items, [{ title: "Step A", status: "done" }, { title: "Step B", status: "failed" }]);
+  assert.equal(summarizeSteps(planned.steps.items).count, "1/2 · 1 失败");
+  const nextTurn = antigravityTrace([...rows, { seq: 7, turnId: "t2", payload: { type: "user", text: "unrelated question" } }], { activeTurn: "t2" });
+  assert.equal(nextTurn.steps, null);
+
+  // Claude TodoWrite uses the same normalized step structure.
+  const claude = claudeTrace([
+    { seq: 1, turnId: "c1", payload: { type: "mira_user", text: "do work" } },
+    { seq: 2, turnId: "c1", payload: { type: "assistant", uuid: "a1", message: { id: "m1", content: [
+      { type: "tool_use", id: "todo", name: "TodoWrite", input: { todos: [
+        { content: "Read code", status: "completed" },
+        { content: "Patch bug", status: "in_progress" },
+      ] } },
+    ] } } },
+  ], { activeTurn: "c1" });
+  assert.deepEqual(claude.steps.items, [{ title: "Read code", status: "done" }, { title: "Patch bug", status: "in_progress" }]);
 });

@@ -5,7 +5,9 @@ const { chromium } = await import(process.argv[2] ?? "playwright");
 const fixture = await startQuestionFixture({ engine: "antigravity" });
 const browser = await chromium.launch({ headless: true });
 try {
-  const page = await browser.newPage({ viewport: { width: 1200, height: 900 } });
+  const context = await browser.newContext({ viewport: { width: 1200, height: 900 } });
+  await context.addInitScript(() => { try { localStorage.setItem("mira.timeline.pinned", "1"); } catch { /* No storage. */ } });
+  const page = await context.newPage();
   const errors = [];
   page.on("pageerror", error => errors.push(error.message));
   const url = fixture.origin + "/?thread=" + questionThread;
@@ -17,6 +19,12 @@ try {
   };
   await page.goto(url);
   await waiting();
+  // Direct URL load of a pinned Antigravity timeline waits for engine detection
+  // instead of querying the Codex timeline endpoint.
+  await page.locator("#conversationTimeline .timeline-chart").waitFor();
+  const initialState = await (await page.request.get(fixture.origin + "/__test/state")).json();
+  assert.deepEqual(initialState.wrongEngineTimelineRequests, [], "direct URL reload must not hit the Codex timeline endpoint");
+  assert.ok(initialState.timelineRequests.length >= 1, "Antigravity timeline endpoint is loaded");
   assert.equal(await page.locator(".trace-card.question").count(), 1, "automatic tool permission must not create a question card");
   const form = page.locator("form[data-claude-question]");
   assert.equal(await form.locator("fieldset").count(), 3);
@@ -41,8 +49,52 @@ try {
   await page.reload();
   await page.waitForFunction(() => document.querySelectorAll(".trace-card.question").length === 2);
   assert.equal(await page.locator("form[data-claude-question]").count(), 0, "answered questions must stay answered after reload");
+
+  // Live workflow steps (update_steps) appear above the composer and also drive
+  // Antigravity timeline refreshes as polling observes new events.
+  await page.setViewportSize({ width: 1200, height: 900 });
+  const beforeTimeline = (await (await page.request.get(fixture.origin + "/__test/state")).json()).timelineRequests.length;
+  await page.request.post(fixture.origin + "/__test/control", { data: { action: "steps", steps: [
+    { status: "done", title: "Inspect timeline query" },
+    { status: "in_progress", title: "Wire live steps panel" },
+    { status: "pending", title: "Run regression suite" },
+  ] } });
+  const steps = page.locator("#conversationSteps");
+  await steps.waitFor({ state: "visible" });
+  assert.equal(await steps.evaluate(el => el.open), true, "active turn opens the workflow steps checklist");
+  assert.equal(await page.locator("#conversationStepsSummary").textContent(), "1/3");
+  assert.equal(await page.locator("#conversationStepsCurrent").textContent(), "Wire live steps panel");
+  assert.equal(await steps.locator(".conversation-step").count(), 3);
+  await page.waitForFunction(async prev => {
+    const res = await fetch("/__test/state");
+    return (await res.json()).timelineRequests.length > prev;
+  }, beforeTimeline);
+
+  // User collapse persists across subsequent step updates in the same running turn.
+  await steps.locator("summary").click();
+  await page.waitForFunction(() => !document.querySelector("#conversationSteps").open);
+  await page.request.post(fixture.origin + "/__test/control", { data: { action: "steps", steps: [
+    { status: "done", title: "Inspect timeline query" },
+    { status: "done", title: "Wire live steps panel" },
+    { status: "in_progress", title: "Run regression suite" },
+  ] } });
+  await page.waitForFunction(() => document.querySelector("#conversationStepsSummary")?.textContent === "2/3");
+  assert.equal(await steps.evaluate(el => el.open), false, "user collapse stays collapsed across live updates");
+
+  // When the turn completes with all steps done, the summary shows completion cleanly.
+  await page.request.post(fixture.origin + "/__test/control", { data: { action: "steps", steps: [
+    { status: "done", title: "Inspect timeline query" },
+    { status: "done", title: "Wire live steps panel" },
+    { status: "done", title: "Run regression suite" },
+  ] } });
+  await page.request.post(fixture.origin + "/__test/control", { data: { action: "complete" } });
+  await page.waitForFunction(() => document.querySelector("#conversationStepsSummary")?.textContent === "3/3" &&
+    document.querySelector("#conversationStepsCurrent")?.textContent === "全部完成");
+  assert.equal(await steps.evaluate(el => el.open), false, "completed steps settle collapsed");
+  const finalState = await (await page.request.get(fixture.origin + "/__test/state")).json();
+  assert.deepEqual(finalState.wrongEngineTimelineRequests, []);
   assert.deepEqual(errors, []);
-  console.log("PASS: Antigravity question labels, automatic permission projection, answer, reload and legacy permissions");
+  console.log("PASS: Antigravity question labels, pinned timeline, live updates, and workflow steps");
 } finally {
   await browser.close();
   await fixture.close();

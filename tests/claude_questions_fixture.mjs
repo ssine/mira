@@ -81,9 +81,22 @@ export async function startQuestionFixture({ cacheHistory = false, images = fals
       emit({ type: "mira_completed" });
     }
   }
-  const pageRequests = [];
+  const pageRequests = [], timelineRequests = [], wrongEngineTimelineRequests = [];
   let holdHistory = false;
   const heldHistory = new Set();
+  const startedAt = Date.now() - 20_000;
+  const timeline = () => ({
+    engine, rootThreadId: questionThread, delta: false, partial: false, truncated: false,
+    lanes: [{
+      threadId: questionThread, parentThreadId: null, title: session.title, depth: 0,
+      turns: [{ id: turnId, start: startedAt, end: Date.now() - 1000, open: !!session.activeTurn, status: session.activeTurn ? "running" : "completed" }],
+      tools: events.filter(e => e.payload?.update?.sessionUpdate === "tool_call").map((e, i) => ({
+        id: e.payload.update.toolCallId || `tool-${i}`, name: e.payload.update.title || "Tool",
+        start: startedAt + (i + 1) * 1000, end: startedAt + (i + 1) * 1500, open: false, kind: "tool", seq: e.seq, turnId,
+      })),
+      messages: [{ at: startedAt, seq: 1, role: "user", preview: "请先让我选择，再继续。" }],
+    }],
+  });
   const summary = () => ({ ...session, threadId: questionThread, engine, runtimeNodeId: nodeId, generation: 1, listRoot: true, childCount: 0,
     itemCount: events.length, updatedAt: new Date().toISOString(), activity: { state: session.activeTurn ? "running" : "idle", turnId: session.activeTurn, generation: 1, itemCount: events.length } });
   const source = await fs.readFile(new URL("../node/internal/webassets/webassets.go", import.meta.url), "utf8");
@@ -93,7 +106,7 @@ export async function startQuestionFixture({ cacheHistory = false, images = fals
     const json = (value, status = 200) => { res.writeHead(status, { "Content-Type": "application/json", "Cache-Control": "no-store" }); res.end(JSON.stringify(value)); };
     let raw = ""; for await (const chunk of req) raw += chunk;
     const body = raw ? JSON.parse(raw) : {};
-    if (path === "/__test/state") return json({ answers, turns, activeTurn: session.activeTurn, held: !!heldAnswer, pageRequests });
+    if (path === "/__test/state") return json({ answers, turns, activeTurn: session.activeTurn, held: !!heldAnswer, pageRequests, timelineRequests, wrongEngineTimelineRequests });
     if (path === "/__test/control") {
       if (body.action === "hold-history") holdHistory = true;
       if (body.action === "release-history") { holdHistory = false; for (const release of heldHistory) release(); heldHistory.clear(); }
@@ -102,6 +115,11 @@ export async function startQuestionFixture({ cacheHistory = false, images = fals
       if (body.action === "hold") delayAnswer = true;
       if (body.action === "release") { delayAnswer = false; heldAnswer?.(); heldAnswer = null; }
       if (body.action === "poll") emit({ type: "system", subtype: "status", status: "waiting" });
+      if (body.action === "steps") {
+        const id = `steps-${events.length + 1}`;
+        emit({ type: "acp", update: { sessionUpdate: "tool_call", toolCallId: id, title: "Run update_steps", rawInput: { steps: body.steps } } });
+        emit({ type: "acp", update: { sessionUpdate: "tool_call_update", toolCallId: id, status: "completed", rawOutput: {} } });
+      }
       if (body.action === "question") emit({ type: "mira_question", questionId: `${questionId.slice(0, -1)}5`, questions: [questions[0]] });
       if (body.action === "legacy-permission") emit({ type: "question", questionId: "legacy-permission", method: "session/request_permission",
         params: { toolCall: { title: "Legacy read" }, options: [{ kind: "allow_once", optionId: "allow", name: "Allow" }] } });
@@ -115,7 +133,14 @@ export async function startQuestionFixture({ cacheHistory = false, images = fals
     if (path === "/v1/nodes") return json({ data: [node] });
     if (path === `/v1/nodes/${nodeId}`) return json(node);
     if (path === "/v1/codex/threads") return json({ data: [], projects: [], paged: true });
-    if (path.startsWith("/v1/codex/threads/")) return json({ error: "missing" }, 404);
+    if (path.startsWith("/v1/codex/threads/")) {
+      if (path.endsWith("/timeline")) wrongEngineTimelineRequests.push(path);
+      return json({ error: "missing" }, 404);
+    }
+    if (path === `/v1/${engine}/sessions/${questionThread}/timeline`) {
+      timelineRequests.push(path);
+      return json(timeline());
+    }
     if (path === `/v1/${engine}/conversations`) return json({ data: [summary()], projects: [{ key: JSON.stringify([nodeId, "/work"]), nodeId, cwd: "/work", count: 1 }], paged: true });
     if (path === `/v1/${engine}/conversations/${questionThread}`) return json(summary());
     if (/^\/v1\/(claude|antigravity)\/conversations\//.test(path)) return json({ error: "missing" }, 404);
