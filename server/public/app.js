@@ -4721,7 +4721,8 @@ function scheduleTranscriptCosts(threadId, transcript) {
         if (item.kind !== "assistant" || !turns.has(item.turnId)) continue;
         if (Object.hasOwn(result.turnCostEstimates ?? {}, item.turnId)) {
           item.turnCostEstimate = result.turnCostEstimates[item.turnId];
-          if (item.turnCostEstimate?.outputRate) item.turnOutputRate = item.turnCostEstimate.outputRate;
+          if (engine === "antigravity") item.turnOutputRate = item.turnCostEstimate?.outputRate ?? null;
+          else if (item.turnCostEstimate?.outputRate) item.turnOutputRate = item.turnCostEstimate.outputRate;
         }
         const timing = result.turnTimings?.[item.turnId];
         if (timing && Number.isFinite(timing.elapsedMs)) {
@@ -4733,7 +4734,8 @@ function scheduleTranscriptCosts(threadId, transcript) {
         const tid = card.dataset.turnId;
         if (Object.hasOwn(result.turnCostEstimates ?? {}, tid)) {
           card._miraTurnCostEstimate = result.turnCostEstimates[tid];
-          if (card._miraTurnCostEstimate?.outputRate) card._miraTurnOutputRate = card._miraTurnCostEstimate.outputRate;
+          if (engine === "antigravity") card._miraTurnOutputRate = card._miraTurnCostEstimate?.outputRate ?? null;
+          else if (card._miraTurnCostEstimate?.outputRate) card._miraTurnOutputRate = card._miraTurnCostEstimate.outputRate;
         }
         const timing = result.turnTimings?.[tid];
         if (timing && Number.isFinite(timing.elapsedMs)) {

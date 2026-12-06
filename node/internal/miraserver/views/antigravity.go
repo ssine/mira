@@ -31,81 +31,102 @@ func (s *Service) readAntigravityItems(ctx context.Context, id string, after int
 		limit = conversationMessagesDefault
 	}
 	limit = min(limit, conversationMessagesMax)
+	batchSize := limit + 1
+	cursor := after
+	items := []conversationItem{}
 	// Match on raw JSON text and unmarshal in Go so escaped NUL (\u0000) in tool
 	// payloads never triggers PostgreSQL SQLSTATE 22P05 during ->/->> access.
-	rows, err := s.pool.Query(ctx, `SELECT seq,role,body,created_at,raw_payload FROM (
+	// Loop across SQL batches whenever Go skips a false-positive regex match so
+	// pagination never returns nextCursor=nil while later events still exist.
+	for {
+		rows, err := s.pool.Query(ctx, `SELECT seq,role,body,created_at,raw_payload FROM (
  SELECT item_seq AS seq,role,body,recorded_at AS created_at,''
  FROM mira_conversation_messages WHERE engine='antigravity' AND store_id='' AND thread_id=$1 AND generation=1 AND item_seq>$2
  UNION ALL SELECT seq,'raw','',created_at,payload::text
  FROM mira_agy_events WHERE session_id=$1::text::uuid AND seq>$2
   AND (payload::text ~ '"sessionUpdate"[[:space:]]*:[[:space:]]*"(tool_call|tool_call_update)"'
     OR payload::text ~ '"type"[[:space:]]*:[[:space:]]*"finished"' AND payload::text ~ '"error"[[:space:]]*:[[:space:]]*"[^"]')
- ) z(seq,role,body,created_at,raw_payload) ORDER BY seq LIMIT $3`, id, after, limit+1)
-	if err != nil {
-		return nil, nil, err
-	}
-	defer rows.Close()
-	items := []conversationItem{}
-	for rows.Next() {
-		var item conversationItem
-		var at time.Time
-		var rawPayload string
-		if err = rows.Scan(&item.Seq, &item.Kind, &item.Text, &at, &rawPayload); err != nil {
+ ) z(seq,role,body,created_at,raw_payload) ORDER BY seq, (role = 'raw') LIMIT $3`, id, cursor, batchSize)
+		if err != nil {
 			return nil, nil, err
 		}
-		item.RecordedAt = optionalTime(&at)
-		if item.Kind == "raw" {
-			var doc struct {
-				Type   string `json:"type"`
-				Error  string `json:"error"`
-				Update *struct {
-					SessionUpdate string          `json:"sessionUpdate"`
-					ToolCallID    string          `json:"toolCallId"`
-					Title         string          `json:"title"`
-					Status        string          `json:"status"`
-					RawInput      json.RawMessage `json:"rawInput"`
-					RawOutput     json.RawMessage `json:"rawOutput"`
-					Content       json.RawMessage `json:"content"`
-				} `json:"update"`
+		scanned := 0
+		lastSeq := cursor
+		for rows.Next() {
+			scanned++
+			var item conversationItem
+			var at time.Time
+			var rawPayload string
+			if err = rows.Scan(&item.Seq, &item.Kind, &item.Text, &at, &rawPayload); err != nil {
+				rows.Close()
+				return nil, nil, err
 			}
-			if json.Unmarshal([]byte(rawPayload), &doc) != nil {
-				continue
+			if item.Seq > lastSeq {
+				lastSeq = item.Seq
 			}
-			if doc.Type == "finished" && doc.Error != "" {
-				item.Kind = "error"
-				item.Text = strings.ReplaceAll(doc.Error, "\x00", "")
-			} else if doc.Update != nil && (doc.Update.SessionUpdate == "tool_call" || doc.Update.SessionUpdate == "tool_call_update") {
-				item.Kind = "tool"
-				decodeField := func(raw json.RawMessage) string {
-					if len(raw) == 0 || string(raw) == "null" {
-						return ""
+			item.RecordedAt = optionalTime(&at)
+			if item.Kind == "raw" {
+				var doc struct {
+					Type   string `json:"type"`
+					Error  string `json:"error"`
+					Update *struct {
+						SessionUpdate string          `json:"sessionUpdate"`
+						ToolCallID    string          `json:"toolCallId"`
+						Title         string          `json:"title"`
+						Status        string          `json:"status"`
+						RawInput      json.RawMessage `json:"rawInput"`
+						RawOutput     json.RawMessage `json:"rawOutput"`
+						Content       json.RawMessage `json:"content"`
+					} `json:"update"`
+				}
+				if json.Unmarshal([]byte(rawPayload), &doc) != nil {
+					continue
+				}
+				if doc.Type == "finished" && doc.Error != "" {
+					item.Kind = "error"
+					item.Text = strings.ReplaceAll(doc.Error, "\x00", "")
+				} else if doc.Update != nil && (doc.Update.SessionUpdate == "tool_call" || doc.Update.SessionUpdate == "tool_call_update") {
+					item.Kind = "tool"
+					decodeField := func(raw json.RawMessage) string {
+						if len(raw) == 0 || string(raw) == "null" {
+							return ""
+						}
+						var str string
+						if json.Unmarshal(raw, &str) == nil {
+							return strings.ReplaceAll(str, "\x00", "")
+						}
+						return strings.ReplaceAll(string(raw), "\x00", "")
 					}
-					var str string
-					if json.Unmarshal(raw, &str) == nil {
-						return strings.ReplaceAll(str, "\x00", "")
+					input := decodeField(doc.Update.RawInput)
+					output := decodeField(doc.Update.RawOutput)
+					if output == "" {
+						output = decodeField(doc.Update.Content)
 					}
-					return strings.ReplaceAll(string(raw), "\x00", "")
+					var out *string
+					if output != "" {
+						out = &output
+					}
+					item.Tool = newConversationTool(doc.Update.ToolCallID, doc.Update.Title, doc.Update.Status, input, out, toolLimit)
+				} else {
+					continue
 				}
-				input := decodeField(doc.Update.RawInput)
-				output := decodeField(doc.Update.RawOutput)
-				if output == "" {
-					output = decodeField(doc.Update.Content)
-				}
-				var out *string
-				if output != "" {
-					out = &output
-				}
-				item.Tool = newConversationTool(doc.Update.ToolCallID, doc.Update.Title, doc.Update.Status, input, out, toolLimit)
-			} else {
-				continue
 			}
+			if len(items) == limit {
+				rows.Close()
+				return items, &items[len(items)-1].Seq, nil
+			}
+			items = append(items, item)
 		}
-		if len(items) == limit {
-			return items, &items[len(items)-1].Seq, nil
+		err = rows.Err()
+		rows.Close()
+		if err != nil {
+			return nil, nil, err
 		}
-		items = append(items, item)
+		if scanned < batchSize || lastSeq <= cursor {
+			return items, nil, nil
+		}
+		cursor = lastSeq
 	}
-	return items, nil, rows.Err()
 }
 
 func (s *Service) GetAntigravityTimeline(ctx context.Context, id string) (Result, error) {

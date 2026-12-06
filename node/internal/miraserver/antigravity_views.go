@@ -254,15 +254,18 @@ func agyActiveMillis(start, end int64, intervals [][2]int64) int64 {
 }
 
 type agyTurnMeta struct {
-	id         string
-	status     string
-	startedAt  time.Time
-	resultAt   time.Time
-	finishedAt time.Time
-	hasResult  bool
-	hasFinish  bool
-	model      string
-	totals     agyCostTotals
+	id          string
+	status      string
+	startedAt   time.Time
+	resultAt    time.Time
+	finishedAt  time.Time
+	hasResult   bool
+	hasFinish   bool
+	steerUsers  int64
+	steerAcks   int64
+	resultCount int64
+	model       string
+	totals      agyCostTotals
 }
 
 func (t *agyTurnMeta) completedAt() (time.Time, bool) {
@@ -320,7 +323,7 @@ func (s *Server) agyComputeMetrics(ctx context.Context, sessionID, sessionModel 
 		return nil, err
 	}
 	evRows, err := s.pool.Query(ctx, `SELECT turn_id::text,created_at,payload::text FROM mira_agy_events
- WHERE session_id=$1 AND (payload::text ~ '"type"[[:space:]]*:[[:space:]]*"(user|result|finished)"'
+ WHERE session_id=$1 AND (payload::text ~ '"type"[[:space:]]*:[[:space:]]*"(user|steer_ack|result|finished)"'
    OR payload::text ~ '"sessionUpdate"[[:space:]]*:[[:space:]]*"config_option_update"')
  ORDER BY seq`, sessionID)
 	if err != nil {
@@ -340,6 +343,7 @@ func (s *Server) agyComputeMetrics(ctx context.Context, sessionID, sessionModel 
 		}
 		var doc struct {
 			Type   string `json:"type"`
+			Steer  bool   `json:"steer"`
 			Model  string `json:"model"`
 			Result *struct {
 				StopReason string           `json:"stopReason"`
@@ -352,19 +356,24 @@ func (s *Server) agyComputeMetrics(ctx context.Context, sessionID, sessionModel 
 		}
 		switch doc.Type {
 		case "user":
-			if createdAt.Before(turn.startedAt) {
+			if doc.Steer {
+				turn.steerUsers++
+			} else if createdAt.Before(turn.startedAt) {
 				turn.startedAt = createdAt
 			}
 			if doc.Model != "" {
 				turn.model = doc.Model
 				currentModel = doc.Model
 			}
+		case "steer_ack":
+			turn.steerAcks++
 		case "acp":
 			if mod := agyModelFromConfigUpdate(doc.Update); mod != "" {
 				turn.model = mod
 				currentModel = mod
 			}
 		case "result":
+			turn.resultCount++
 			if !turn.hasResult || createdAt.After(turn.resultAt) {
 				turn.resultAt = createdAt
 				turn.hasResult = true
@@ -395,7 +404,29 @@ func (s *Server) agyComputeMetrics(ctx context.Context, sessionID, sessionModel 
 			}
 		}
 	}
-	return m, evRows.Err()
+	if err = evRows.Err(); err != nil {
+		return nil, err
+	}
+	// Each steered session/prompt returns its own usage slice from agy ACP.
+	// Older Nodes (< 1.0.147) discarded steer responses, leaving only the
+	// pre-steer primary result; mark those turns partial and omit outputRate.
+	for _, tid := range m.turnOrder {
+		turn := m.turns[tid]
+		if turn == nil || turn.status == "running" || !turn.hasResult {
+			continue
+		}
+		expected := int64(1) + max(turn.steerUsers, turn.steerAcks)
+		if turn.resultCount < expected {
+			missing := expected - turn.resultCount
+			turn.totals.unpriced += missing
+			turn.totals.usagePartial = true
+			turn.totals.reasons = agyAppendUnique(turn.totals.reasons, "missing_request_usage")
+			m.sessionTotals.unpriced += missing
+			m.sessionTotals.usagePartial = true
+			m.sessionTotals.reasons = agyAppendUnique(m.sessionTotals.reasons, "missing_request_usage")
+		}
+	}
+	return m, nil
 }
 
 func (s *Server) agyUsageFields(ctx context.Context, sessionID, sessionModel string) (map[string]any, error) {

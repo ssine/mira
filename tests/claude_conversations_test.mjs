@@ -650,3 +650,32 @@ test("antigravityTrace projects turn elapsed time, output rate, and lazy or inli
   assert.equal(assistant.turnCompletedAt, t30);
   assert.deepEqual(assistant.turnOutputRate, { outputTokens: 2400, activeMs: 20000 });
 });
+
+test("antigravityTrace omits output rate when a steered turn misses steer results and sums when complete", () => {
+  const acp = update => ({ type: "acp", update });
+  const at = s => `2026-12-06T13:00:${String(s).padStart(2, "0")}.000Z`;
+  const missingSteerResult = [
+    { seq: 1, turnId: "t1", createdAt: at(0), payload: { type: "user", text: "first" } },
+    { seq: 2, turnId: "t1", createdAt: at(10), payload: { type: "user", text: "steer", steer: true } },
+    { seq: 3, turnId: "t1", createdAt: at(10), payload: { type: "steer_ack", requestId: "s1" } },
+    { seq: 4, turnId: "t1", createdAt: at(45), payload: acp({ sessionUpdate: "agent_message_chunk", content: { type: "text", text: "Done." } }) },
+    { seq: 5, turnId: "t1", createdAt: at(50), payload: { type: "result", result: { stopReason: "end_turn", usage: { outputTokens: 300 } } } },
+    { seq: 6, turnId: "t1", createdAt: at(51), payload: { type: "finished", status: "completed" } },
+  ];
+  const partialAssistant = antigravityTrace(missingSteerResult, { activeTurn: null }).trace.find(i => i.kind === "assistant");
+  assert.equal(partialAssistant.turnElapsedMs, 50000);
+  assert.equal(partialAssistant.turnCompletedAt, at(50));
+  assert.equal(partialAssistant.turnOutputRate, undefined);
+
+  const completeSteer = [
+    ...missingSteerResult.slice(0, 4),
+    { seq: 5, turnId: "t1", createdAt: at(12), payload: acp({ sessionUpdate: "tool_call", toolCallId: "tc1", title: "Run" }) },
+    { seq: 6, turnId: "t1", createdAt: at(22), payload: acp({ sessionUpdate: "tool_call_update", toolCallId: "tc1", status: "completed" }) },
+    { seq: 7, turnId: "t1", createdAt: at(50), payload: { type: "result", steer: true, result: { stopReason: "end_turn", usage: { outputTokens: 3700 } } } },
+    { seq: 8, turnId: "t1", createdAt: at(50), payload: { type: "result", result: { stopReason: "end_turn", usage: { outputTokens: 300 } } } },
+    { seq: 9, turnId: "t1", createdAt: at(51), payload: { type: "finished", status: "completed" } },
+  ];
+  const completeAssistant = antigravityTrace(completeSteer, { activeTurn: null }).trace.find(i => i.kind === "assistant");
+  assert.equal(completeAssistant.turnElapsedMs, 50000);
+  assert.deepEqual(completeAssistant.turnOutputRate, { outputTokens: 4000, activeMs: 40000 });
+});
