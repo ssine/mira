@@ -67,7 +67,14 @@ func (s *Service) readAntigravityItems(ctx context.Context, id string, after int
 }
 
 func (s *Service) GetAntigravityTimeline(ctx context.Context, id string) (Result, error) {
-	lane := timelineLane{ThreadID: id, Turns: []timelineTurn{}, Tools: []timelineTool{}, Messages: []timelineMessage{}}
+	var title string
+	if err := s.pool.QueryRow(ctx, `SELECT title FROM mira_agy_sessions WHERE id=$1`, id).Scan(&title); err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return errorResult(404, "session not found", "not_found"), nil
+		}
+		return Result{}, err
+	}
+	lane := timelineLane{ThreadID: id, Title: &title, Turns: []timelineTurn{}, Tools: []timelineTool{}, Messages: []timelineMessage{}}
 	rows, err := s.pool.Query(ctx, `SELECT t.id::text,t.created_at,COALESCE(max(e.created_at),t.created_at),t.status FROM mira_agy_turns t LEFT JOIN mira_agy_events e ON e.turn_id=t.id WHERE t.session_id=$1 GROUP BY t.id ORDER BY t.created_at`, id)
 	if err != nil {
 		return Result{}, err
@@ -79,14 +86,17 @@ func (s *Service) GetAntigravityTimeline(ctx context.Context, id string) (Result
 			rows.Close()
 			return Result{}, err
 		}
-		turn.Start, turn.End, turn.Open = start.UnixMilli(), end.UnixMilli(), turn.Status == "running"
+		turn.Start, turn.End, turn.Open = start.UnixMilli(), max(start.UnixMilli(), end.UnixMilli()), turn.Status == "running"
 		lane.Turns = append(lane.Turns, turn)
 	}
 	rows.Close()
 	if err = rows.Err(); err != nil {
 		return Result{}, err
 	}
-	rows, err = s.pool.Query(ctx, `SELECT item_seq,role,left(body,160),recorded_at FROM mira_conversation_messages WHERE engine='antigravity' AND store_id='' AND thread_id=$1 AND generation=1 ORDER BY item_seq`, id)
+	// Concatenate an empty string so PostgreSQL hands a whole value to left():
+	// PG 17.8/18.2 can fail with "invalid byte sequence" when left() slices a
+	// TOASTed multibyte text column mid-character (see loadSuggestCorpus).
+	rows, err = s.pool.Query(ctx, `SELECT item_seq,role,left(body||'',160),recorded_at FROM mira_conversation_messages WHERE engine='antigravity' AND store_id='' AND thread_id=$1 AND generation=1 ORDER BY item_seq`, id)
 	if err != nil {
 		return Result{}, err
 	}
@@ -97,6 +107,7 @@ func (s *Service) GetAntigravityTimeline(ctx context.Context, id string) (Result
 			rows.Close()
 			return Result{}, err
 		}
+		msg.Preview = previewText(msg.Preview)
 		msg.At = at.UnixMilli()
 		lane.Messages = append(lane.Messages, msg)
 	}
@@ -104,7 +115,7 @@ func (s *Service) GetAntigravityTimeline(ctx context.Context, id string) (Result
 	if err = rows.Err(); err != nil {
 		return Result{}, err
 	}
-	rows, err = s.pool.Query(ctx, `SELECT turn_id::text,payload->'update'->>'toolCallId',coalesce(max(payload->'update'->>'title'),'Tool'),min(seq),min(created_at),max(created_at),bool_or(payload->'update'->>'status' IN ('completed','failed'))
+	rows, err = s.pool.Query(ctx, `SELECT turn_id::text,COALESCE(payload->'update'->>'toolCallId',''),coalesce(max(payload->'update'->>'title'),'Tool'),min(seq),min(created_at),max(created_at),bool_or(payload->'update'->>'status' IN ('completed','failed'))
  FROM mira_agy_events WHERE session_id=$1 AND payload->'update'->>'sessionUpdate' IN ('tool_call','tool_call_update') GROUP BY 1,2 ORDER BY min(seq)`, id)
 	if err != nil {
 		return Result{}, err
@@ -117,7 +128,7 @@ func (s *Service) GetAntigravityTimeline(ctx context.Context, id string) (Result
 		if err = rows.Scan(&tool.TurnID, &tool.ID, &tool.Name, &tool.Seq, &start, &end, &done); err != nil {
 			return Result{}, err
 		}
-		tool.Start, tool.End, tool.Open, tool.Kind = start.UnixMilli(), end.UnixMilli(), done == nil || !*done, "tool"
+		tool.Start, tool.End, tool.Open, tool.Kind = start.UnixMilli(), max(start.UnixMilli(), end.UnixMilli()), done == nil || !*done, "tool"
 		lane.Tools = append(lane.Tools, tool)
 	}
 	if err = rows.Err(); err != nil {

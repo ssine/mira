@@ -82,6 +82,11 @@ func TestAntigravityCheckpointAndHistory(t *testing.T) {
 	event(op, prose("changed"), 409)
 	event(uuidClaude(), prose("answer"), 200)
 	event(uuidClaude(), `{"type":"acp","update":{"sessionUpdate":"tool_call","toolCallId":"x","title":"Example","content":[{"type":"content","content":{"type":"text","text":"tool evidence"}}],"extension":{"future":true}}}`, 200)
+	// Store a separate TOASTed multibyte UTF-8 message whose 3-byte characters
+	// straddle both 640-byte and 644-byte slices of left(body, 160), exercising
+	// full detoasting on PostgreSQL 17.8/18.2.
+	toasted := strings.Repeat("a", 639) + "条数" + strings.Repeat("中文回复内容测试。", 250)
+	event(uuidClaude(), prose(toasted), 200)
 	steer := uuidClaude()
 	event(steer, `{"type":"user","text":"extra input","steer":true}`, 200)
 	event(uuidClaude(), fmt.Sprintf(`{"type":"steer_ack","requestId":%q}`, steer), 200)
@@ -141,7 +146,15 @@ func TestAntigravityCheckpointAndHistory(t *testing.T) {
 		t.Fatalf("CLI history %v", messages)
 	}
 	timeline := f.call("GET", "/v1/antigravity/sessions/"+id+"/timeline", nil)
-	if timeline["engine"] != "antigravity" {
+	lanes, _ := timeline["lanes"].([]any)
+	if timeline["engine"] != "antigravity" || len(lanes) != 1 {
 		t.Fatalf("timeline %v", timeline)
+	}
+	lane := lanes[0].(map[string]any)
+	if lane["title"] != "AGY receipt" || len(lane["turns"].([]any)) < 1 || len(lane["tools"].([]any)) != 1 || len(lane["messages"].([]any)) < 2 {
+		t.Fatalf("timeline lane %v", lane)
+	}
+	if status, _ := f.request("GET", "/v1/antigravity/sessions/"+uuidClaude()+"/timeline", nil, nil); status != 404 {
+		t.Fatalf("unknown session timeline status %d", status)
 	}
 }

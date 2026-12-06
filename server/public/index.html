@@ -277,6 +277,14 @@
               <p id="claudePersistenceHelp">Claude 将以已保存的记录继续，缺失内容不会自动恢复。确认后仅在发生新的保存问题时再次提示。</p>
               <label id="claudeContinueLabel"><input id="claudeContinue" type="checkbox" aria-describedby="claudePersistenceHelp">已知晓，使用已保存的记录继续</label>
             </aside>
+            <details id="conversationSteps" class="conversation-steps" hidden aria-label="执行步骤">
+              <summary class="conversation-steps-head">
+                <span class="conversation-steps-label">步骤</span>
+                <span id="conversationStepsCurrent" class="conversation-steps-current"></span>
+                <span id="conversationStepsSummary" class="conversation-steps-summary"></span>
+              </summary>
+              <ol id="conversationStepsList" class="conversation-steps-list"></ol>
+            </details>
             <form id="conversationForm" class="conversation-composer">
               <p id="conversationConnection" class="hidden" role="status"></p>
               <div id="conversationActivity" class="conversation-progress hidden"><span class="reply-spinner" aria-hidden="true"></span><span id="conversationActivityText"></span></div>

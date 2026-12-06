@@ -792,7 +792,7 @@ export class ConversationTimeline {
       const row = svg("g", { class: "timeline-lane", "data-thread-id": lane.threadId });
       for (const turn of (lane.turns ?? []).filter(visible)) {
         row.append(svg("rect", { x: x(turn.start), y: top + laneHeight / 2 - 1, width: Math.max(1, x(turn.end) - x(turn.start)), height: 2, class: `timeline-turn${turn.live ? " live" : turn.open ? " open" : ""}` },
-          `轮次 · ${clock(turn.start, true)} 起 · ${formatDuration(turn.end - turn.start)}${turn.live ? " · 进行中" : turn.open ? " · 未观测到结束" : turn.status === "aborted" ? " · 已中断" : ""}`));
+          `轮次 · ${clock(turn.start, true)} 起 · ${formatDuration(turn.end - turn.start)}${turn.live ? " · 进行中" : turn.open ? " · 未观测到结束" : (turn.status === "aborted" || turn.status === "interrupted") ? " · 已中断" : ""}`));
       }
       const phases = modelPhases(lane).map(([start, end]) => ({ start, end })).filter(visible);
       const liveEnds = new Set((lane.turns ?? []).filter(turn => turn.live).map(turn => turn.end));

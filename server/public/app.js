@@ -5,6 +5,7 @@ import { MiraSocket, configureMiraTransport } from "./mira-socket.js";
 import { FileReader, FileWorkspace, fileActions, renderFileActions, runFileAction } from "/file-preview.js";
 import { FileLinks, defaultFileAction } from "/file-links.js";
 import { ClaudeRuntime, claudeHistoryAcknowledgementRequired, claudeTrace } from "/claude.js";
+import { summarizeSteps } from "/antigravity.js";
 import { conversationPageReader } from "/conversation-pages.js";
 import { FitAddon } from "/vendor/xterm-addon-fit.js";
 import { Terminal } from "/vendor/xterm.js";
@@ -303,6 +304,7 @@ const agent = {
   uploadController: null,
   uploadState: null,
   statusPlaceholder: "",
+  stepsOpen: new Map(),
   sessionImportController: null,
   newThreadRequestId: null,
   newThreadRequestSignature: null,
@@ -427,6 +429,7 @@ async function loadClaudeTranscript(threadId, options = {}) {
     if (!options.poll || result.changed || activeBefore !== (result.session.activeTurn ?? null)) {
       paintClaudeTranscript(threadId, thread, result, options);
     }
+    if (options.poll && result.changed && (!claudeLive || claudeLive.threadId !== threadId)) conversationTimeline.notify();
     // Saved history remains useful while a turn runs. Waiting for completion
     // leaves long-running conversations uncached every time they are reopened.
     if (!options.poll || result.changed || activeBefore !== (result.session.activeTurn ?? null)) saveOpenTranscript();
@@ -538,6 +541,7 @@ function paintClaudeTranscript(threadId, thread, result, options = {}) {
     cards = new Map([...$("#conversationTrace").querySelectorAll(".trace-card[data-trace-key]")].map(card => [card.dataset.traceKey, card]));
   }
   decorateClaudeCards(cards, result, forms, thread);
+  renderConversationSteps(threadId, result.steps ?? null, result.session?.activeTurn ?? null);
   const progress = replyProgress.current(threadId);
   if (progress && (!result.session.activeTurn || result.trace.some(item => item.turnId === progress.turnId &&
     (item.questionState === "pending" || item.kind === "assistant" && item.body?.trim())))) replyProgress.finish(progress);
@@ -1007,6 +1011,61 @@ function setStatusDetails(open) {
   line.setAttribute("aria-label", line.title);
   $("#conversationStatusDetails").classList.toggle("hidden", !open);
 }
+
+function renderConversationSteps(threadId, steps, activeTurn) {
+  const panel = $("#conversationSteps");
+  if (!panel) return;
+  if (!threadId || threadId !== agent.threadId || !steps?.items?.length) {
+    if (!panel.hidden) {
+      const follow = traceNearBottom();
+      panel.hidden = true;
+      panel.dataset.stepsSignature = "";
+      panel.dataset.stepsKey = "";
+      $("#conversationStepsList").replaceChildren();
+      if (follow) scrollTraceToBottom();
+    }
+    return;
+  }
+  const active = Boolean(activeTurn && steps.turnId === activeTurn);
+  const summary = summarizeSteps(steps.items);
+  const signature = JSON.stringify([threadId, steps.turnId || "", active, steps.items]);
+  const toggleKey = `${threadId}:${steps.turnId || ""}:${active ? "running" : "settled"}`;
+  if (panel.dataset.stepsSignature === signature && !panel.hidden) return;
+  const follow = traceNearBottom();
+  panel.dataset.stepsSignature = signature;
+  panel.dataset.stepsKey = toggleKey;
+  panel.dataset.active = String(active);
+  panel.dataset.complete = String(summary.complete);
+  panel.dataset.failed = String(summary.failed > 0);
+  panel.style.setProperty("--steps-progress", `${Math.round(((summary.done + summary.skipped) / summary.total) * 100)}%`);
+  const current = $("#conversationStepsCurrent");
+  current.textContent = summary.current;
+  current.title = summary.current;
+  $("#conversationStepsSummary").textContent = summary.count;
+  const iconText = { done: "✓", in_progress: active ? "" : "◦", pending: "○", skipped: "−", failed: "×" };
+  const stateLabel = { in_progress: active ? "进行中" : "未完成", skipped: "已跳过", failed: "失败" };
+  $("#conversationStepsList").replaceChildren(...steps.items.map((step) => {
+    const row = element("li", "conversation-step");
+    row.dataset.status = step.status;
+    const icon = element("span", "conversation-step-icon", iconText[step.status] ?? "○");
+    icon.setAttribute("aria-hidden", "true");
+    row.append(icon, element("span", "conversation-step-title", step.title));
+    if (stateLabel[step.status]) row.append(element("span", "conversation-step-state", stateLabel[step.status]));
+    return row;
+  }));
+  const remembered = agent.stepsOpen.get(toggleKey);
+  const wantOpen = remembered !== undefined ? remembered : (active || !summary.complete);
+  panel._miraExpectedOpen = wantOpen;
+  panel.hidden = false;
+  panel.open = wantOpen;
+  if (follow) scrollTraceToBottom();
+}
+$("#conversationSteps")?.addEventListener("toggle", () => {
+  const panel = $("#conversationSteps");
+  if (!panel || panel.open === panel._miraExpectedOpen) return;
+  panel._miraExpectedOpen = panel.open;
+  if (panel.dataset.stepsKey) agent.stepsOpen.set(panel.dataset.stepsKey, panel.open);
+});
 
 function activityLabel(activity, threadId) {
   if (activity.state === "running") return `${engineLabel(engineOf(threadId))} 正在运行`;
@@ -4432,7 +4491,8 @@ function resetAgentTranscript(threadId = null) {
   agent.transcriptOutline = false;
   agent.transcriptFilling = false;
   messageRail.clear();
-  conversationTimeline.select(threadId);
+  renderConversationSteps(threadId, null, null);
+  conversationTimeline.select(threadId && agent.threads.some(item => item.threadId === threadId) ? threadId : null);
 }
 
 function retainTurnError(threadId, turnId, message) {
@@ -5221,6 +5281,7 @@ function restoreCachedTranscript(threadId, thread, cached) {
     renderTranscript(null, { anchorBottom: true });
     decorateClaudeCards(new Map([...$("#conversationTrace").querySelectorAll(".trace-card[data-trace-key]")].map(card => [card.dataset.traceKey, card])),
       result, new Map(), thread);
+    renderConversationSteps(threadId, result.steps ?? null, activeTurn);
     scrollTraceToBottom();
     return true;
   }
@@ -7298,6 +7359,7 @@ async function resumeAgentThread(threadId, { updateRoute = true } = {}) {
       toast(`会话信息暂未刷新：${error.message}`);
     }
   }
+  conversationTimeline.select(threadId);
   void (async () => {
     const pager = threadPager();
     if (!pager.state("roots").checkedAt) { await pager.load("roots", "", true); settleCachedThreads(); }
