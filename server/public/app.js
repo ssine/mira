@@ -7188,6 +7188,8 @@ async function restoreAgentThread(threadId, socket) {
   const params = { threadId, excludeTurns: true };
   const revision = agent.liveRevision;
   if (projectedCwd) params.cwd = projectedCwd;
+  // Codex treats an explicit effort as a model override on cold resume.
+  if (projectedThread?.model) params.model = projectedThread.model;
   if (typeof projectedThread?.reasoningEffort === "string" && projectedThread.reasoningEffort) {
     params.config = { model_reasoning_effort: projectedThread.reasoningEffort };
   }
@@ -7207,11 +7209,10 @@ async function restoreAgentThread(threadId, socket) {
   const currentProjection = agent.threads.find((thread) => thread.threadId === threadId) ?? projectedThread;
   setConversationTitle(currentProjection?.name || result.thread.name || result.thread.preview || currentProjection?.title || "Codex 会话");
   const resumedCwd = result.cwd ?? projectedCwd;
-  setConversationMeta(resumedCwd, result.model);
-  if (!agent.modelChoice && result.model) {
-    agent.modelChoice = result.model;
-    if (currentProjection) currentProjection.model = result.model;
-  }
+  const resumedModel = currentProjection?.model || result.model;
+  setConversationMeta(resumedCwd, resumedModel);
+  if (currentProjection) currentProjection.model ||= resumedModel;
+  else agent.modelChoice ||= resumedModel;
   if (currentProjection && currentProjection.serviceTier == null && "serviceTier" in result) currentProjection.serviceTier = result.serviceTier ?? "default";
   // The read projection carries the last applied setting even when a fresh
   // App Server resumes with its Node default.

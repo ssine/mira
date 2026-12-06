@@ -119,6 +119,20 @@ try {
   assert.equal(mainCalls.find(call=>call.method==='turn/start').params.effort,'low');
   const starts=mainCalls.filter(call=>call.method==='thread/start');
   assert.deepEqual(starts[0].params,starts[1].params,'lost creation retries keep the same UUID and body after a model change');
+  await page.reload();
+  await page.waitForFunction(() => document.querySelector('#conversationModelSelect').value === 'gpt-5.6-luna');
+  const modelBeforeResume = await page.locator('#conversationMeta .conversation-model').elementHandle();
+  await page.locator('#conversationInput').fill('Continue after reopening');
+  // The resume reply reports the runtime default. Wait until the Web client has applied it.
+  await page.waitForFunction(previous => !previous.isConnected, modelBeforeResume);
+  const resume = mainCalls.findLast(call => call.method === 'thread/resume');
+  assert.equal(resume.params.model, 'gpt-5.6-luna', 'resume includes the saved model alongside its effort');
+  assert.equal(resume.params.config.model_reasoning_effort, 'low');
+  assert.equal(await modelValue(), 'gpt-5.6-luna');
+  assert.equal(await page.locator('#conversationMeta .conversation-model').textContent(), 'gpt-5.6-luna');
+  await page.locator('#conversationSend').click();
+  await page.waitForFunction(() => !document.querySelector('#conversationModelSelect').disabled);
+  assert.equal(mainCalls.findLast(call => call.method === 'turn/start').params.model, 'gpt-5.6-luna');
   await chooseModel('gpt-5.6-sol');await chooseEffort('medium');
   await page.locator('#conversationInput').fill('Switch for the next turn');await page.locator('#conversationSend').click();
   await page.waitForFunction(()=>!document.querySelector('#conversationModelSelect').disabled);
