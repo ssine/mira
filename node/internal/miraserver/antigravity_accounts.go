@@ -53,6 +53,14 @@ func (s *Server) agyAccounts(ctx context.Context, w http.ResponseWriter, r *http
 		return claudeError(404, "Unknown Antigravity account")
 	}
 	id := p[0]
+	if len(p) == 2 && r.Method == "GET" {
+		switch p[1] {
+		case "usage":
+			return s.accountPlanUsage(ctx, w, r, id, googlePlan)
+		case "usage-history":
+			return s.accountPlanHistory(ctx, w, r, id, googlePlan)
+		}
+	}
 	tx, e := s.pool.Begin(ctx)
 	if e != nil {
 		return e
@@ -146,6 +154,18 @@ func (s *Server) agyAccounts(ctx context.Context, w http.ResponseWriter, r *http
 	configured, has := m["configured"].(bool)
 	if has {
 		_, e = tx.Exec(ctx, "UPDATE mira_agy_accounts SET configured=$2,revision=revision+1 WHERE node_account_id=$1 AND configured<>$2", id, configured)
+		if e != nil {
+			return e
+		}
+	}
+	if configured && m["status"] == "completed" && claudeString(m, "sessionId") != "" {
+		_, e = tx.Exec(ctx, "UPDATE mira_agy_accounts SET login_session=$2,credential_revision=credential_revision+1,revision=revision+1 WHERE node_account_id=$1 AND login_session<>$2", id, claudeString(m, "sessionId"))
+		if e != nil {
+			return e
+		}
+	}
+	if action == "logout" {
+		_, e = tx.Exec(ctx, "UPDATE mira_agy_accounts SET login_session='',credential_revision=credential_revision+1 WHERE node_account_id=$1", id)
 		if e != nil {
 			return e
 		}

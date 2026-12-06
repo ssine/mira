@@ -5,6 +5,9 @@ import _ "embed"
 //go:embed migrations_antigravity.sql
 var antigravitySQL string
 
+//go:embed migrations_antigravity_usage.sql
+var antigravityUsageSQL string
+
 // Migration is one immutable database schema transition. Checksum is the SHA-256
 // of SQL and must stay compatible with the released JavaScript server.
 type Migration struct {
@@ -865,4 +868,5 @@ CREATE INDEX codex_thread_events_provider_idx
 	{Version: 51, Name: "node-alert-notifications", SQL: nodeAlertsSQL, Checksum: "1550d0dfe8801050d98cc5706961f483ea4d5e92e667e4e3b8a38e279fb70127"},
 	{Version: 52, Name: "claude-plan-period", SQL: claudePlanPeriodSQL, Checksum: "ecfc4d2f12fdf6a0dc3a2a4b761f41bc9433e30f2c8e476f18fb13eabe005d96"},
 	{Version: 53, Name: "antigravity-sessions", SQL: antigravitySQL, Checksum: "b6c49075987741d996ba77546a3e9cfa296983544721ac872445ba9a59a76950"},
+	{Version: 54, Name: "antigravity-plan-usage", SQL: antigravityUsageSQL, Checksum: "4bdd52665e7f87af790f2e5687a19594840430198f3173fc123eb61909311f5c"},
 }

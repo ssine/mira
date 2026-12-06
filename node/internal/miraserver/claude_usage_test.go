@@ -10,7 +10,7 @@ import (
 )
 
 func TestClaudeUsageCacheSharesReadsAndKeepsLastValue(t *testing.T) {
-	var cache claudeUsageCache
+	var cache planUsageCache
 	var calls atomic.Int32
 	release := make(chan struct{})
 	load := func(context.Context) (any, error) {
@@ -19,12 +19,12 @@ func TestClaudeUsageCacheSharesReadsAndKeepsLastValue(t *testing.T) {
 		return map[string]any{"available": true}, nil
 	}
 	var group sync.WaitGroup
-	results := make([]claudeUsageEntry, 4)
+	results := make([]planUsageEntry, 4)
 	for index := range results {
 		group.Add(1)
 		go func() {
 			defer group.Done()
-			entry, err := cache.read(context.Background(), "a", 1, claudeUsageTTL, load)
+			entry, err := cache.read(context.Background(), "a", 1, planUsageTTL, load)
 			if err != nil {
 				t.Error(err)
 			}
@@ -44,7 +44,7 @@ func TestClaudeUsageCacheSharesReadsAndKeepsLastValue(t *testing.T) {
 	}
 
 	// Fresh entries are reused; a forced refresh inside the minimum interval is ignored.
-	if _, err := cache.read(context.Background(), "a", 1, claudeUsageMinRefresh, load); err != nil || calls.Load() != 1 {
+	if _, err := cache.read(context.Background(), "a", 1, planUsageMinRefresh, load); err != nil || calls.Load() != 1 {
 		t.Fatalf("fresh/forced reuse: calls=%d err=%v", calls.Load(), err)
 	}
 
@@ -52,7 +52,7 @@ func TestClaudeUsageCacheSharesReadsAndKeepsLastValue(t *testing.T) {
 	cache.mu.Lock()
 	cache.entries["a"].expiresAt = time.Now().Add(-time.Second)
 	cache.mu.Unlock()
-	failed, err := cache.read(context.Background(), "a", 1, claudeUsageTTL, func(context.Context) (any, error) {
+	failed, err := cache.read(context.Background(), "a", 1, planUsageTTL, func(context.Context) (any, error) {
 		return nil, claudeError(409, "Claude account Node is offline")
 	})
 	if err != nil || failed.usage == nil || failed.status != 409 || failed.message != "Claude account Node is offline" {
@@ -60,7 +60,7 @@ func TestClaudeUsageCacheSharesReadsAndKeepsLastValue(t *testing.T) {
 	}
 
 	// A credential change discards the previous account's observation.
-	changed, err := cache.read(context.Background(), "a", 2, claudeUsageTTL, func(context.Context) (any, error) {
+	changed, err := cache.read(context.Background(), "a", 2, planUsageTTL, func(context.Context) (any, error) {
 		return nil, errors.New("boom")
 	})
 	if err != nil || changed.usage != nil || changed.status != 502 || changed.message != "boom" {

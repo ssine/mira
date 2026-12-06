@@ -1,16 +1,13 @@
 import { spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import {
-  chmod,
-  copyFile,
   mkdir,
-  readFile,
-  rename,
-  rm,
   writeFile,
 } from "node:fs/promises";
 import path from "node:path";
 import { createInterface } from "node:readline";
+import { googleLogin } from "./google-login.mjs";
+import { readPlanUsage } from "./usage.mjs";
 import { deviceBridge } from "./mcp.mjs";
 import { restoreCheckpoint, saveCheckpoint, storage } from "./storage.mjs";
 
@@ -24,7 +21,7 @@ const spec = JSON.parse(first.value);
 const store = spec.action === "start" ? storage(spec) : null;
 const home = path.join(spec.dir, "home");
 const google = spec.config.authType === "google";
-const tokenName = "antigravity-oauth-token";
+let login;
 const native = path.join(home, ".gemini", "antigravity-cli");
 const cwd = spec.cwd || spec.dir;
 const answers = new Map(),
@@ -292,32 +289,10 @@ async function stopChild() {
     clearTimeout(force);
   }
 }
-// Persist a refreshed credential independently from conversation storage.
-async function saveCredential() {
-  if (!google || !child) return;
-  const to = path.join(spec.profile, tokenName);
-  const updated = await readFile(path.join(native, tokenName));
-  if (!updated.length)
-    throw new Error("Missing Google credential after native exit");
-  if (updated.equals(await readFile(to))) return;
-  const staging = to + "." + randomUUID();
-  try {
-    await writeFile(staging, updated, { mode: 0o600, flag: "wx" });
-    await rename(staging, to);
-  } finally {
-    await rm(staging, { force: true });
-  }
-}
 const scalars = (opt) => (opt?.options || []).flatMap((o) => o.options || [o]);
 async function run() {
   await mkdir(native, { recursive: true, mode: 0o700 });
-  if (google) {
-    await copyFile(
-      path.join(spec.profile, tokenName),
-      path.join(native, tokenName),
-    );
-    await chmod(path.join(native, tokenName), 0o600);
-  }
+  if (google) login = googleLogin(spec.profile, native);
   const settings = { trustedWorkspaces: [cwd] };
   if (spec.config.authType === "api_key") settings.modelProvider = "gemini";
   await writeFile(
@@ -351,6 +326,16 @@ async function run() {
   if (spec.config.authType === "api_key") {
     env.GEMINI_API_KEY = spec.config.apiKey;
     if (spec.config.baseUrl) env.GOOGLE_GEMINI_BASE_URL = spec.config.baseUrl;
+  }
+  const readUsage = () => readPlanUsage(spec.binary, env, cwd);
+  // A temporary quota endpoint failure must not prevent ACP from using
+  // its native authentication flow when starting a conversation.
+  const refreshed = await login?.refreshExpired(spec.action === "usage" ? readUsage : () => readUsage().catch(() => undefined));
+  if (spec.action === "usage") {
+    const usage = refreshed ?? await readUsage();
+    login.sync();
+    emit({ kind: "usage", ...usage });
+    return;
   }
   if (store) bridge = await deviceBridge(spec.endpoint, spec.credential);
   if (stopping) throw new Error("Turn cancelled before sampling");
@@ -446,7 +431,7 @@ async function run() {
   await outputDone;
   await eventQueue;
   if (failed) throw failed;
-  await saveCredential();
+  login?.sync();
   const checkpoint = await saveCheckpoint(
     store,
     native,
@@ -474,6 +459,6 @@ try {
   finished = true;
   await stopChild().catch(() => {});
   bridge?.close();
-  await saveCredential().catch(() => {});
+  login?.close();
   process.stdin.destroy();
 }

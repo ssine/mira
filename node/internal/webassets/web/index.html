@@ -195,13 +195,14 @@
                   <div data-account-period-row><dt>本期结束</dt><dd data-account-period class="account-period">未提供</dd></div>
                 </dl>
                 <meter class="hidden" min="0" max="100" value="0" aria-label="周额度剩余百分比"></meter>
-                <section class="account-plan-usage hidden" data-account-plan-usage aria-label="Claude 套餐用量"></section>
+                <section class="account-plan-usage hidden" data-account-plan-usage aria-label="套餐用量"></section>
                 <p data-account-status class="sidebar-account-status hidden" role="status"></p>
                 <section class="account-memory" data-account-memory aria-label="Codex 内存占用与共享预算"></section>
-                <section class="account-history" data-account-history aria-label="周额度历史">
+                <section class="account-history" data-account-history aria-label="额度历史">
                   <div class="account-history-heading"><strong>额度历史</strong><select aria-label="额度历史时间范围"><option value="24h">最近 24 小时</option><option value="7d" selected>最近 7 天</option><option value="30d">最近 30 天</option></select></div>
+                  <select data-history-window aria-label="额度窗口" hidden></select>
                   <p data-history-empty class="account-history-empty">采样后会显示在这里</p>
-                  <svg class="quota-chart hidden" viewBox="0 0 600 210" role="img" tabindex="0" aria-label="周额度剩余历史"></svg>
+                  <svg class="quota-chart hidden" viewBox="0 0 600 210" role="img" tabindex="0" aria-label="额度剩余历史"></svg>
                   <p class="quota-legend" data-history-legend hidden>灰线 · 7 天匀速用完</p>
                 </section>
                 <section class="account-history hidden" data-account-spend aria-label="账号每日估算费用">

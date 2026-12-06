@@ -114,10 +114,10 @@ func TestClaudePlanUsageRoutesSamplerAndHistory(t *testing.T) {
 	}
 
 	// The sampler reuses the recent read and records one sample per interval.
-	if err = f.server.sampleClaudeUsage(ctx); err != nil {
+	if err = f.server.samplePlanUsage(ctx, claudePlan); err != nil {
 		t.Fatal(err)
 	}
-	if err = f.server.sampleClaudeUsage(ctx); err != nil {
+	if err = f.server.samplePlanUsage(ctx, claudePlan); err != nil {
 		t.Fatal(err)
 	}
 	var samples int
@@ -150,9 +150,9 @@ func TestClaudePlanUsageRoutesSamplerAndHistory(t *testing.T) {
 	}
 
 	// Without a live read, the latest stored sample is shown as stale.
-	f.server.claudePlanUsage.mu.Lock()
-	f.server.claudePlanUsage.entries = nil
-	f.server.claudePlanUsage.mu.Unlock()
+	f.server.planUsage.mu.Lock()
+	f.server.planUsage.entries = nil
+	f.server.planUsage.mu.Unlock()
 	_ = ws.Close()
 	for f.server.channel.IsConnected(f.nodeID) {
 		time.Sleep(10 * time.Millisecond)

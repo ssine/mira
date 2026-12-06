@@ -109,6 +109,7 @@ func (runtimeValue *capabilityRuntime) machineStatus(ctx context.Context) (map[s
 func (runtimeValue *capabilityRuntime) advertisedCapabilities(context.Context) map[string]any {
 	return map[string]any{
 		"appServer": true, "shell": true, "files": true, "processes": true, "pty": true,
+		"antigravityUsageV1":         antigravity.Supported(),
 		"antigravityRuntimeV1":       antigravity.Supported(),
 		"claudeRuntimeV1":            true,
 		"claudeSessionCacheV1":       true,

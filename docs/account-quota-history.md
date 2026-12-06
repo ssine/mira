@@ -73,3 +73,22 @@ name. Reading plan usage also starts a Claude runtime that is stopped after a No
 most eight seconds; a failed preparation is retried at most every 30 minutes.
 
 Older Nodes report neither field; the line then shows "未提供" or the manual day.
+
+## Google Antigravity
+
+A desktop Node with `antigravityUsageV1` reads a configured Google login through
+the account's egress using the pinned native `agy usage --json` command. It can
+read quota during a turn. The command makes no model request. Google reports
+remaining fractions and reset times for each model group and window. Mira keeps
+zero balances and displays missing or epoch reset times as unknown.
+
+Schema 54 stores these observations in `mira_agy_account_usage_samples`, keyed
+by account, login generation and five-minute slot. The Server samples enabled
+accounts on connected Nodes and shares reads with the account popover. A failed
+read can display the most recent observation from the same login, marked stale.
+Reauthentication starts a new history. Gemini API keys have no subscription series.
+
+Administrator endpoints are `GET /v1/antigravity/accounts/:id/usage` and
+`GET /v1/antigravity/accounts/:id/usage-history?range=7d&window=gemini-weekly`.
+History supports 24h, 7d and 30d and includes a catalog of windows observed
+in that range. The chart uses the selected window's remaining percentage.

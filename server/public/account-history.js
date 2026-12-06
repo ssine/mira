@@ -1,3 +1,5 @@
+import { googleWindowLabel } from "./account-quota.js";
+
 const ns = "http://www.w3.org/2000/svg";
 const rangeStorageKey = "mira.accountHistory.range";
 const supportedRanges = new Set(["24h", "7d", "30d"]);
@@ -76,6 +78,11 @@ export class AccountHistory {
       try { localStorage.setItem(rangeStorageKey, this.range); } catch { /* optional preference */ }
       this.select(this.node, this.account, true, true);
     });
+    this.windowSelect = root.querySelector("[data-history-window]");
+    this.windowSelect?.addEventListener("change", () => {
+      this.windowID = this.windowSelect.value;
+      this.select(this.node, this.account, true);
+    });
     this.svg = root.querySelector("svg");
     this.svg.addEventListener("pointermove", event => {
       const rect = this.svg.getBoundingClientRect();
@@ -109,6 +116,10 @@ export class AccountHistory {
   }
 
   select(node, account, active, refresh = false) {
+    if (this.node?.nodeAccountId !== node?.nodeAccountId || this.node?.accountRevision !== node?.accountRevision) {
+      this.windowID = "gemini-weekly";
+      this.windowLabels = {};
+    }
     this.node = node; this.account = account;
     const key = active && node?.nodeId ? this.historyKey(node, account) : null;
     if (this.key !== key) {
@@ -123,7 +134,7 @@ export class AccountHistory {
 
   historyKey(node, account, range = this.range) {
     return JSON.stringify([node.engine ?? "codex", node.nodeId, node.nodeAccountId, node.accountRevision, node.reportedAppServer?.codexHome,
-      node.reportedAppServer?.codexPath, account?.type, account?.email, range]);
+      node.reportedAppServer?.codexPath, account?.type, account?.email, range, node.engine === "antigravity" ? this.windowID : null]);
   }
 
   async load(key) {
@@ -149,6 +160,7 @@ export class AccountHistory {
   }
 
   historyURL() {
+    if (this.node.engine === "antigravity") return `/v1/antigravity/accounts/${encodeURIComponent(this.node.nodeAccountId)}/usage-history?range=${this.range}&window=${encodeURIComponent(this.windowID)}`;
     // Claude.ai subscriptions are sampled by Mira Server from the account's plan usage.
     if (this.node.engine === "claude") return `/v1/claude/accounts/${encodeURIComponent(this.node.nodeAccountId)}/usage-history?range=${this.range}`;
     return `/v1/nodes/${encodeURIComponent(this.node.nodeId)}/${this.node.nodeAccountId ? `codex-accounts/${encodeURIComponent(this.node.nodeAccountId)}/quota-history` : "account-history"}?range=${this.range}`;
@@ -160,7 +172,17 @@ export class AccountHistory {
 
   render() {
     const data = this.data;
-    const sameAccount = this.node?.engine === "claude" || this.account?.type === "chatgpt" && this.account.email === data?.account?.email;
+    const google = this.node?.engine === "antigravity";
+    if (this.windowSelect) {
+      if (google && data?.windows) Object.assign(this.windowLabels, data.windows);
+      this.windowSelect.hidden = !google || !Object.keys(this.windowLabels ?? {}).length;
+      if (!this.windowSelect.hidden) {
+        this.windowSelect.replaceChildren(...Object.entries(this.windowLabels).map(([id, value]) =>
+          new Option(googleWindowLabel(value.group, value.window, value.name), id)));
+        this.windowSelect.value = this.windowID;
+      }
+    }
+    const sameAccount = google || this.node?.engine === "claude" || this.account?.type === "chatgpt" && this.account.email === data?.account?.email;
     // An offline Node can still show its last recorded account, explicitly named.
     const offline = this.node?.status === "offline" && !this.account;
     const points = (sameAccount || offline) && Array.isArray(data?.points) ? data.points : [];
@@ -174,7 +196,7 @@ export class AccountHistory {
     empty.textContent = this.message || (!this.key ? "选择运行节点后查看额度历史" : this.account?.type && this.account.type !== "chatgpt" ? "此登录方式不提供套餐额度" :
       data?.account && this.account?.email && !sameAccount ? "账号已切换，等待首次采样" : "这个时间段暂无记录，采样后会显示在这里");
     this.svg.classList.toggle("hidden", !this.valid.length);
-    const references = quotaReferences(this.valid, data?.from, data?.to);
+    const references = google ? [] : quotaReferences(this.valid, data?.from, data?.to);
     this.root.querySelector("[data-history-legend]").hidden = !references.length;
     if (!this.valid.length) return;
     const el = (tag, attrs, text) => {

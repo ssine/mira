@@ -33,6 +33,21 @@ export function claudePlanQuota(usage) {
   return { windows, remaining: weekly?.remaining ?? null, resetsAt: weekly?.resetsAt ?? null, resetCount: null, session: session ?? null };
 }
 
+export function googlePlanQuota(usage) {
+  const windows = (usage?.windows ?? []).map(value => ({
+    key: value.id, label: googleWindowLabel(value.group, value.window, value.name),
+    remaining: Number.isFinite(value.remaining) ? value.remaining : null, resetsAt: value.resetsAt ?? null,
+  }));
+  const weekly = windows.find(value => value.key === "gemini-weekly");
+  return { windows, remaining: weekly?.remaining ?? null, resetsAt: weekly?.resetsAt ?? null,
+    resetCount: null, session: windows.find(value => value.key === "gemini-5h") };
+}
+
+export function googleWindowLabel(group, window, name) {
+  const label = { weekly: "周额度", "5h": "5 小时" }[window] || name || window;
+  return [group, label].filter(Boolean).join(" · ");
+}
+
 const dayMs = 24 * 60 * 60_000;
 const instant = value => Number.isFinite(value) && value > 0 && value < 8.64e15 ? value : null;
 

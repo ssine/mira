@@ -51,7 +51,7 @@ type Server struct {
 	channel               *serverchannel.Channel
 	views                 *serverviews.Service
 	accountCosts          *accountCostCache
-	claudePlanUsage       claudeUsageCache
+	planUsage             planUsageCache
 	imports               *serverimports.Service
 	sampler               *accountsampler.Sampler
 	authState             foundation.AuthState
@@ -63,7 +63,7 @@ type Server struct {
 	stopAccountCosts      func()
 	stopConversationIndex func()
 	stopColdHistory       func()
-	stopClaudeUsage       func()
+	stopPlanUsage         func()
 	closeOnce             sync.Once
 }
 
@@ -158,7 +158,7 @@ func New(ctx context.Context, configuration Config) (*Server, error) {
 	server.stopPush = server.startPushWorker(ctx)
 	server.stopNodeNotifications = server.startNodeNotificationWorker(ctx)
 	server.sampler.Start(ctx)
-	server.stopClaudeUsage = server.startClaudeUsageSampler(ctx)
+	server.stopPlanUsage = server.startPlanUsageSampler(ctx)
 	server.http = &http.Server{
 		Handler:           server,
 		ReadHeaderTimeout: 15 * time.Second,
@@ -213,8 +213,8 @@ func (server *Server) Shutdown(ctx context.Context) error {
 		if server.stopPush != nil {
 			server.stopPush()
 		}
-		if server.stopClaudeUsage != nil {
-			server.stopClaudeUsage()
+		if server.stopPlanUsage != nil {
+			server.stopPlanUsage()
 		}
 		server.accountCosts.Close()
 		if server.stopAccountCosts != nil {

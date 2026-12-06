@@ -10,6 +10,13 @@ const claude = (nodeAccountId, name, authType) => ({ engine: "claude", nodeAccou
   configured: true, provider: "anthropic", credentialRevision: 2, authType, email: "", desiredAppServer: {}, reportedAppServer: { provider: { id: "anthropic", model: "opus" }, status: "ready" } });
 nodes[0].capabilities.claudeAccountsV1 = true;
 nodes[0].claudeAccounts = [claude(subscriptionId, "Max", "subscription"), claude(apiId, "Gateway", "api_key")];
+const googleId = "50000000-0000-4000-8000-000000000001";
+nodes[0].antigravityAccounts = [{ ...claude(googleId, "Google", "google"), engine: "antigravity", provider: "google" }];
+nodes[0].capabilities.antigravityUsageV1 = true;
+const googleWindows = [
+  ["gemini-weekly", "Gemini Models", "weekly", 12.5], ["gemini-5h", "Gemini Models", "5h", 0],
+  ["3p-weekly", "Claude and GPT models", "weekly", 100], ["3p-5h", "Claude and GPT models", "5h", 80],
+].map(([id, group, window, remaining]) => ({ id, group, window, remaining, resetsAt: null }));
 // The same account on another online Node that sorts first but cannot be read.
 const unreadableId = "20000000-0000-4000-8000-000000000001";
 nodes[1].status = "online"; nodes[1].capabilities.claudeAccountsV1 = true;
@@ -33,6 +40,18 @@ try {
     return route.fulfill({ json: { nodeAccountId: subscriptionId, observedAt: Date.now(), stale: false, usage: {
       subscriptionType: "max", available: true, fiveHour: { utilization: 12.5, resetsAt: reset }, sevenDay: { utilization: sevenDay, resetsAt: weekly },
       models: [{ name: "Fable", utilization: 0, resetsAt: weekly }], extra: { enabled: false }, subscribedAt } } });
+  });
+  await context.route(`**/v1/antigravity/accounts/${googleId}/usage`, route => route.fulfill({ json: {
+    usage: { available: true, windows: googleWindows }, stale: false, observedAt: Date.now(),
+  } }));
+  const googleRanges = [];
+  await context.route(`**/v1/antigravity/accounts/${googleId}/usage-history?*`, route => {
+    const query = new URL(route.request().url()).searchParams, id = query.get("window"), range = query.get("range");
+    googleRanges.push([id, range]);
+    const to = Date.now(), window = googleWindows.find(item => item.id === id);
+    return route.fulfill({ json: { from: to - 86400_000, to, window: id,
+      windows: Object.fromEntries(googleWindows.map(item => [item.id, item])),
+      points: [{ at: to, remaining: window.remaining }] } });
   });
   const historyCalls = [];
   await context.route(/\/v1\/claude\/accounts\/[^/]+\/usage-history/, route => {
@@ -99,6 +118,17 @@ try {
   await page.getByRole("button", { name: "关闭账户详情", exact: true }).click();
   assert.equal(await row.textContent(), "Claude · Max剩余 5h 87.5% · 周 96% · 上次结果");
 
+  const googleRow = rows.filter({ hasText: /^Antigravity · Google/ });
+  await googleRow.click();
+  await page.waitForFunction(() => document.querySelectorAll("[data-account-plan-usage] .account-plan-row").length === 4);
+  assert.match(await googleRow.textContent(), /Gemini 剩余 5h 0% · 周 12.5%/);
+  assert.equal(await usage.locator("small").first().textContent(), "重置时间未提供");
+  const windowSelect = page.getByRole("combobox", { name: "额度窗口", exact: true });
+  await windowSelect.selectOption("3p-5h");
+  await page.getByRole("combobox", { name: "额度历史时间范围" }).selectOption("24h");
+  await chart.waitFor(); await chart.focus(); await page.keyboard.press("End");
+  assert.match(await page.locator("[data-account-history] .quota-tooltip").textContent(), /剩余 80%/);
+  assert.ok(googleRanges.some(([id, range]) => id === "3p-5h" && range === "24h"));
   await page.setViewportSize({ width: 390, height: 844 });
   assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1));
   assert.deepEqual(errors, []);

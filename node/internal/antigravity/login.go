@@ -210,6 +210,7 @@ func (m *Manager) loginCall(id, action string, b map[string]any) (any, error) {
 			if err == nil {
 				// Only the account-scoped native token survives the login process.
 				credential, readErr := os.ReadFile(filepath.Join(h, ".gemini", "antigravity-cli", tokenFile))
+				a.LoginID = l.id
 				a.LoggedIn = true
 				if readErr == nil && len(credential) > 0 && (installation.OSFileSystem{}).AtomicWrite(filepath.Join(m.profile(id), tokenFile), credential, 0600) == nil && m.write(id, a) == nil {
 					l.status = "completed"
