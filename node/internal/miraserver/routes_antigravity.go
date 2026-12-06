@@ -138,6 +138,12 @@ func (s *Server) routeAntigravity(ctx context.Context, w http.ResponseWriter, r 
 			}
 			return writeJSON(w, v.Status, v.Body)
 		}
+		if p[2] == "costs" && r.Method == "GET" {
+			return s.agyCosts(ctx, w, r, id)
+		}
+		if p[2] == "image" && r.Method == "GET" {
+			return s.agyImage(ctx, w, r, id)
+		}
 		if p[2] == "events" && r.Method == "GET" {
 			return s.agyEvents(ctx, w, r, id)
 		}
@@ -252,7 +258,7 @@ func (s *Server) agyStart(ctx context.Context, w http.ResponseWriter, r *http.Re
 	} else if found {
 		return replay()
 	}
-	summary, e := s.agySession(ctx, session)
+	summary, e := s.agySessionBase(ctx, session)
 	if e != nil {
 		return e
 	}
@@ -318,7 +324,11 @@ func (s *Server) agyStart(ctx context.Context, w http.ResponseWriter, r *http.Re
 	if e != nil {
 		return e
 	}
-	user, _ := json.Marshal(map[string]any{"type": "user", "text": text, "attachments": b["attachments"]})
+	userEvent := map[string]any{"type": "user", "text": text, "attachments": b["attachments"]}
+	if model != "" {
+		userEvent["model"] = model
+	}
+	user, _ := json.Marshal(userEvent)
 	if e = agyAppendEvent(ctx, tx, session, id, id, user); e != nil {
 		return e
 	}
@@ -391,7 +401,7 @@ func (s *Server) agyControl(ctx context.Context, w http.ResponseWriter, r *http.
 		var original []byte
 		var owner string
 		var accepted bool
-		err := s.pool.QueryRow(ctx, `SELECT e.turn_id::text,e.payload,EXISTS(SELECT 1 FROM mira_agy_events a WHERE a.turn_id=e.turn_id AND a.payload->>'type'='steer_ack' AND a.payload->>'requestId'=$2::text)
+		err := s.pool.QueryRow(ctx, `SELECT e.turn_id::text,e.payload,EXISTS(SELECT 1 FROM mira_agy_events a WHERE a.turn_id=e.turn_id AND a.payload::text ~ '"type"[[:space:]]*:[[:space:]]*"steer_ack"' AND a.payload::text LIKE '%'||$2::text||'%')
   FROM mira_agy_events e WHERE e.session_id=$1 AND e.event_id=$2::text::uuid`, session, op).Scan(&owner, &original, &accepted)
 		if err == nil {
 			var prior map[string]any
@@ -464,8 +474,22 @@ func (s *Server) agyReadSummary(row pgx.Row) (map[string]any, error) {
 	}
 	return map[string]any{"engine": agyEngine, "threadId": id, "sessionId": id, "nodeId": node, "runtimeNodeId": node, "sourceNodeId": node, "nodeAccountId": acct, "cwd": cwd, "title": title, "model": model, "reasoningEffort": effort, "generation": 1, "itemCount": count, "readState": agyReadState(read, latest), "listRoot": true, "archived": archived, "activeTurn": active, "createdAt": created, "updatedAt": updated, "activity": map[string]any{"state": state, "turnId": active, "itemCount": count, "generation": 1}}, nil
 }
-func (s *Server) agySession(ctx context.Context, id string) (map[string]any, error) {
+func (s *Server) agySessionBase(ctx context.Context, id string) (map[string]any, error) {
 	return s.agyReadSummary(s.pool.QueryRow(ctx, agySummary+"WHERE id=$1", id))
+}
+func (s *Server) agySession(ctx context.Context, id string) (map[string]any, error) {
+	session, err := s.agySessionBase(ctx, id)
+	if err != nil {
+		return nil, err
+	}
+	usage, err := s.agyUsageFields(ctx, id, claudeString(session, "model"))
+	if err != nil {
+		return nil, err
+	}
+	for k, v := range usage {
+		session[k] = v
+	}
+	return session, nil
 }
 func (s *Server) agyList(ctx context.Context, w http.ResponseWriter, r *http.Request) error {
 	q := r.URL.Query()
@@ -537,7 +561,7 @@ func (s *Server) agyList(ctx context.Context, w http.ResponseWriter, r *http.Req
 	return writeJSON(w, 200, map[string]any{"data": data, "projects": projects, "nextCursor": next, "paged": true})
 }
 func (s *Server) agyEvents(ctx context.Context, w http.ResponseWriter, r *http.Request, id string) error {
-	session, e := s.agySession(ctx, id)
+	session, e := s.agySessionBase(ctx, id)
 	if e != nil {
 		return e
 	}
@@ -574,6 +598,7 @@ func (s *Server) agyEvents(ctx context.Context, w http.ResponseWriter, r *http.R
 		if e = rows.Scan(&seq, &turn, &raw, &at); e != nil {
 			return e
 		}
+		raw = agyReferenceEventImages(id, seq, raw)
 		bytes += len(raw)
 		data = append(data, map[string]any{"seq": seq, "turnId": turn, "payload": raw, "createdAt": at})
 	}

@@ -5,9 +5,12 @@ import (
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/hex"
+	"encoding/json"
 	"fmt"
+	"math"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/ssine/mira/node/internal/miraserver/foundation"
 	"github.com/ssine/mira/node/internal/miraserver/views"
@@ -156,5 +159,127 @@ func TestAntigravityCheckpointAndHistory(t *testing.T) {
 	}
 	if status, _ := f.request("GET", "/v1/antigravity/sessions/"+uuidClaude()+"/timeline", nil, nil); status != 404 {
 		t.Fatalf("unknown session timeline status %d", status)
+	}
+}
+
+func TestAntigravityCostsTimingsAndImages(t *testing.T) {
+	f := newClaudeFixture(t)
+	ctx := context.Background()
+	f.server.views = views.New(f.server.pool)
+	id, acct, turn1, turn2 := uuidClaude(), uuidClaude(), uuidClaude(), uuidClaude()
+	exec := func(sql string, args ...any) {
+		t.Helper()
+		if _, e := f.server.pool.Exec(ctx, sql, args...); e != nil {
+			t.Fatal(e)
+		}
+	}
+	exec("INSERT INTO mira_agy_accounts(node_account_id,node_id,name,auth_type) VALUES($1,$2,'Test','google')", acct, f.nodeID)
+	exec("INSERT INTO mira_agy_sessions(id,creation_digest,node_id,account_id,cwd,title,model) VALUES($1,'',$2,$3,'/test','AGY metrics','gemini-4-neon-xhigh')", id, f.nodeID, acct)
+	base := time.Date(2026, 12, 6, 12, 0, 0, 0, time.UTC)
+	exec("INSERT INTO mira_agy_turns(id,session_id,node_id,account_id,runtime_id,request_digest,status,created_at) VALUES($1,$2,$3,$4,'fixture','','completed',$5)", turn1, id, f.nodeID, acct, base)
+	exec("INSERT INTO mira_agy_turns(id,session_id,node_id,account_id,runtime_id,request_digest,status,created_at) VALUES($1,$2,$3,$4,'fixture','','completed',$5)", turn2, id, f.nodeID, acct, base.Add(60*time.Second))
+
+	seq := 0
+	addEv := func(turn string, at time.Time, payload string) int {
+		seq++
+		exec("INSERT INTO mira_agy_events(session_id,seq,turn_id,event_id,payload,digest,created_at) VALUES($1,$2,$3,$4,$5::json,'',$6)", id, seq, turn, uuidClaude(), payload, at)
+		exec("UPDATE mira_agy_sessions SET next_seq=$2 WHERE id=$1", id, seq+1)
+		return seq
+	}
+
+	png := "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg=="
+	addEv(turn1, base, `{"type":"user","text":"Inspect image","model":"gemini-4-neon-xhigh"}`)
+	addEv(turn1, base.Add(2*time.Second), `{"type":"acp","update":{"sessionUpdate":"tool_call","toolCallId":"call_img","kind":"read","title":"File a.png","rawInput":{"Path":"/tmp/a.png"}}}`)
+	imgSeq := addEv(turn1, base.Add(12*time.Second), fmt.Sprintf(`{"type":"acp","update":{"sessionUpdate":"tool_call_update","toolCallId":"call_img","status":"completed","rawOutput":"Showing binary file of type image/png","content":[{"type":"content","content":{"type":"text","text":"Showing binary file of type image/png"}},{"type":"content","content":{"type":"image","mimeType":"image/png","data":%q}}]}}`, png))
+	// Tool output containing an escaped NUL byte must stay readable by CLI conversation read.
+	addEv(turn1, base.Add(12*time.Second), `{"type":"acp","update":{"sessionUpdate":"tool_call_update","toolCallId":"call_nul","status":"completed","rawOutput":"ok\u0000tail"}}`)
+	addEv(turn1, base.Add(28*time.Second), `{"type":"acp","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"Image looks good."}}}`)
+	addEv(turn1, base.Add(30*time.Second), `{"type":"result","model":"gemini-4-neon-xhigh","result":{"stopReason":"end_turn","usage":{"inputTokens":10000,"cachedReadTokens":20000,"cachedWriteTokens":0,"outputTokens":3600,"thoughtTokens":1200,"totalTokens":33600}}}`)
+	addEv(turn1, base.Add(33*time.Second), `{"type":"finished","status":"completed","error":""}`)
+
+	// Turn 2 switches to Claude routed through AGY and uses cache writes.
+	addEv(turn2, base.Add(60*time.Second), `{"type":"user","text":"Second turn","model":"claude-sonnet-5-5-medium"}`)
+	addEv(turn2, base.Add(75*time.Second), `{"type":"acp","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"Done."}}}`)
+	addEv(turn2, base.Add(75*time.Second), `{"type":"result","model":"claude-sonnet-5-5-medium","result":{"stopReason":"end_turn","usage":{"inputTokens":5000,"cachedReadTokens":10000,"cachedWriteTokens":2000,"outputTokens":1000,"totalTokens":18000}}}`)
+	addEv(turn2, base.Add(76*time.Second), `{"type":"finished","status":"completed","error":""}`)
+
+	// 1. /events strips inline image bytes into a lazy image URL.
+	evResp := f.call("GET", "/v1/antigravity/sessions/"+id+"/events", nil)
+	rows := evResp["data"].([]any)
+	var imgRow map[string]any
+	for _, item := range rows {
+		m := item.(map[string]any)
+		if int(m["seq"].(float64)) == imgSeq {
+			imgRow = m
+		}
+	}
+	if imgRow == nil {
+		t.Fatalf("missing image row seq=%d", imgSeq)
+	}
+	parts := imgRow["payload"].(map[string]any)["update"].(map[string]any)["content"].([]any)
+	imgBlock := parts[1].(map[string]any)["content"].(map[string]any)
+	wantHref := fmt.Sprintf("/v1/antigravity/sessions/%s/image?seq=%d&index=0", id, imgSeq)
+	if imgBlock["href"] != wantHref || imgBlock["data"] != nil {
+		t.Fatalf("expected stripped href %q, got %+v", wantHref, imgBlock)
+	}
+
+	// 2. /image serves the exact data URL and validates bounds.
+	imgData := f.call("GET", wantHref, nil)
+	if imgData["url"] != "data:image/png;base64,"+png {
+		t.Fatalf("unexpected image payload: %v", imgData)
+	}
+	if code, _ := f.request("GET", fmt.Sprintf("/v1/antigravity/sessions/%s/image?seq=%d&index=1", id, imgSeq), nil, nil); code != 404 {
+		t.Fatalf("expected 404 for out-of-range image index, got %d", code)
+	}
+	if code, _ := f.request("GET", "/v1/antigravity/sessions/"+id+"/image?seq=0&index=0", nil, nil); code != 400 {
+		t.Fatalf("expected 400 for invalid seq, got %d", code)
+	}
+
+	// 3. /costs computes per-turn costs, outputRate (excluding 10s tool span), timings, and session totals.
+	costs := f.call("GET", fmt.Sprintf("/v1/antigravity/sessions/%s/costs?turnId=%s&turnId=%s", id, turn1, turn2), nil)
+	turnCosts := costs["turnCostEstimates"].(map[string]any)
+	t1Cost := turnCosts[turn1].(map[string]any)
+	// Turn 1: (10000*3000 + 20000*150 + 3600*15000) / 1e9 = 0.087
+	if math.Abs(t1Cost["amount"].(float64)-0.087) > 1e-9 || t1Cost["status"] != "complete" {
+		t.Fatalf("turn1 cost mismatch: %+v", t1Cost)
+	}
+	rate := t1Cost["outputRate"].(map[string]any)
+	if int64(rate["outputTokens"].(float64)) != 3600 || int64(rate["activeMs"].(float64)) != 20000 {
+		t.Fatalf("turn1 outputRate mismatch (30s - 10s tool = 20s): %+v", rate)
+	}
+	timings := costs["turnTimings"].(map[string]any)
+	t1Timing := timings[turn1].(map[string]any)
+	if int64(t1Timing["elapsedMs"].(float64)) != 30000 {
+		t.Fatalf("turn1 elapsedMs mismatch: %+v", t1Timing)
+	}
+	t2Cost := turnCosts[turn2].(map[string]any)
+	// Turn 2 (claude-sonnet-5): (5000*2000 + 10000*200 + 2000*2500 + 1000*10000) / 1e9 = 0.027
+	if math.Abs(t2Cost["amount"].(float64)-0.027) > 1e-9 || t2Cost["status"] != "complete" {
+		t.Fatalf("turn2 cost mismatch: %+v", t2Cost)
+	}
+	sessionCost := costs["costEstimate"].(map[string]any)
+	if math.Abs(sessionCost["amount"].(float64)-0.114) > 1e-9 {
+		t.Fatalf("session total cost mismatch: %+v", sessionCost)
+	}
+	tokenUsage := costs["tokenUsage"].(map[string]any)
+	if int64(tokenUsage["inputTokens"].(float64)) != 47000 || int64(tokenUsage["cachedInputTokens"].(float64)) != 30000 || int64(tokenUsage["outputTokens"].(float64)) != 4600 {
+		t.Fatalf("session tokenUsage mismatch: %+v", tokenUsage)
+	}
+
+	// 4. Conversation summary includes costEstimate and tokenUsage.
+	conv := f.call("GET", "/v1/antigravity/conversations/"+id, nil)
+	rawSummary, _ := json.Marshal(conv)
+	if conv["costEstimate"] == nil || conv["tokenUsage"] == nil {
+		t.Fatalf("conversation summary missing usage/cost: %s", rawSummary)
+	}
+
+	// 5. CLI conversation read and timeline handle escaped NUL in tool outputs cleanly.
+	messages := f.call("GET", "/v1/conversations/"+id+"/messages?tools=1", nil)
+	if messages["engine"] != "antigravity" || !strings.Contains(fmt.Sprint(messages["items"]), "oktail") {
+		t.Fatalf("expected NUL-sanitized tool output in CLI history: %v", messages)
+	}
+	timeline := f.call("GET", "/v1/antigravity/sessions/"+id+"/timeline", nil)
+	if timeline["engine"] != "antigravity" || len(timeline["lanes"].([]any)) != 1 {
+		t.Fatalf("timeline failed on NUL-bearing session: %v", timeline)
 	}
 }

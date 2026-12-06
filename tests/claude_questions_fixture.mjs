@@ -28,8 +28,10 @@ export async function startQuestionFixture({ cacheHistory = false, images = fals
         } },
       };
     }
-    events.push({ seq: events.length + 1, turnId, payload });
+    events.push({ seq: events.length + 1, turnId, payload, createdAt: new Date(startedAt + events.length * 1000).toISOString() });
   };
+  const startedAt = Date.now() - 40_000;
+  const fixturePng = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==";
   if (engine === "antigravity") {
     node.capabilities.antigravityRuntimeV1 = true;
     node.antigravityAccounts = node.claudeAccounts.map(account => ({ ...account, engine, name: "Antigravity fixture" }));
@@ -81,10 +83,9 @@ export async function startQuestionFixture({ cacheHistory = false, images = fals
       emit({ type: "mira_completed" });
     }
   }
-  const pageRequests = [], timelineRequests = [], wrongEngineTimelineRequests = [];
+  const pageRequests = [], timelineRequests = [], wrongEngineTimelineRequests = [], costRequests = [], imageRequests = [];
   let holdHistory = false;
   const heldHistory = new Set();
-  const startedAt = Date.now() - 20_000;
   const timeline = () => ({
     engine, rootThreadId: questionThread, delta: false, partial: false, truncated: false,
     lanes: [{
@@ -106,7 +107,7 @@ export async function startQuestionFixture({ cacheHistory = false, images = fals
     const json = (value, status = 200) => { res.writeHead(status, { "Content-Type": "application/json", "Cache-Control": "no-store" }); res.end(JSON.stringify(value)); };
     let raw = ""; for await (const chunk of req) raw += chunk;
     const body = raw ? JSON.parse(raw) : {};
-    if (path === "/__test/state") return json({ answers, turns, activeTurn: session.activeTurn, held: !!heldAnswer, pageRequests, timelineRequests, wrongEngineTimelineRequests });
+    if (path === "/__test/state") return json({ answers, turns, activeTurn: session.activeTurn, held: !!heldAnswer, pageRequests, timelineRequests, wrongEngineTimelineRequests, costRequests, imageRequests });
     if (path === "/__test/control") {
       if (body.action === "hold-history") holdHistory = true;
       if (body.action === "release-history") { holdHistory = false; for (const release of heldHistory) release(); heldHistory.clear(); }
@@ -119,6 +120,22 @@ export async function startQuestionFixture({ cacheHistory = false, images = fals
         const id = `steps-${events.length + 1}`;
         emit({ type: "acp", update: { sessionUpdate: "tool_call", toolCallId: id, title: "Run update_steps", rawInput: { steps: body.steps } } });
         emit({ type: "acp", update: { sessionUpdate: "tool_call_update", toolCallId: id, status: "completed", rawOutput: {} } });
+      }
+      if (body.action === "read-image") {
+        const id = `img-${events.length + 1}`;
+        emit({ type: "acp", update: { sessionUpdate: "tool_call", toolCallId: id, kind: "read", title: "File preview.png", rawInput: { Path: "/work/preview.png" } } });
+        const imgSeq = events.length + 1;
+        emit({ type: "acp", update: {
+          sessionUpdate: "tool_call_update", toolCallId: id, status: "completed",
+          rawOutput: "Showing binary file of type image/png",
+          content: [
+            { type: "content", content: { type: "text", text: "Showing binary file of type image/png" } },
+            { type: "content", content: { type: "image", mimeType: "image/png", href: `/v1/${engine}/sessions/${questionThread}/image?seq=${imgSeq}&index=0` } },
+          ],
+        } });
+      }
+      if (body.action === "reply") {
+        emit({ type: "acp", update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text: body.text || "已完成检查。" } } });
       }
       if (body.action === "question") emit({ type: "mira_question", questionId: `${questionId.slice(0, -1)}5`, questions: [questions[0]] });
       if (body.action === "legacy-permission") emit({ type: "question", questionId: "legacy-permission", method: "session/request_permission",
@@ -172,7 +189,33 @@ export async function startQuestionFixture({ cacheHistory = false, images = fals
       if (longHistory) emit({ type: "mira_user", text: body.text });
       return json({ turnId: body.requestId });
     }
-    if (path.endsWith("/costs")) return json({ generation: 1, turnCostEstimates: {} });
+    if (path.endsWith("/image")) {
+      imageRequests.push(url.search);
+      return json({ url: `data:image/png;base64,${fixturePng}` });
+    }
+    if (path.endsWith("/costs")) {
+      costRequests.push(path + url.search);
+      if (engine === "antigravity" && !session.activeTurn) {
+        const costEstimate = {
+          currency: "USD", basis: "standard", pricingDate: "2026-12-06",
+          pricingSource: "https://ai.google.dev/gemini-api/docs/pricing",
+          status: "complete", amount: 0.087,
+          breakdown: { input: 0.03, cached: 0.003, write: 0, output: 0.054 },
+          models: ["gemini-4-neon-xhigh"], pricedRequests: 1, unpricedRequests: 0, reasons: [],
+          outputRate: { outputTokens: 3600, activeMs: 20000 },
+        };
+        const tokenUsage = { inputTokens: 30000, outputTokens: 3600, cachedInputTokens: 20000, status: "complete" };
+        return json({
+          generation: 1,
+          turnCostEstimates: { [turnId]: costEstimate },
+          turnTimings: { [turnId]: { elapsedMs: 30000, completedAt: new Date(startedAt + 30000).toISOString() } },
+          costEstimate,
+          tokenUsage,
+          tokenUsageSummary: { total: tokenUsage, self: tokenUsage, includesSubagents: false, scope: "antigravity_session" },
+        });
+      }
+      return json({ generation: 1, turnCostEstimates: {} });
+    }
     if (path.startsWith("/v1/")) return json({ data: [] });
     try {
       if (cacheHistory && path === "/__test/portrait") {

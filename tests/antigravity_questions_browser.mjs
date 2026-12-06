@@ -81,7 +81,18 @@ try {
   await page.waitForFunction(() => document.querySelector("#conversationStepsSummary")?.textContent === "2/3");
   assert.equal(await steps.evaluate(el => el.open), false, "user collapse stays collapsed across live updates");
 
-  // When the turn completes with all steps done, the summary shows completion cleanly.
+  // Reading an image file renders an inline image card via the lazy /image endpoint.
+  await page.request.post(fixture.origin + "/__test/control", { data: { action: "read-image" } });
+  const img = page.locator(".trace-card.image img");
+  await img.waitFor({ state: "visible" });
+  await page.waitForFunction(() => {
+    const el = document.querySelector(".trace-card.image img");
+    return Boolean(el && el.complete && el.naturalWidth === 1 && el.naturalHeight === 1);
+  });
+
+  // When the turn completes with an assistant reply and all steps done, the
+  // summary settles collapsed and the footer displays elapsed time, output speed, and cost.
+  await page.request.post(fixture.origin + "/__test/control", { data: { action: "reply", text: "截图和步骤都已确认完成。" } });
   await page.request.post(fixture.origin + "/__test/control", { data: { action: "steps", steps: [
     { status: "done", title: "Inspect timeline query" },
     { status: "done", title: "Wire live steps panel" },
@@ -91,10 +102,19 @@ try {
   await page.waitForFunction(() => document.querySelector("#conversationStepsSummary")?.textContent === "3/3" &&
     document.querySelector("#conversationStepsCurrent")?.textContent === "全部完成");
   assert.equal(await steps.evaluate(el => el.open), false, "completed steps settle collapsed");
+  await page.waitForFunction(() => {
+    const last = [...document.querySelectorAll(".trace-card.assistant")].at(-1);
+    return Boolean(last &&
+      last.querySelector(".trace-elapsed")?.textContent?.includes("30 秒") &&
+      last.querySelector(".trace-rate")?.textContent?.includes("180 tok/s") &&
+      last.querySelector(".trace-cost")?.textContent?.includes("$0.09"));
+  });
   const finalState = await (await page.request.get(fixture.origin + "/__test/state")).json();
+  assert.ok(finalState.imageRequests.length >= 1, "Antigravity image endpoint was fetched");
+  assert.ok(finalState.costRequests.some(p => p.startsWith(`/v1/antigravity/sessions/${questionThread}/costs`)), "Antigravity costs endpoint was fetched");
   assert.deepEqual(finalState.wrongEngineTimelineRequests, []);
   assert.deepEqual(errors, []);
-  console.log("PASS: Antigravity question labels, pinned timeline, live updates, and workflow steps");
+  console.log("PASS: Antigravity questions, pinned timeline, workflow steps, inline images, and turn metrics footer");
 } finally {
   await browser.close();
   await fixture.close();
