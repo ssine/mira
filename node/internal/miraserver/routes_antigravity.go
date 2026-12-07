@@ -225,6 +225,28 @@ func (s *Server) agyCreate(ctx context.Context, w http.ResponseWriter, r *http.R
 	}
 	return receipt()
 }
+
+// Mira describes how it displays an Antigravity turn, keeps messages in the
+// user's language, asks for a brief opening when tools are needed, and adds
+// restrained milestone updates for long multi-step work (Antigravity's native
+// baseline often runs dozens of tool calls silently). Because Antigravity loads
+// GEMINI.md as high-priority user rules, scope conditions and guardrails are
+// explicit so simple replies, parallel tool batches and early reasoning are not
+// disrupted. The Developer instructions file comes later.
+const antigravityMiraInstructions = "You are running in Mira on a trusted execution Node. Use home_nodes MCP tools for other authorized devices.\n" +
+	"In Mira, the user follows your work in a web transcript: your text appears as messages, each tool call is shown only as a one-line status, and tool output and thinking are collapsed.\n" +
+	"- Write your messages and the final answer in the language of the user's latest message, even when tools, logs or reminders are in English. Keep code, commands, paths and identifiers unchanged.\n" +
+	"- When a request needs tools, start with one short sentence saying what you will do, emitted alongside your first tool call(s) without stopping to wait for the user.\n" +
+	"- During long multi-step work, send a brief 1-2 sentence update alongside your next tool call(s) only at meaningful milestones (a confirmed finding, a completed phase, a blocker, or a change of plan). Keep updates sparse: do not narrate routine tool calls, split parallel tool batches, or report unverified guesses.\n"
+
+func antigravityInstructions(runtime string) string {
+	trimmed := strings.TrimLeft(runtime, "\n")
+	if strings.TrimSpace(trimmed) == "" {
+		return strings.TrimRight(antigravityMiraInstructions, "\n")
+	}
+	return antigravityMiraInstructions + "\n" + trimmed
+}
+
 func (s *Server) agyStart(ctx context.Context, w http.ResponseWriter, r *http.Request, session string) error {
 	b, e := s.readBody(r)
 	if e != nil {
@@ -295,6 +317,7 @@ func (s *Server) agyStart(ctx context.Context, w http.ResponseWriter, r *http.Re
 	if e != nil {
 		return e
 	}
+	instructions = antigravityInstructions(instructions)
 	tx, e := s.pool.Begin(ctx)
 	if e != nil {
 		return e
