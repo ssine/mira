@@ -4,7 +4,9 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"crypto/rand"
 	"encoding/base64"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"flag"
@@ -20,6 +22,7 @@ import (
 	"strings"
 	"text/tabwriter"
 	"time"
+	"unicode/utf8"
 
 	"github.com/gorilla/websocket"
 	"github.com/ssine/mira/node/internal/installation"
@@ -362,6 +365,38 @@ func flagSet(name string) *flag.FlagSet {
 	return set
 }
 
+func parseSubcommandFlags(set *flag.FlagSet, command string, args []string) error {
+	if err := set.Parse(args); err != nil {
+		return fmt.Errorf("%w (run 'mira %s --help')", err, command)
+	}
+	return nil
+}
+
+const (
+	maxScreenTextBytes = 4096
+	maxScreenAfterMS   = 30000
+	autoScreenMaxFiles = 32
+	autoScreenMaxAge   = time.Hour
+)
+
+func readBoundedStdin(ctx context.Context, stdin io.Reader, limit int, label string) ([]byte, error) {
+	if stdin == nil {
+		return nil, fmt.Errorf("stdin is unavailable")
+	}
+	if closer, ok := stdin.(io.ReadCloser); ok {
+		stop := context.AfterFunc(ctx, func() { _ = closer.Close() })
+		defer stop()
+	}
+	data, err := io.ReadAll(io.LimitReader(stdin, int64(limit)+1))
+	if err != nil {
+		return nil, err
+	}
+	if len(data) > limit {
+		return nil, fmt.Errorf("%s exceeds %d bytes", label, limit)
+	}
+	return data, nil
+}
+
 func printResult(writer io.Writer, options cliOptions, value any) error {
 	if options.JSON {
 		return json.NewEncoder(writer).Encode(map[string]any{"schemaVersion": 1, "data": value})
@@ -452,7 +487,7 @@ func (client *cliClient) runNodes(ctx context.Context, args []string) (any, erro
 
 func (client *cliClient) runFile(ctx context.Context, args []string, stdin io.Reader, progress io.Writer) (any, error) {
 	if len(args) < 1 {
-		return nil, fmt.Errorf("file action is required")
+		return nil, fmt.Errorf("file action is required (run 'mira file --help')")
 	}
 	action := args[0]
 	set := flagSet("file " + action)
@@ -468,11 +503,11 @@ func (client *cliClient) runFile(ctx context.Context, args []string, stdin io.Re
 	recursive := set.Bool("recursive", false, "recursive")
 	executionContext := set.String("execution-context", "", "Windows execution identity: user or system")
 	userSessionID := set.Uint("user-session-id", 0, "specific active Windows user session")
-	if err := set.Parse(args[1:]); err != nil {
+	if err := parseSubcommandFlags(set, "file", args[1:]); err != nil {
 		return nil, err
 	}
 	if set.NArg() != 0 || *offset < 0 || *length < 0 {
-		return nil, fmt.Errorf("file accepts named options with non-negative --offset and --length")
+		return nil, fmt.Errorf("file accepts named options with non-negative --offset and --length (run 'mira file --help')")
 	}
 	if client.options.JSON {
 		progress = nil
@@ -542,7 +577,7 @@ func commandFlags(set *flag.FlagSet) (*string, *string, *string, *int64) {
 
 func (client *cliClient) runProcess(ctx context.Context, args []string, stdout io.Writer) (any, error) {
 	if len(args) < 1 {
-		return nil, fmt.Errorf("process action is required")
+		return nil, fmt.Errorf("process action is required (run 'mira process --help')")
 	}
 	action := args[0]
 	set := flagSet("process " + action)
@@ -553,7 +588,7 @@ func (client *cliClient) runProcess(ctx context.Context, args []string, stdout i
 	userSessionID := set.Uint("user-session-id", 0, "specific active Windows user session")
 	var env stringList
 	set.Var(&env, "env", "KEY=VALUE")
-	if err := set.Parse(args[1:]); err != nil {
+	if err := parseSubcommandFlags(set, "process", args[1:]); err != nil {
 		return nil, err
 	}
 	params := map[string]any{"action": map[string]string{"run": "start"}[action]}
@@ -647,9 +682,9 @@ func printChunks(writer io.Writer, output map[string]any) {
 	}
 }
 
-func (client *cliClient) runPTY(ctx context.Context, args []string) (any, error) {
+func (client *cliClient) runPTY(ctx context.Context, args []string, stdin io.Reader) (any, error) {
 	if len(args) < 1 {
-		return nil, fmt.Errorf("PTY action is required")
+		return nil, fmt.Errorf("PTY action is required (run 'mira pty --help')")
 	}
 	action := args[0]
 	set := flagSet("pty " + action)
@@ -657,11 +692,15 @@ func (client *cliClient) runPTY(ctx context.Context, args []string) (any, error)
 	sessionID := set.String("session-id", "", "session ID")
 	cwd := set.String("cwd", "", "working directory")
 	input := set.String("input", "", "input text")
+	useStdin := set.Bool("stdin", false, "read input text from stdin")
 	cursor := set.Int64("cursor", 0, "output cursor")
 	rows := set.Int("rows", 0, "rows")
 	cols := set.Int("cols", 0, "columns")
-	if err := set.Parse(args[1:]); err != nil {
+	if err := parseSubcommandFlags(set, "pty", args[1:]); err != nil {
 		return nil, err
+	}
+	if *useStdin && action != "write" {
+		return nil, fmt.Errorf("--stdin is only valid with pty write (run 'mira pty --help')")
 	}
 	params := map[string]any{"action": action}
 	if *sessionID != "" {
@@ -670,7 +709,25 @@ func (client *cliClient) runPTY(ctx context.Context, args []string) (any, error)
 	if *cwd != "" {
 		params["cwd"] = *cwd
 	}
-	if *input != "" {
+	if action == "write" {
+		if *useStdin && *input != "" {
+			return nil, fmt.Errorf("pty write accepts either --input or --stdin, not both")
+		}
+		if *useStdin {
+			data, err := readBoundedStdin(ctx, stdin, maxPTYInputBytes, "pty write input")
+			if err != nil {
+				return nil, err
+			}
+			if !utf8.Valid(data) {
+				return nil, fmt.Errorf("pty write input must be valid UTF-8")
+			}
+			params["input"] = string(data)
+		} else if *input != "" {
+			params["input"] = *input
+		} else {
+			return nil, fmt.Errorf("pty write requires --input or --stdin (run 'mira pty --help')")
+		}
+	} else if *input != "" {
 		params["input"] = *input
 	}
 	if *cursor > 0 {
@@ -692,9 +749,9 @@ func (client *cliClient) runPTY(ctx context.Context, args []string) (any, error)
 	return result, err
 }
 
-func (client *cliClient) runScreen(ctx context.Context, args []string) (any, error) {
+func (client *cliClient) runScreen(ctx context.Context, args []string, stdin io.Reader) (any, error) {
 	if len(args) < 1 {
-		return nil, fmt.Errorf("screen action is required")
+		return nil, fmt.Errorf("screen action is required (run 'mira screen --help')")
 	}
 	action := args[0]
 	set := flagSet("screen " + action)
@@ -709,8 +766,27 @@ func (client *cliClient) runScreen(ctx context.Context, args []string) (any, err
 	duration := set.Int("duration-ms", 0, "duration")
 	key := set.String("key-code", "", "key code")
 	textValue := set.String("text", "", "text")
-	if err := set.Parse(args[1:]); err != nil {
+	useStdin := set.Bool("stdin", false, "read text from stdin")
+	takeScreenshot := set.Bool("screenshot", false, "capture a screenshot after tap, swipe, key or text")
+	afterMS := set.Int("after-ms", 0, "milliseconds to wait before --screenshot")
+	if err := parseSubcommandFlags(set, "screen", args[1:]); err != nil {
 		return nil, err
+	}
+	isInputAction := action == "tap" || action == "swipe" || action == "key" || action == "text"
+	if *useStdin && action != "text" {
+		return nil, fmt.Errorf("--stdin is only valid with screen text (run 'mira screen --help')")
+	}
+	if *takeScreenshot && !isInputAction {
+		return nil, fmt.Errorf("--screenshot is only valid with tap, swipe, key or text (run 'mira screen --help')")
+	}
+	if *afterMS < 0 || *afterMS > maxScreenAfterMS {
+		return nil, fmt.Errorf("--after-ms must be between 0 and %d", maxScreenAfterMS)
+	}
+	if *afterMS > 0 && !*takeScreenshot {
+		return nil, fmt.Errorf("--after-ms requires --screenshot")
+	}
+	if *output != "" && action != "screenshot" && !*takeScreenshot {
+		return nil, fmt.Errorf("--output is only valid with screenshot or --screenshot")
 	}
 	params := map[string]any{"action": action}
 	for name, value := range map[string]int{"x": *x, "y": *y, "startX": *startX, "startY": *startY, "endX": *endX, "endY": *endY} {
@@ -728,7 +804,31 @@ func (client *cliClient) runScreen(ctx context.Context, args []string) (any, err
 			params["keyCode"] = *key
 		}
 	}
-	if *textValue != "" {
+	if action == "text" {
+		if *useStdin && *textValue != "" {
+			return nil, fmt.Errorf("screen text accepts either --text or --stdin, not both")
+		}
+		if *useStdin {
+			data, err := readBoundedStdin(ctx, stdin, maxScreenTextBytes, "screen text")
+			if err != nil {
+				return nil, err
+			}
+			if len(data) == 0 {
+				return nil, fmt.Errorf("screen text must not be empty")
+			}
+			if !utf8.Valid(data) {
+				return nil, fmt.Errorf("screen text must be valid UTF-8")
+			}
+			params["text"] = string(data)
+		} else if *textValue != "" {
+			if len(*textValue) > maxScreenTextBytes {
+				return nil, fmt.Errorf("screen text exceeds %d bytes", maxScreenTextBytes)
+			}
+			params["text"] = *textValue
+		} else {
+			return nil, fmt.Errorf("screen text requires --text or --stdin (run 'mira screen --help')")
+		}
+	} else if *textValue != "" {
 		params["text"] = *textValue
 	}
 	result, selected, err := client.invoke(ctx, *node, "screen", params)
@@ -736,29 +836,148 @@ func (client *cliClient) runScreen(ctx context.Context, args []string) (any, err
 		return nil, err
 	}
 	if action == "screenshot" {
-		if *output == "" {
-			return nil, fmt.Errorf("screen screenshot requires --output")
+		return saveScreenScreenshot(result, *output, selected)
+	}
+	if *takeScreenshot {
+		if *afterMS > 0 {
+			timer := time.NewTimer(time.Duration(*afterMS) * time.Millisecond)
+			select {
+			case <-timer.C:
+			case <-ctx.Done():
+				timer.Stop()
+				return nil, ctx.Err()
+			}
 		}
-		view, ok := result.(map[string]any)
-		if !ok {
-			return nil, fmt.Errorf("unexpected screenshot response")
-		}
-		content, err := base64.StdEncoding.DecodeString(selectorValue(view, "content"))
+		shot, err := client.invokeNode(ctx, selectorValue(selected, "nodeId"), "screen", map[string]any{"action": "screenshot"})
 		if err != nil {
 			return nil, err
 		}
-		absolute, err := filepath.Abs(*output)
+		saved, err := saveScreenScreenshot(shot, *output, selected)
+		if err != nil {
+			return nil, err
+		}
+		if view, ok := result.(map[string]any); ok {
+			view["screenshot"] = saved
+			return view, nil
+		}
+		return map[string]any{"result": result, "screenshot": saved}, nil
+	}
+	return result, nil
+}
+
+func saveScreenScreenshot(result any, output string, selected map[string]any) (map[string]any, error) {
+	view, ok := result.(map[string]any)
+	if !ok {
+		return nil, fmt.Errorf("unexpected screenshot response")
+	}
+	content, err := base64.StdEncoding.DecodeString(selectorValue(view, "content"))
+	if err != nil {
+		return nil, err
+	}
+	var absolute string
+	auto := output == ""
+	if auto {
+		dir := filepath.Join(os.TempDir(), "mira-screens")
+		if err := os.MkdirAll(dir, 0700); err != nil {
+			return nil, err
+		}
+		now := time.Now()
+		absolute = autoScreenshotPath(dir, selected, now)
+		file, err := os.OpenFile(absolute, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
+		if err != nil {
+			return nil, err
+		}
+		_, writeErr := file.Write(content)
+		closeErr := file.Close()
+		if writeErr != nil {
+			_ = os.Remove(absolute)
+			return nil, writeErr
+		}
+		if closeErr != nil {
+			_ = os.Remove(absolute)
+			return nil, closeErr
+		}
+		pruneAutoScreenshots(dir, now, autoScreenMaxFiles, autoScreenMaxAge)
+	} else {
+		absolute, err = filepath.Abs(output)
 		if err != nil {
 			return nil, err
 		}
 		if err := os.WriteFile(absolute, content, 0600); err != nil {
 			return nil, err
 		}
-		delete(view, "content")
-		view["localPath"] = absolute
-		view["sourceNodeId"] = selectorValue(selected, "nodeId")
 	}
-	return result, nil
+	delete(view, "content")
+	view["localPath"] = absolute
+	view["sourceNodeId"] = selectorValue(selected, "nodeId")
+	if auto {
+		view["autoOutput"] = true
+	}
+	return view, nil
+}
+
+func sanitizeScreenshotLabel(selected map[string]any) string {
+	raw := selectorValue(selected, "hostname")
+	if raw == "" {
+		raw = selectorValue(selected, "nodeKey")
+	}
+	if raw == "" {
+		raw = selectorValue(selected, "nodeId")
+	}
+	var b strings.Builder
+	for _, r := range raw {
+		if (r >= 'a' && r <= 'z') || (r >= 'A' && r <= 'Z') || (r >= '0' && r <= '9') || r == '-' || r == '_' {
+			b.WriteRune(r)
+			if b.Len() >= 32 {
+				break
+			}
+		}
+	}
+	if b.Len() == 0 {
+		return "android"
+	}
+	return b.String()
+}
+
+func autoScreenshotPath(dir string, selected map[string]any, now time.Time) string {
+	var suffix [4]byte
+	_, _ = rand.Read(suffix[:])
+	name := fmt.Sprintf("%s-%s-%s.png", sanitizeScreenshotLabel(selected), now.UTC().Format("20060102-150405.000"), hex.EncodeToString(suffix[:]))
+	return filepath.Join(dir, name)
+}
+
+func pruneAutoScreenshots(dir string, now time.Time, maxFiles int, maxAge time.Duration) {
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return
+	}
+	type item struct {
+		path    string
+		modTime time.Time
+	}
+	var kept []item
+	for _, entry := range entries {
+		if entry.IsDir() || !strings.HasSuffix(entry.Name(), ".png") {
+			continue
+		}
+		info, err := entry.Info()
+		if err != nil {
+			continue
+		}
+		full := filepath.Join(dir, entry.Name())
+		if maxAge > 0 && now.Sub(info.ModTime()) > maxAge {
+			_ = os.Remove(full)
+			continue
+		}
+		kept = append(kept, item{path: full, modTime: info.ModTime()})
+	}
+	if maxFiles <= 0 || len(kept) <= maxFiles {
+		return
+	}
+	sort.Slice(kept, func(i, j int) bool { return kept[i].modTime.After(kept[j].modTime) })
+	for _, stale := range kept[maxFiles:] {
+		_ = os.Remove(stale.path)
+	}
 }
 
 func (client *cliClient) runAppServer(ctx context.Context, args []string, stdin io.Reader, stdout io.Writer) (any, error) {
@@ -940,15 +1159,15 @@ notifications enabled. Authenticates with this Node's credential.`,
   mira conversation read <conversation-id> [--tail N] [--max N] [--after SEQ]
       [--kind user,assistant,tool,compaction,error,notice] [--tool-output-limit BYTES] [--no-tools] [--json]
 
-search finds Codex and Claude conversations (subagents and archived ones
+search finds Codex, Claude and Antigravity conversations (subagents and archived ones
 included) whose title or user/assistant messages contain every term, or any
 term with --any; terms are case-insensitive substrings, at most 8. Each result
 shows the conversation ID, its root conversation, the hit count and up to three
 matching messages with their sequence. Tool calls, tool output and compaction
 summaries are not searched. Read a hit with read <thread> --after SEQ-1.
 
-read reads one Codex thread, Claude session or subagent conversation from Mira
-Server by its UUID, whichever Node ran it. Output is the title, engine, cwd,
+read reads one Codex thread, Claude or Antigravity session, or subagent conversation
+from Mira Server by its UUID, whichever Node ran it. Output is the title, engine, cwd,
 parent and subagent IDs, then every user message, assistant message and tool
 call (name, status, input and output) and every context compaction with the
 summary that replaced the earlier context, in order with its sequence and time.
@@ -960,15 +1179,17 @@ conversation index, which is faster for very long conversations.
 --max N stops after N items; --kind filters item kinds. --json emits the same
 data. Authenticates with this Node's credential.`,
 		"site": `Usage:
-  mira site list [--limit 50] [--after <name>]
-  mira site get <name|UUID>
-  mira site create --name <name> --node <selector> --port <port> [--scheme http|https]
-  mira site update <name|UUID> --expected-revision <revision> [--enabled=false] [--node <selector>] [--port <port>]
-  mira site delete <name|UUID> --expected-revision <revision>
+  mira site list [--limit 50] [--after <name>] [--json]
+  mira site get <name|UUID> [--json]
+  mira site create --name <name> --node <selector> --port <port> [--scheme http|https] [--json]
+  mira site update <name|UUID> --expected-revision <revision> [--enabled=true|false] [--node <selector>] [--port <port>] [--scheme http|https] [--json]
+  mira site delete <name|UUID> --expected-revision <revision> [--json]
 
-All commands accept --json. Sites are public; the upstream service owns authentication.
+Registers persistent public HTTP sites that proxy to a Node loopback port.
+--name is a unique lowercase DNS label (up to 60 chars); --port is 1..65535.
+Sites are public; the upstream service owns authentication.
 Deleted names remain reserved to protect existing browser origins.`,
-		"nodes": `Discover trusted Nodes and use stable selectors.
+		"nodes": `Discover trusted Nodes and resolve stable selectors.
 
 Usage:
   mira nodes [list] [--summary|--full] [--capability <name>] [--label key=value] [--online] [--json]
@@ -976,39 +1197,139 @@ Usage:
 
 The list command prints a compact table for people. --json retains the full
 versioned record for compatibility; combine --summary --json for Agent use.
-Aliases are exact, user-defined selectors. Hostnames must resolve uniquely.`,
+Aliases are exact, user-defined selectors. Hostnames must resolve uniquely.
+
+Examples:
+  mira nodes list --summary --online --json
+  mira nodes list --summary --capability screen --json
+  mira nodes get --node <alias> --json`,
 		"nodes list": `Usage: mira nodes [list] [options]
 
 Options:
   --summary             Return identification, aliases, status and capabilities
   --full                Return complete registry records
-  --capability <name>   Include only Nodes advertising a capability such as ssh
+  --capability <name>   Include only Nodes advertising a capability (files|process|pty|screen|ssh)
   --label key=value     Include only Nodes with this label; may be repeated
   --online              Include only currently online Nodes
   --json                Emit a versioned JSON envelope`,
 		"nodes get": `Usage: mira nodes get --node <selector> [--json]
 
 The selector may be a Node UUID, exact nodeKey, user-defined alias, or a unique hostname.`,
-		"file": `Usage: mira file <roots|stat|list|read|write|mkdir|move|remove> --node <selector> [options]
+		"file": `Usage:
+  mira file <roots|stat|list|read|write|mkdir|move|remove> --node <selector> [options] [--json]
 
-Common options: --path, --destination, --offset, --length, --recursive, --overwrite.
-Use --output for local file reads. Writes require exactly one of --input or --stdin.
-Uploads and --output downloads stream automatically in bounded chunks, with no total size limit.
---offset and --length select a byte range; without --output, reads return one bounded chunk.
---timeout bounds each request during file transfers, not the total transfer duration.
-Windows defaults to --execution-context user; pass system for the LocalSystem service identity.`,
-		"process": `Usage: mira process <count|list|start|run|poll|signal> --node <selector> [options] [-- executable args...]
+Actions:
+  roots     List configured absolute roots on the target Node
+  stat      Inspect one path (--path)
+  list      List directory entries (--path)
+  read      Read one chunk (--path [--offset N] [--length N]) or stream to --output PATH
+  write     Upload from --input PATH or --stdin to --path [--overwrite]
+  mkdir     Create a directory (--path)
+  move      Move/rename (--path --destination [--overwrite])
+  remove    Delete a file or directory (--path [--recursive])
 
-Options include --cwd, --process-id, --cursor, --signal, --system and repeated --env KEY=VALUE.
-Windows starts default to --execution-context user; pass system for the LocalSystem service identity.
-run waits and streams output; start returns a managed process ID.`,
-		"pty": `Usage: mira pty <list|open|poll|write|resize|close> --node <selector> [options] [-- executable args...]
+Options:
+  --node <selector>               Target Node UUID, nodeKey, alias or unique hostname (required)
+  --path <abs-path>               Absolute remote path inside allowed roots
+  --destination <abs-path>        Absolute remote destination path (for move)
+  --offset <bytes>                Non-negative byte offset (default 0)
+  --length <bytes>                Byte count (default reads to EOF with --output; max 4 MiB without)
+  --output <local-path>           Stream download into a local file (no total size limit)
+  --input <local-path>            Stream upload from a local file (no total size limit)
+  --stdin                         Stream upload from stdin (mutually exclusive with --input)
+  --overwrite                     Allow overwriting an existing destination
+  --recursive                     Remove directories recursively
+  --execution-context user|system Windows execution identity (defaults to active interactive user)
+  --user-session-id <id>          Specific Windows interactive session ID when multiple users are active
 
-Options include --session-id, --cwd, --input, --cursor, --rows and --cols.`,
-		"screen": `Usage: mira screen <display|screenshot|hierarchy|tap|swipe|key|text> --node <selector> [options]
+--timeout bounds each chunk request, not total transfer duration.
 
-Screenshots require --output. Input actions use --x/--y, --start-x/--start-y,
---end-x/--end-y, --duration-ms, --key-code or --text.`,
+Examples:
+  mira file list --node <node> --path /var/log --json
+  mira file read --node <node> --path /remote/big.tar.gz --output ./big.tar.gz
+  mira file write --node <node> --path /remote/app.conf --stdin --overwrite < ./app.conf`,
+		"process": `Usage:
+  mira process <count|list|start|run|poll|signal> --node <selector> [options] [-- <executable> [args...]]
+
+Actions:
+  count     Count processes (--system for OS processes, else managed)
+  list      List processes (--system for OS processes, else managed)
+  run       Start a process, wait and stream output until exit or --timeout (-- <executable> [args...])
+  start     Start a managed background process and return processId (-- <executable> [args...])
+  poll      Read new output for --process-id from --cursor
+  signal    Send --signal SIGINT|SIGTERM|SIGKILL to --process-id
+
+Options:
+  --node <selector>               Target Node (required)
+  --cwd <abs-path>                Working directory for start/run
+  --env KEY=VALUE                 Environment entry for start/run (repeatable)
+  --process-id <id>               Managed process ID (for poll/signal)
+  --cursor <n>                    Output cursor offset (for poll)
+  --signal SIGINT|SIGTERM|SIGKILL Signal name (for signal)
+  --system                        Count/list system processes instead of managed ones
+  --execution-context user|system Windows identity for start/run (defaults to active interactive user)
+  --user-session-id <id>          Specific Windows interactive session ID
+
+Examples:
+  mira process run --node <node> --cwd /tmp -- /bin/sh -c "uname -a"
+  mira process start --node <node> -- /usr/bin/python3 worker.py --json
+  mira process poll --node <node> --process-id <id> --cursor 0 --json`,
+		"pty": `Usage:
+  mira pty <list|open|poll|write|resize|close> --node <selector> [options] [-- <executable> [args...]]
+
+Actions:
+  list      List managed PTY sessions
+  open      Open a PTY session ([--cwd DIR] [--rows N] [--cols N] [-- <executable> [args...]])
+  poll      Read PTY output (--session-id [--cursor N])
+  write     Send UTF-8 input (--session-id and exactly one of --input TEXT or --stdin)
+  resize    Resize terminal (--session-id --rows N --cols N)
+  close     Close terminal (--session-id)
+
+Options:
+  --node <selector>       Target Node (required)
+  --session-id <id>       Managed PTY session ID
+  --cwd <abs-path>        Working directory for open
+  --input <text>          Input text for write
+  --stdin                 Read UTF-8 input for write from stdin (max 1 MiB; avoids shell escaping)
+  --cursor <n>            Output cursor for poll
+  --rows <n>              Terminal rows (1..500)
+  --cols <n>              Terminal columns (1..1000)
+
+Examples:
+  mira pty open --node <node> --rows 30 --cols 120 --json
+  printf 'ls -la\n' | mira pty write --node <node> --session-id <id> --stdin`,
+		"screen": `Usage:
+  mira screen <display|screenshot|hierarchy|tap|swipe|key|text> --node <selector> [options] [--json]
+
+Actions:
+  display     Inspect display dimensions, density and rotation
+  screenshot  Capture PNG to --output PATH (or auto-cleaned temp file) and print localPath
+  hierarchy   Dump the Android UI accessibility tree as text (fast, no image needed)
+  tap         Tap at --x X --y Y
+  swipe       Swipe --start-x X1 --start-y Y1 --end-x X2 --end-y Y2 [--duration-ms MS]
+  key         Press --key-code <int|KEYCODE_*> (e.g. KEYCODE_HOME, KEYCODE_BACK, KEYCODE_ENTER)
+  text        Input UTF-8 text via --text TEXT or --stdin (max 4096 bytes)
+
+Options:
+  --node <selector>       Target Android Node (required)
+  --output <local-path>   Save screenshot PNG here (optional; default creates an auto-cleaned temp PNG)
+  --x, --y <px>           Tap coordinates
+  --start-x, --start-y    Swipe start coordinates
+  --end-x, --end-y        Swipe end coordinates
+  --duration-ms <ms>      Swipe duration (1..60000)
+  --key-code <code|name>  Android keycode integer (0..999) or KEYCODE_* name
+  --text <text>           Text to input (Unicode/app-mode sets focused field; root ASCII types at cursor)
+  --stdin                 Read UTF-8 text for screen text from stdin (avoids shell escaping)
+  --screenshot            For tap/swipe/key/text: also capture a screenshot and include it in the result
+  --after-ms <ms>         Wait 0..30000 ms after tap/swipe/key/text before taking --screenshot
+
+Open the returned localPath with your native file/image viewer to inspect a screenshot.
+
+Examples:
+  mira screen hierarchy --node <phone> --json
+  mira screen screenshot --node <phone> --json
+  mira screen tap --node <phone> --x 540 --y 1200 --screenshot --after-ms 600 --json
+  printf '你好世界' | mira screen text --node <phone> --stdin`,
 		"app-server": `Usage: mira app-server <status|start|stop|connect> --node <selector>`,
 		"identity": `Usage: mira identity show [--json]
 
@@ -1166,7 +1487,7 @@ func printNodesHuman(writer io.Writer, value any, get bool) error {
 }
 
 func cliUsage() string {
-	return "usage: mira [--json] [--timeout 30s] <install|doctor|repair|uninstall|setup|start|stop|restart|status|version|update|identity|nodes|conversation|file|process|pty|screen|app-server|codex|codex-runtime|ssh|scp|sftp> ..."
+	return "usage: mira [--json] [--timeout 30s] <install|doctor|repair|uninstall|setup|start|stop|restart|status|version|update|identity|nodes|conversation|file|process|pty|screen|site|schedule|notify|app-server|codex|claude|codex-runtime|ssh|scp|sftp> ..."
 }
 
 func cliExitCode(err error) int {
@@ -1405,9 +1726,9 @@ func RunCLI(ctx context.Context, args []string, stdin io.Reader, stdout, stderr 
 	case "process":
 		result, err = client.runProcess(commandCtx, remaining[1:], stdout)
 	case "pty":
-		result, err = client.runPTY(commandCtx, remaining[1:])
+		result, err = client.runPTY(commandCtx, remaining[1:], stdin)
 	case "screen":
-		result, err = client.runScreen(commandCtx, remaining[1:])
+		result, err = client.runScreen(commandCtx, remaining[1:], stdin)
 	case "app-server":
 		result, err = client.runAppServer(commandCtx, remaining[1:], stdin, stdout)
 	default:

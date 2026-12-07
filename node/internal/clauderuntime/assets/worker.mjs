@@ -1,7 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { query } from "@anthropic-ai/claude-agent-sdk";
 import { createInterface } from "node:readline";
-import { createMiraTools } from "./mira-tools.mjs";
 import { serverClient } from "./store.mjs";
 import { TurnLifecycle } from "./turn-lifecycle.mjs";
 import { mirrorResumeCredentials } from "./credential-mirror.mjs";
@@ -298,7 +297,6 @@ async function main(spec) {
         }
         return { behavior: "allow", updatedInput: { ...input, answers } };
       },
-      mcpServers: { home_nodes: createMiraTools(spec) },
       systemPrompt: {
         type: "preset",
         preset: "claude_code",

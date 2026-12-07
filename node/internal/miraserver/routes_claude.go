@@ -664,7 +664,7 @@ func (server *Server) claudeSteer(ctx context.Context, w http.ResponseWriter, r 
 // language and asks for one opening sentence. It sets no reporting cadence, so
 // later updates keep Claude Code's native frequency. The Developer Message file
 // comes later.
-const claudeMiraInstructions = "You are running in Mira on a trusted execution Node. Use home_nodes MCP tools for other authorized devices.\n" +
+const claudeMiraInstructions = "You are running in Mira on a trusted execution Node. Use the Mira CLI instructions below to inspect and operate other authorized devices.\n" +
 	"In Mira, the user follows your work in a web transcript: your text appears as messages, each tool call is shown only by its description as a one-line status, and tool output and thinking are collapsed.\n" +
 	"- Write your messages and the final answer in the language of the user's latest message, even when tools, logs or reminders are in English. Keep code, commands, paths and identifiers unchanged.\n" +
 	"- When you start on a request, first say in one short sentence what you will do.\n"

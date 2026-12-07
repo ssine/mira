@@ -235,8 +235,8 @@ try {
   }
   const stored = await jsonRequest(`/v1/stores/${storeId}`);
   const dynamicTools = stored.snapshot.created_threads[appServerResult.threadId].dynamic_tools;
-  if (!dynamicTools.some((tool) => tool.name === "home_nodes")) {
-    throw new Error("central proxy did not persist the injected home_nodes tools");
+  if (dynamicTools.some((tool) => tool.name === "home_nodes")) {
+    throw new Error("central proxy must not auto-inject home_nodes tools into new threads");
   }
 
   const status = await dynamicCall("status", { action: "get", nodeId: running.nodeId });
@@ -303,7 +303,7 @@ try {
       appServerInitialized: Boolean(appServerResult.initialized?.userAgent),
       appServerProxy: true,
       runtimeNodeId: runtimeBinding.runtimeNodeId,
-      dynamicToolsInjected: true,
+      dynamicToolsInjected: false,
       miraCliPathReported: true,
       defaultCwdApplied: runtimeBinding.cwd === workspace,
       machineStatus: status.hostname === running.hostname,

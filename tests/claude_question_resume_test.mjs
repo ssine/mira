@@ -60,7 +60,6 @@ async function scenario(rotate) {
     for (const file of ["worker.mjs", "turn-lifecycle.mjs", "question-credentials.mjs", "credential-mirror.mjs"])
       await fs.copyFile(path.join(assets, file), path.join(dir, file));
     await fs.writeFile(path.join(dir, "store.mjs"), fakeStore);
-    await fs.writeFile(path.join(dir, "mira-tools.mjs"), "export const createMiraTools = () => ({});\n");
     const sdk = path.join(dir, "node_modules/@anthropic-ai/claude-agent-sdk");
     await fs.mkdir(sdk, { recursive: true });
     await fs.writeFile(path.join(sdk, "package.json"), JSON.stringify({ name: "@anthropic-ai/claude-agent-sdk", type: "module", exports: "./index.mjs" }));

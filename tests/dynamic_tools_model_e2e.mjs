@@ -210,10 +210,12 @@ try {
     clientInfo: { name: "dynamic_tools_e2e", title: "Dynamic Tools E2E", version: "0.1.0" },
   });
   client.notify("initialized");
+  const catalog = await request("/v1/dynamic-tools");
   const started = await client.call("thread/start", {
     cwd: workspace,
     approvalPolicy: "never",
     sandbox: "read-only",
+    dynamicTools: catalog.dynamicTools,
   });
   await client.call("turn/start", {
     threadId: started.thread.id,
@@ -234,7 +236,7 @@ try {
       ok: true,
       nodeId: targetNodeId,
       threadId: started.thread.id,
-      injectedByProxy: true,
+      explicitDynamicToolsPassed: true,
       itemToolCallIntercepted: true,
       resultReturnedToModel: true,
       responseRequests: responseBodies.length,

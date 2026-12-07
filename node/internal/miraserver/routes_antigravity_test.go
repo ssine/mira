@@ -33,6 +33,9 @@ func TestAntigravityInstructions(t *testing.T) {
 	if strings.Contains(combined, "every several tool calls") {
 		t.Fatalf("antigravity instructions must not impose a tool-count cadence: %s", combined)
 	}
+	if strings.Contains(combined, "home_nodes") {
+		t.Fatalf("antigravity instructions must not reference removed home_nodes MCP: %s", combined)
+	}
 
 	// Leading newline from empty CLI block + Developer instructions file only.
 	devOnly := antigravityInstructions("\nMIRA_NODE_DEVELOPER_INSTRUCTIONS_V1_BEGIN\nnode\nMIRA_NODE_DEVELOPER_INSTRUCTIONS_V1_END")

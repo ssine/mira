@@ -9,7 +9,6 @@ import { createInterface } from "node:readline";
 import { googleLogin } from "./google-login.mjs";
 import { createMediaReader, hasImageContent } from "./media.mjs";
 import { readPlanUsage } from "./usage.mjs";
-import { deviceBridge } from "./mcp.mjs";
 import { restoreCheckpoint, saveCheckpoint, storage } from "./storage.mjs";
 
 const controls = createInterface({ input: process.stdin, crlfDelay: Infinity })[
@@ -34,7 +33,6 @@ let child,
   sessionId,
   activeModel = "",
   mediaReader,
-  bridge,
   recording = false,
   finished = false,
   stopping = false;
@@ -376,7 +374,6 @@ async function run() {
     emit({ kind: "usage", ...usage });
     return;
   }
-  if (store) bridge = await deviceBridge(spec.endpoint, spec.credential);
   if (stopping) throw new Error("Turn cancelled before sampling");
   const version = "1.5.25",
     base = store ? await restoreCheckpoint(store, native, version) : null;
@@ -411,7 +408,7 @@ async function run() {
     throw new Error("Incompatible Antigravity ACP runtime");
   if (spec.config.authType === "api_key")
     await rpc("authenticate", { methodId: "gemini-api-key" });
-  const params = { cwd, mcpServers: bridge ? [bridge.spec] : [] };
+  const params = { cwd, mcpServers: [] };
   const session = base
     ? await rpc("session/load", { ...params, sessionId: base })
     : await rpc("session/new", params);
@@ -505,7 +502,6 @@ try {
 } finally {
   finished = true;
   await stopChild().catch(() => {});
-  bridge?.close();
   login?.close();
   process.stdin.destroy();
 }

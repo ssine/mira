@@ -696,8 +696,11 @@ func TestClaudeManagedSDK(t *testing.T) {
 		}
 		requests.Add(1)
 		modelAuth.Store(r.Header.Get("x-api-key"))
-		if system, _ := json.Marshal(b["system"]); strings.Contains(string(system), "Use home_nodes MCP tools") {
+		if system, _ := json.Marshal(b["system"]); strings.Contains(string(system), "You are running in Mira on a trusted execution Node.") {
 			systemPrompt.Store(string(system))
+		}
+		if tools, _ := json.Marshal(b["tools"]); strings.Contains(string(tools), "home_nodes") {
+			t.Errorf("Claude must not receive home_nodes MCP tools: %s", string(tools))
 		}
 		bytes, _ := json.Marshal(b["messages"])
 		if strings.Contains(string(bytes), `"type":"image"`) {
@@ -731,7 +734,7 @@ func TestClaudeManagedSDK(t *testing.T) {
 		block := map[string]any{"type": "text", "text": "CLAUDE_MIRA_SAVED_MARKER"}
 		stop := "end_turn"
 		if !strings.Contains(string(bytes), "tool_result") {
-			block = map[string]any{"type": "tool_use", "id": "tool_" + uuidClaude(), "name": "mcp__home_nodes__status", "input": map[string]any{"action": "list"}}
+			block = map[string]any{"type": "tool_use", "id": "tool_" + uuidClaude(), "name": "Bash", "input": map[string]any{"command": "printf mira-cli-ok", "description": "Check shell execution"}}
 			stop = "tool_use"
 		}
 		if ask.CompareAndSwap(true, false) {
@@ -747,7 +750,7 @@ func TestClaudeManagedSDK(t *testing.T) {
 			stop = "end_turn"
 		}
 		if steerTool.CompareAndSwap(true, false) {
-			block = map[string]any{"type": "tool_use", "id": "tool_" + uuidClaude(), "name": "mcp__home_nodes__status", "input": map[string]any{"action": "list"}}
+			block = map[string]any{"type": "tool_use", "id": "tool_" + uuidClaude(), "name": "Bash", "input": map[string]any{"command": "printf mira-steer-ok", "description": "Check tool boundary steer"}}
 			stop = "tool_use"
 		}
 		if backgroundPhase.Load() {

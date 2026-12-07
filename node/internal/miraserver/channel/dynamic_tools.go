@@ -21,19 +21,6 @@ func DynamicToolSpecs() []any {
 	}}
 }
 
-func mergeDynamicTools(existing any) []any {
-	tools, _ := existing.([]any)
-	result := make([]any, 0, len(tools)+1)
-	for _, tool := range tools {
-		record, _ := tool.(map[string]any)
-		if name, _ := record["name"].(string); name == DynamicToolNamespace {
-			continue
-		}
-		result = append(result, tool)
-	}
-	return append(result, DynamicToolSpecs()...)
-}
-
 // DynamicToolContentItems keeps Codex-specific content types at the boundary.
 func DynamicToolContentItems(tool string, result any) []map[string]any {
 	content := agenttools.Content(tool, result)

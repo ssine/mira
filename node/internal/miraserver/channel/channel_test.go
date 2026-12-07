@@ -216,21 +216,30 @@ func TestCanonicalJSONMatchesJavaScriptOrdering(t *testing.T) {
 	}
 }
 
-func TestDeveloperAndDynamicToolInjection(t *testing.T) {
+func TestDeveloperCLIInstructionInjection(t *testing.T) {
 	target := &nodes.Node{Platform: "linux", ReportedAppServer: map[string]any{"miraCliPath": "/opt/mira/mira"}}
 	old := "before\n\n" + miraCLIInstructionsBegin + "\nold\n" + miraCLIInstructionsEnd + "\nafter"
 	merged, ok := mergeDeveloperInstructions(old, miraCLIInstructions(target))
 	if !ok || strings.Count(merged, miraCLIInstructionsBegin) != 1 || !strings.Contains(merged, "before\n\nafter") || !strings.Contains(merged, "/opt/mira/mira") {
 		t.Fatalf("unexpected merged instructions: %q", merged)
 	}
-	for _, expected := range []string{"file write --node", "--input <local-path>", "file read --node", "--output <local-path>", "--execution-context", "no total size limit", "conversation read <conversation-id>"} {
+	for _, expected := range []string{
+		"<command> --help",
+		"nodes list --summary",
+		"--execution-context",
+		"--user-session-id",
+		"without a total size limit",
+		"screen:",
+		"localPath",
+		"pty write supports --stdin",
+		"conversation read <uuid>",
+	} {
 		if !strings.Contains(merged, expected) {
-			t.Fatalf("large-file guidance missing %q", expected)
+			t.Fatalf("CLI instructions missing %q: %s", expected, merged)
 		}
 	}
-	tools := mergeDynamicTools([]any{map[string]any{"name": DynamicToolNamespace}, map[string]any{"name": "kept"}})
-	if len(tools) != 2 || stringValue(tools[0].(map[string]any)["name"]) != "kept" {
-		t.Fatalf("unexpected tools: %#v", tools)
+	if strings.Contains(merged, "home_nodes") {
+		t.Fatalf("CLI instructions must not mention removed home_nodes tools: %s", merged)
 	}
 }
 
@@ -427,9 +436,8 @@ func TestAppServerProxyInjectsPolicyAndTools(t *testing.T) {
 	if params["approvalPolicy"] != "never" || params["sandbox"] != "danger-full-access" {
 		t.Fatalf("policy not injected: %#v", params)
 	}
-	tools, ok := params["dynamicTools"].([]any)
-	if !ok || len(tools) != 1 {
-		t.Fatalf("tools not injected: %#v", params["dynamicTools"])
+	if _, injected := params["dynamicTools"]; injected {
+		t.Fatalf("dynamicTools must not be auto-injected: %#v", params["dynamicTools"])
 	}
 }
 
@@ -626,7 +634,7 @@ func TestHTTPSNodeAndAppServerPreserveNativeProtocol(t *testing.T) {
 		t.Fatal(err)
 	}
 	params := rpc["params"].(map[string]any)
-	if params["approvalPolicy"] != "never" || params["sandbox"] != "danger-full-access" || len(params["dynamicTools"].([]any)) != 1 {
+	if params["approvalPolicy"] != "never" || params["sandbox"] != "danger-full-access" || params["dynamicTools"] != nil {
 		t.Fatal(params)
 	}
 }

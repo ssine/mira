@@ -233,7 +233,7 @@ func (s *Server) agyCreate(ctx context.Context, w http.ResponseWriter, r *http.R
 // GEMINI.md as high-priority user rules, scope conditions and guardrails are
 // explicit so simple replies, parallel tool batches and early reasoning are not
 // disrupted. The Developer instructions file comes later.
-const antigravityMiraInstructions = "You are running in Mira on a trusted execution Node. Use home_nodes MCP tools for other authorized devices.\n" +
+const antigravityMiraInstructions = "You are running in Mira on a trusted execution Node. Use the Mira CLI instructions below to inspect and operate other authorized devices.\n" +
 	"In Mira, the user follows your work in a web transcript: your text appears as messages, each tool call is shown only as a one-line status, and tool output and thinking are collapsed.\n" +
 	"- Write your messages and the final answer in the language of the user's latest message, even when tools, logs or reminders are in English. Keep code, commands, paths and identifiers unchanged.\n" +
 	"- When a request needs tools, start with one short sentence saying what you will do, emitted alongside your first tool call(s) without stopping to wait for the user.\n" +

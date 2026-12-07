@@ -762,9 +762,6 @@ func (channel *Channel) forwardProxyClientMessage(ctx context.Context, proxy *pr
 		}
 		dynamicTools, isArray := params["dynamicTools"].([]any)
 		toolFree := method == "thread/start" && params["ephemeral"] == true && isArray && len(dynamicTools) == 0
-		if method != "thread/fork" && !toolFree {
-			params["dynamicTools"] = mergeDynamicTools(params["dynamicTools"])
-		}
 		if method == "thread/start" {
 			cwd, ok := params["cwd"].(string)
 			if !ok || strings.TrimSpace(cwd) == "" {
