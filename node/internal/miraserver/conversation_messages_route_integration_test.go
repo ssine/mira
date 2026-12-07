@@ -86,7 +86,7 @@ func TestLauncherInstructionsRouteIsNodeScoped(t *testing.T) {
 	}
 	status, body := get(f.nodeID, false)
 	cli, _ := body["cliInstructions"].(string)
-	if status != 200 || !strings.Contains(cli, "/opt/mira/mira") || !strings.Contains(cli, "conversation read <conversation-id>") || body["developerInstructions"] != "" {
+	if status != 200 || !strings.Contains(cli, "/opt/mira/mira") || !strings.Contains(cli, "conversation read <uuid>") || body["developerInstructions"] != "" {
 		t.Fatalf("own node %d: %#v", status, body)
 	}
 	if status, _ := get(uuidClaude(), false); status != 403 {
