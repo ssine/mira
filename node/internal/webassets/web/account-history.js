@@ -13,11 +13,16 @@ export function quotaSegments(points) {
   return samples.length ? [samples] : [];
 }
 
-const weekMs = 7 * 24 * 60 * 60 * 1000;
+const hourMs = 3600_000;
+const weekMs = 7 * 24 * hourMs;
+const referencePeriods = new Map([
+  ["weekly", { duration: weekMs, label: "7 天" }],
+  ["5h", { duration: 5 * hourMs, label: "5 小时" }],
+]);
 
 // Each observed refill starts a new budget, even when an extra reset leaves
 // resetsAt unchanged. Missing samples alone never imply a refill.
-export function quotaReferences(points, from, to) {
+function weeklyQuotaCycles(points) {
   const cycles = [];
   let previous, cycle;
   for (const point of points) {
@@ -41,7 +46,6 @@ export function quotaReferences(points, from, to) {
       } else if (point.remaining === 100) {
         start = point.at;
       }
-      if (cycle && previous) cycle.end = Math.min(cycle.end, start);
       cycle = null;
       if (Number.isFinite(start) && start <= point.at) {
         cycle = { start, end: start + weekMs };
@@ -54,12 +58,49 @@ export function quotaReferences(points, from, to) {
     }
     previous = point;
   }
-  return cycles.flatMap(({ start, end }) => {
-    const left = Math.max(from, start), right = Math.min(to, end);
+  return cycles;
+}
+
+// Google's reset deadline stays fixed while a window is in use, even when the
+// remaining fraction rises slightly. While full, the deadline can slide forward
+// on every sample until the next use fixes the actual start of the window.
+function googleQuotaCycles(points, duration) {
+  const cycles = [];
+  let cycle, previous;
+  for (const { at, remaining, resetsAt } of points) {
+    if (!Number.isFinite(at) || !Number.isFinite(remaining)) continue;
+    const full = remaining === 100;
+    const refill = full && previous !== undefined && previous < 100;
+    const stillFull = full && previous === 100;
+    previous = remaining;
+    const inferred = resetsAt - duration;
+    const hasDeadline = Number.isFinite(resetsAt) && inferred <= at && at < resetsAt;
+    if ((cycle && stillFull) || (!hasDeadline && !refill)) continue;
+    const start = hasDeadline ? inferred : at;
+    if (cycle && at < cycle.end && !(refill && start > cycle.start)) {
+      if (cycle.startedFull && !full) {
+        cycle.start = start;
+        cycle.end = resetsAt;
+        cycle.startedFull = false;
+      }
+      continue;
+    }
+    cycle = { start, end: start + duration, startedFull: full };
+    cycles.push(cycle);
+  }
+  return cycles;
+}
+
+export function quotaReferences(points, from, to, googleWindow) {
+  const period = referencePeriods.get(googleWindow === undefined ? "weekly" : googleWindow);
+  if (!period) return [];
+  const cycles = googleWindow === undefined ? weeklyQuotaCycles(points) : googleQuotaCycles(points, period.duration);
+  return cycles.flatMap(({ start, end }, index) => {
+    const left = Math.max(from, start), right = Math.min(to, end, cycles[index + 1]?.start ?? Infinity);
     return right > left ? [{
       from: left, to: right,
-      remainingFrom: 100 * (1 - (left - start) / weekMs),
-      remainingTo: 100 * (1 - (right - start) / weekMs),
+      remainingFrom: 100 * (1 - (left - start) / period.duration),
+      remainingTo: 100 * (1 - (right - start) / period.duration),
     }] : [];
   });
 }
@@ -196,8 +237,11 @@ export class AccountHistory {
     empty.textContent = this.message || (!this.key ? "选择运行节点后查看额度历史" : this.account?.type && this.account.type !== "chatgpt" ? "此登录方式不提供套餐额度" :
       data?.account && this.account?.email && !sameAccount ? "账号已切换，等待首次采样" : "这个时间段暂无记录，采样后会显示在这里");
     this.svg.classList.toggle("hidden", !this.valid.length);
-    const references = google ? [] : quotaReferences(this.valid, data?.from, data?.to);
-    this.root.querySelector("[data-history-legend]").hidden = !references.length;
+    const googleWindow = google ? data?.windows?.[this.windowID]?.window ?? null : undefined;
+    const references = quotaReferences(this.valid, data?.from, data?.to, googleWindow);
+    const legend = this.root.querySelector("[data-history-legend]");
+    legend.hidden = !references.length;
+    legend.textContent = references.length ? `灰线 · ${referencePeriods.get(googleWindow ?? "weekly").label}匀速用完` : "";
     if (!this.valid.length) return;
     const el = (tag, attrs, text) => {
       const node = document.createElementNS(ns, tag);

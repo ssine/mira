@@ -49,9 +49,12 @@ try {
     const query = new URL(route.request().url()).searchParams, id = query.get("window"), range = query.get("range");
     googleRanges.push([id, range]);
     const to = Date.now(), window = googleWindows.find(item => item.id === id);
-    return route.fulfill({ json: { from: to - 86400_000, to, window: id,
+    const day = 86400_000, hour = day / 24;
+    const from = to - { "24h": day, "7d": 7 * day, "30d": 30 * day }[range];
+    const resetsAt = { "gemini-weekly": to + 3.5 * day, "gemini-5h": to + hour, "3p-weekly": to + 3.5 * day }[id] ?? null;
+    return route.fulfill({ json: { from, to, window: id,
       windows: Object.fromEntries(googleWindows.map(item => [item.id, item])),
-      points: [{ at: to, remaining: window.remaining }] } });
+      points: [{ at: to - hour, remaining: window.remaining, resetsAt }, { at: to, remaining: window.remaining, resetsAt }] } });
   });
   const historyCalls = [];
   await context.route(/\/v1\/claude\/accounts\/[^/]+\/usage-history/, route => {
@@ -124,11 +127,29 @@ try {
   assert.match(await googleRow.textContent(), /Gemini 剩余 5h 0% · 周 12.5%/);
   assert.equal(await usage.locator("small").first().textContent(), "重置时间未提供");
   const windowSelect = page.getByRole("combobox", { name: "额度窗口", exact: true });
+  const reference = chart.locator(".quota-reference"), legend = page.locator("[data-account-history] [data-history-legend]");
+  const rangeSelect = page.getByRole("combobox", { name: "额度历史时间范围" });
+  await rangeSelect.selectOption("24h");
+  async function checkReference(label, expected) {
+    await reference.waitFor();
+    assert.equal(await legend.textContent(), `灰线 · ${label}匀速用完`);
+    assert.equal(await legend.isVisible(), true);
+    assert.notEqual(await reference.evaluate(line => getComputedStyle(line).strokeDasharray), "none");
+    const ends = await reference.evaluate(line => ["x1", "x2", "y1", "y2"].map(key => Number(line.getAttribute(key))));
+    ends.forEach((value, i) => assert.ok(Math.abs(value - expected[i]) < 0.01, `coordinate ${i}: ${value} vs ${expected[i]}`));
+  }
+  // In a one-day view, the weekly line drops by 1/7 of the chart height.
+  await checkReference("7 天", [42, 582, 95 - 150 / 7, 95]);
+  await windowSelect.selectOption("gemini-5h");
+  await checkReference("5 小时", [492, 582, 20, 140]);
+  await windowSelect.selectOption("3p-weekly");
+  await checkReference("7 天", [42, 582, 95 - 150 / 7, 95]);
   await windowSelect.selectOption("3p-5h");
-  await page.getByRole("combobox", { name: "额度历史时间范围" }).selectOption("24h");
   await chart.waitFor(); await chart.focus(); await page.keyboard.press("End");
   assert.match(await page.locator("[data-account-history] .quota-tooltip").textContent(), /剩余 80%/);
   assert.ok(googleRanges.some(([id, range]) => id === "3p-5h" && range === "24h"));
+  assert.equal(await reference.count(), 0);
+  assert.equal(await legend.isVisible(), false);
   await page.setViewportSize({ width: 390, height: 844 });
   assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1));
   assert.deepEqual(errors, []);

@@ -91,4 +91,9 @@ Reauthentication starts a new history. Gemini API keys have no subscription seri
 Administrator endpoints are `GET /v1/antigravity/accounts/:id/usage` and
 `GET /v1/antigravity/accounts/:id/usage-history?range=7d&window=gemini-weekly`.
 History supports 24h, 7d and 30d and includes a catalog of windows observed
-in that range. The chart uses the selected window's remaining percentage.
+in that range. The step line shows the selected model group's remaining percentage. A dashed
+line shows the pace that spends 100% evenly over its five-hour or seven-day
+window. Changing the displayed history range clips the line to that range.
+The line uses Google's reported reset time or an observed refill to full.
+Small balance increases within a window and moving deadlines while idle do
+not restart it. A window with no known duration or cycle has no reference line.
