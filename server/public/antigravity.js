@@ -79,6 +79,135 @@ function parseStepTool(tool) {
   return normalizeSteps(input?.steps);
 }
 
+function parseInvokeSubagentTool(tool) {
+  if (!/^(run\s+)?invoke_subagent$/i.test(String(tool.title || "").trim()))
+    return null;
+  let input = tool.rawInput;
+  if (typeof input === "string") {
+    try {
+      input = JSON.parse(input);
+    } catch {
+      input = null;
+    }
+  }
+  const role = String(tool.subagentRole || input?.Role || input?.role || "").trim();
+  const typeName = String(tool.subagentTypeName || input?.TypeName || input?.typeName || "").trim();
+  const prompt = String(input?.Prompt || input?.prompt || "").trim();
+  const threadId = typeof tool.subagentThreadId === "string" ? tool.subagentThreadId : "";
+  const nativeId = typeof tool.subagentNativeId === "string" ? tool.subagentNativeId : "";
+  return { role, typeName, prompt, threadId, nativeId };
+}
+
+function unwrapSubagentMessage(content) {
+  const text = String(content || "").trim();
+  const marker = /content=([\s\S]*)$/.exec(text);
+  if (marker && text.includes("<SYSTEM_MESSAGE>")) {
+    return marker[1].replace(/\s*<\/SYSTEM_MESSAGE>\s*$/, "").trim();
+  }
+  return text;
+}
+
+function subagentToolAction(name, args) {
+  const n = String(name || "").trim();
+  let parsed = args;
+  if (typeof parsed === "string") {
+    try { parsed = JSON.parse(parsed); } catch { parsed = null; }
+  }
+  const pick = (k) => {
+    const v = parsed?.[k];
+    if (typeof v !== "string") return "";
+    return v.replace(/^"|"$/g, "").replace(/\s+/g, " ").trim();
+  };
+  if (n === "run_command") {
+    const summary = pick("toolSummary") || pick("CommandLine");
+    return { kind: "tool", label: summary ? `执行 · ${summary.slice(0, 80)}` : "执行命令" };
+  }
+  if (n === "read_file") {
+    const p = pick("Path");
+    return { kind: "read", label: p ? `读取 ${p}` : "读取文件" };
+  }
+  if (n === "write_file" || n === "edit_file") {
+    const p = pick("Path");
+    return { kind: "edit", label: p ? `编辑 ${p}` : n };
+  }
+  if (n === "invoke_subagent") {
+    const role = pick("Role") || pick("TypeName");
+    return { kind: "agent", label: role ? `子 Agent · ${role}` : "子 Agent" };
+  }
+  if (n === "send_message") {
+    return { kind: "agent", label: "发送消息给父/同伴 Agent" };
+  }
+  return { kind: "tool", label: n || "工具调用" };
+}
+
+function antigravitySubagentTrace(rows, { source } = {}) {
+  const trace = [];
+  const pendingTools = [];
+  const add = (seq, suffix, kind, title, body, createdAt) => {
+    const item = {
+      key: `agy-sub:${seq}${suffix ? ":" + suffix : ""}`,
+      kind,
+      title,
+      body,
+      rowSeq: seq,
+      sourceContext: source,
+      completedAt: createdAt,
+    };
+    trace.push(item);
+    return item;
+  };
+  for (const { seq, payload, createdAt } of rows) {
+    if (!payload || typeof payload !== "object") continue;
+    const at = payload.created_at || createdAt;
+    const type = String(payload.type || "");
+    const stepStatus = String(payload.status || "").toUpperCase();
+    if (type === "SYSTEM_MESSAGE" || type === "USER_INPUT") {
+      const body = unwrapSubagentMessage(payload.content);
+      if (body) {
+        add(seq, "msg", "user", payload.step_index === 0 ? "父 Agent 派发" : "收到消息", body, at);
+      }
+      continue;
+    }
+    if (type === "PLANNER_RESPONSE") {
+      if (typeof payload.thinking === "string" && payload.thinking.trim()) {
+        add(seq, "think", "reasoning", "思考", payload.thinking, at);
+      }
+      if (typeof payload.content === "string" && payload.content.trim()) {
+        add(seq, "reply", "assistant", "子 Agent", payload.content, at);
+      }
+      if (Array.isArray(payload.tool_calls)) {
+        payload.tool_calls.forEach((tc, idx) => {
+          const action = subagentToolAction(tc?.name, tc?.args);
+          const inputText = printable(tc?.args);
+          const item = add(seq, `tc${idx}`, "tool", action.label, inputText, at);
+          item.status = "completed";
+          item.activity = { status: "completed", actions: [action] };
+          pendingTools.push(item);
+        });
+      }
+      continue;
+    }
+    const content = String(payload.content || "").trim();
+    const failed = stepStatus === "ERROR";
+    if (pendingTools.length > 0) {
+      const target = pendingTools.shift();
+      target.status = failed ? "failed" : "completed";
+      if (target.activity) target.activity.status = target.status;
+      if (content) {
+        target.body = target.body ? `${target.body}\n${content}` : content;
+      }
+      target.completedAt = at;
+    } else if (content) {
+      const item = add(seq, "res", failed ? "error" : "tool", failed ? "步骤出错" : type || "工具输出", content, at);
+      if (!failed) {
+        item.status = "completed";
+        item.activity = { status: "completed", actions: [{ kind: "tool", label: type || "工具输出" }] };
+      }
+    }
+  }
+  return { trace, questions: new Map(), steps: null };
+}
+
 function formatStepsBody(items) {
   return items
     .map((step) => `${stepIcons[step.status] || "○"} ${step.title}`)
@@ -164,7 +293,8 @@ function formatCompaction({ trigger, preTokens, postTokens }) {
   };
 }
 
-export function antigravityTrace(rows, { activeTurn, source } = {}) {
+export function antigravityTrace(rows, { child = false, activeTurn, source } = {}) {
+  if (child) return antigravitySubagentTrace(rows, { source });
   const trace = [],
     questions = new Map(),
     tools = new Map(),
@@ -357,6 +487,7 @@ export function antigravityTrace(rows, { activeTurn, source } = {}) {
       }
       tools.set(id, tool);
       const parsedSteps = parseStepTool(tool);
+      const parsedSubagent = parsedSteps ? null : parseInvokeSubagentTool(tool);
       const status = ["completed", "failed"].includes(tool.status)
         ? tool.status
         : activeTurn === turnId
@@ -378,6 +509,24 @@ export function antigravityTrace(rows, { activeTurn, source } = {}) {
                 .join(" · "),
             },
           ],
+        };
+      } else if (parsedSubagent) {
+        const label = parsedSubagent.role || parsedSubagent.typeName || "子 Agent";
+        tool.item.title = `子 Agent · ${label}`;
+        tool.item.body = [
+          parsedSubagent.typeName ? `类型：${parsedSubagent.typeName}` : "",
+          parsedSubagent.prompt || printable(tool.rawInput),
+          toolContent(tool.content),
+          printable(tool.rawOutput),
+        ]
+          .filter(Boolean)
+          .join("\n");
+        if (parsedSubagent.threadId) {
+          tool.item.subagentThreadId = parsedSubagent.threadId;
+        }
+        tool.item.activity = {
+          status,
+          actions: [{ kind: "agent", label: `子 Agent · ${label}` }],
         };
       } else {
         tool.item.title = tool.title || tool.kind || "工具调用";

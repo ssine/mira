@@ -11,23 +11,81 @@ import (
 	"github.com/jackc/pgx/v5"
 )
 
+func antigravitySubagentTitle(role, typeName, nativeID string) string {
+	short := nativeID
+	if len(short) > 8 {
+		short = short[:8]
+	}
+	if r := strings.TrimSpace(role); r != "" {
+		return "子 Agent · " + r
+	}
+	if t := strings.TrimSpace(typeName); t != "" {
+		return "子 Agent · " + t + " (" + short + ")"
+	}
+	return "子 Agent · " + short
+}
+
+func (s *Service) listAntigravityChildren(ctx context.Context, parentID string) ([]conversationChild, error) {
+	rows, err := s.pool.Query(ctx, `SELECT thread_id::text,role,type_name,native_id::text FROM mira_agy_subagents WHERE parent_thread_id::text=$1 ORDER BY started_at,thread_id`, parentID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	children := []conversationChild{}
+	for rows.Next() {
+		var cid, role, typeName, nativeID string
+		if err = rows.Scan(&cid, &role, &typeName, &nativeID); err != nil {
+			return nil, err
+		}
+		t := antigravitySubagentTitle(role, typeName, nativeID)
+		children = append(children, conversationChild{ThreadID: cid, Title: &t})
+	}
+	return children, rows.Err()
+}
+
 func (s *Service) describeAntigravity(ctx context.Context, id string) (map[string]any, bool, error) {
 	var title, cwd string
 	var updated time.Time
 	var archived bool
 	err := s.pool.QueryRow(ctx, `SELECT title,cwd,updated_at,archived FROM mira_agy_sessions WHERE id::text=$1`, id).Scan(&title, &cwd, &updated, &archived)
+	if err == nil {
+		children, err := s.listAntigravityChildren(ctx, id)
+		if err != nil {
+			return nil, false, err
+		}
+		return map[string]any{"engine": "antigravity", "threadId": id, "sessionId": id, "generation": int64(1), "parentThreadId": nil, "title": title, "cwd": cwd, "archived": archived, "updatedAt": optionalTime(&updated), "complete": true, "children": children}, true, nil
+	}
+	if !errors.Is(err, pgx.ErrNoRows) {
+		return nil, false, err
+	}
+	var sessionID, nativeID, parentID, role, typeName string
+	err = s.pool.QueryRow(ctx, `SELECT sub.session_id::text,sub.native_id::text,sub.parent_thread_id::text,sub.role,sub.type_name,s.cwd,sub.updated_at,s.archived
+ FROM mira_agy_subagents sub JOIN mira_agy_sessions s ON s.id=sub.session_id WHERE sub.thread_id::text=$1`, id).Scan(
+		&sessionID, &nativeID, &parentID, &role, &typeName, &cwd, &updated, &archived,
+	)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, false, nil
 	}
 	if err != nil {
 		return nil, false, err
 	}
-	return map[string]any{"engine": "antigravity", "threadId": id, "sessionId": id, "generation": int64(1), "parentThreadId": nil, "title": title, "cwd": cwd, "archived": archived, "updatedAt": optionalTime(&updated), "complete": true, "children": []conversationChild{}}, true, nil
+	children, err := s.listAntigravityChildren(ctx, id)
+	if err != nil {
+		return nil, false, err
+	}
+	return map[string]any{
+		"engine": "antigravity", "threadId": id, "sessionId": sessionID, "subpath": "subagent/" + nativeID,
+		"generation": int64(1), "parentThreadId": parentID, "title": antigravitySubagentTitle(role, typeName, nativeID),
+		"cwd": cwd, "archived": archived, "updatedAt": optionalTime(&updated), "complete": true, "children": children,
+	}, true, nil
 }
 
 // The prose index groups adjacent text chunks. Tool events and terminal errors
 // come directly from the native stream and retain their individual sequence.
-func (s *Service) readAntigravityItems(ctx context.Context, id string, after int64, limit, toolLimit int) ([]conversationItem, *int64, error) {
+func (s *Service) readAntigravityItems(ctx context.Context, id, subpath string, after int64, limit, toolLimit int, includeTools bool) ([]conversationItem, *int64, error) {
+	if subpath != "" {
+		return s.readAntigravitySubagentItems(ctx, id, after, limit, toolLimit, includeTools)
+	}
 	if limit <= 0 {
 		limit = conversationMessagesDefault
 	}
@@ -279,7 +337,116 @@ func (s *Service) GetAntigravityTimeline(ctx context.Context, id string) (Result
 	if err = rows.Err(); err != nil {
 		return Result{}, err
 	}
-	return Result{Status: 200, Body: map[string]any{"engine": "antigravity", "rootThreadId": id, "lanes": []timelineLane{lane}, "delta": false, "partial": false, "truncated": false}}, nil
+	lanes := []timelineLane{lane}
+	subRows, err := s.pool.Query(ctx, `SELECT thread_id::text,parent_thread_id::text,role,type_name,native_id::text,status,started_at,updated_at
+ FROM mira_agy_subagents WHERE session_id=$1 ORDER BY started_at,thread_id`, id)
+	if err != nil {
+		return Result{}, err
+	}
+	for subRows.Next() {
+		var subID, parentID, role, typeName, nativeID, status string
+		var startedAt, updatedAt time.Time
+		if err = subRows.Scan(&subID, &parentID, &role, &typeName, &nativeID, &status, &startedAt, &updatedAt); err != nil {
+			subRows.Close()
+			return Result{}, err
+		}
+		t := antigravitySubagentTitle(role, typeName, nativeID)
+		p := parentID
+		startMs := startedAt.UnixMilli()
+		endMs := max(startMs, updatedAt.UnixMilli())
+		lanes = append(lanes, timelineLane{
+			ThreadID:       subID,
+			ParentThreadID: &p,
+			Title:          &t,
+			Turns:          []timelineTurn{{ID: subID, Start: startMs, End: endMs, Open: status == "running", Status: status}},
+			Tools:          []timelineTool{},
+			Messages:       []timelineMessage{},
+		})
+	}
+	subRows.Close()
+	if err = subRows.Err(); err != nil {
+		return Result{}, err
+	}
+	return Result{Status: 200, Body: map[string]any{"engine": "antigravity", "rootThreadId": id, "lanes": lanes, "delta": false, "partial": false, "truncated": false}}, nil
+}
+
+func (s *Service) readAntigravitySubagentItems(ctx context.Context, threadID string, after int64, limit, toolLimit int, includeTools bool) ([]conversationItem, *int64, error) {
+	if limit <= 0 {
+		limit = conversationMessagesDefault
+	}
+	limit = min(limit, conversationMessagesMax)
+	rows, err := s.pool.Query(ctx, `SELECT seq,payload::text,created_at FROM mira_agy_subagent_events WHERE thread_id::text=$1 AND seq>$2 ORDER BY seq LIMIT $3`, threadID, after, limit+1)
+	if err != nil {
+		return nil, nil, err
+	}
+	defer rows.Close()
+	items := []conversationItem{}
+	for rows.Next() {
+		var seq int64
+		var raw string
+		var at time.Time
+		if err = rows.Scan(&seq, &raw, &at); err != nil {
+			return nil, nil, err
+		}
+		var step struct {
+			Source    string `json:"source"`
+			Type      string `json:"type"`
+			Status    string `json:"status"`
+			Content   string `json:"content"`
+			ToolCalls []struct {
+				Name string          `json:"name"`
+				Args json.RawMessage `json:"args"`
+			} `json:"tool_calls"`
+		}
+		if json.Unmarshal([]byte(raw), &step) != nil {
+			continue
+		}
+		content := strings.ReplaceAll(step.Content, "\x00", "")
+		var produced []conversationItem
+		switch step.Type {
+		case "SYSTEM_MESSAGE", "USER_INPUT":
+			if strings.TrimSpace(content) != "" {
+				produced = append(produced, conversationItem{Seq: seq, Kind: "user", Text: content, RecordedAt: optionalTime(&at)})
+			}
+		case "PLANNER_RESPONSE":
+			if strings.TrimSpace(content) != "" {
+				produced = append(produced, conversationItem{Seq: seq, Kind: "assistant", Text: content, RecordedAt: optionalTime(&at)})
+			}
+			if includeTools {
+				for idx, tc := range step.ToolCalls {
+					input := strings.ReplaceAll(string(tc.Args), "\x00", "")
+					produced = append(produced, conversationItem{
+						Seq:        seq,
+						Kind:       "tool",
+						RecordedAt: optionalTime(&at),
+						Tool:       newConversationTool(fmt.Sprintf("step-%d-%d", seq, idx), tc.Name, "completed", input, nil, toolLimit),
+					})
+				}
+			}
+		default:
+			if includeTools && strings.TrimSpace(content) != "" {
+				status := "completed"
+				if strings.EqualFold(step.Status, "ERROR") {
+					status = "failed"
+				}
+				out := content
+				produced = append(produced, conversationItem{
+					Seq:        seq,
+					Kind:       "tool",
+					RecordedAt: optionalTime(&at),
+					Tool:       newConversationTool(fmt.Sprintf("step-%d", seq), step.Type, status, "", &out, toolLimit),
+				})
+			}
+		}
+		for _, item := range produced {
+			if len(items) == limit {
+				last := items[len(items)-1].Seq
+				return items, &last, nil
+			}
+			items = append(items, item)
+		}
+	}
+	return items, nil, rows.Err()
 }
 
 func antigravityCompactionText(trigger string, preTokens, postTokens int64) string {

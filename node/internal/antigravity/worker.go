@@ -122,6 +122,7 @@ type agyWorker struct {
 	activeModel          string
 	media                *mediaReader
 	compaction           *compactionReader
+	subagents            *subagentTracker
 	lastUsedTokens       int64
 	manualCompactPending int
 	titleText            string
@@ -224,6 +225,14 @@ func RunWorker(parentCtx context.Context, stdin io.Reader, stdout io.Writer) err
 	w.mu.Unlock()
 
 	w.stopChild()
+	w.mu.Lock()
+	st := w.subagents
+	w.mu.Unlock()
+	if st != nil {
+		sCtx, sCancel := context.WithTimeout(context.Background(), 15*time.Second)
+		st.stopAndFinalSync(sCtx)
+		sCancel()
+	}
 	if w.login != nil {
 		_ = w.login.Close()
 	}
@@ -624,6 +633,30 @@ func (w *agyWorker) receive(raw []byte) {
 				}
 				return
 			}
+			if updType == "tool_call" || updType == "tool_call_update" {
+				toolCallID, _ := update["toolCallId"].(string)
+				titleStr, _ := update["title"].(string)
+				w.mu.Lock()
+				st := w.subagents
+				w.mu.Unlock()
+				if st != nil && toolCallID != "" {
+					if st.isPrefixedChildToolCall(toolCallID) {
+						return
+					}
+					isInvoke := false
+					if updType == "tool_call" {
+						isInvoke = st.noteInvokeCall(toolCallID, titleStr, update["rawInput"])
+					} else {
+						if titleStr != "" && invokeToolNameRE.MatchString(strings.TrimSpace(titleStr)) {
+							st.noteInvokeCall(toolCallID, titleStr, update["rawInput"])
+						}
+						isInvoke = st.isInvokeCall(toolCallID)
+					}
+					if !isInvoke && st.isChildToolCall(toolCallID) {
+						return
+					}
+				}
+			}
 			if updType == "agent_message_chunk" || updType == "agent_thought_chunk" || updType == "tool_call" || updType == "tool_call_update" {
 				w.mu.Lock()
 				used := w.lastUsedTokens
@@ -652,27 +685,52 @@ func (w *agyWorker) receive(raw []byte) {
 				toolCallID, _ := update["toolCallId"].(string)
 				w.mu.Lock()
 				mr := w.media
+				st := w.subagents
 				w.mu.Unlock()
-				if (statusStr == "completed" || statusStr == "failed") && toolCallID != "" && !hasImageContent(update["content"]) && mr != nil {
-					if media := mr.forToolCall(toolCallID); len(media) > 0 {
-						newUpdate := map[string]any{}
+				var newUpdate map[string]any
+				ensureNewUpdate := func() map[string]any {
+					if newUpdate == nil {
+						newUpdate = map[string]any{}
 						for k, v := range update {
 							newUpdate[k] = v
 						}
+					}
+					return newUpdate
+				}
+				if (statusStr == "completed" || statusStr == "failed") && toolCallID != "" && !hasImageContent(update["content"]) && mr != nil {
+					if media := mr.forToolCall(toolCallID); len(media) > 0 {
+						nu := ensureNewUpdate()
 						existing, _ := update["content"].([]any)
 						combined := make([]any, 0, len(existing)+len(media))
 						combined = append(combined, existing...)
 						for _, m := range media {
 							combined = append(combined, m)
 						}
-						newUpdate["content"] = combined
-						newParams := map[string]any{}
-						for k, v := range params {
-							newParams[k] = v
-						}
-						newParams["update"] = newUpdate
-						params = newParams
+						nu["content"] = combined
 					}
+				}
+				if statusStr == "completed" && toolCallID != "" && st != nil && st.isInvokeCall(toolCallID) {
+					if childNativeID, childThreadID, role, typeName, ok := st.lookupSpawnedSubagent(toolCallID); ok {
+						nu := ensureNewUpdate()
+						nu["subagentNativeId"] = childNativeID
+						if childThreadID != "" {
+							nu["subagentThreadId"] = childThreadID
+						}
+						if role != "" {
+							nu["subagentRole"] = role
+						}
+						if typeName != "" {
+							nu["subagentTypeName"] = typeName
+						}
+					}
+				}
+				if newUpdate != nil {
+					newParams := map[string]any{}
+					for k, v := range params {
+						newParams[k] = v
+					}
+					newParams["update"] = newUpdate
+					params = newParams
 				}
 			}
 			ev := map[string]any{"type": "acp"}
@@ -1562,17 +1620,20 @@ func (w *agyWorker) run() error {
 
 	mr := newMediaReader(w.nativeDir, sid)
 	cr := newCompactionReader(w.nativeDir, sid)
+	st := newSubagentTracker(w.nativeDir, w.spec.Session, sid, w.store)
 	primedTokens := cr.prime()
 	w.mu.Lock()
 	w.activeModel = activeModel
 	w.media = mr
 	w.compaction = cr
+	w.subagents = st
 	if primedTokens > 0 && w.lastUsedTokens == 0 {
 		w.lastUsedTokens = primedTokens
 	}
 	w.recording = true
 	stoppedNow := w.stopping
 	w.mu.Unlock()
+	st.start(w.ctx)
 	if stoppedNow {
 		return errors.New("Turn cancelled before sampling")
 	}
@@ -1612,6 +1673,7 @@ func (w *agyWorker) run() error {
 	if err := w.waitEvents(); err != nil {
 		return err
 	}
+	st.stopAndFinalSync(w.ctx)
 	if w.login != nil {
 		_ = w.login.Sync()
 	}

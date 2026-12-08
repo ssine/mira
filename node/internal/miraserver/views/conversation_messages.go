@@ -66,7 +66,9 @@ func (service *Service) ReadConversationMessages(ctx context.Context, storeID, t
 	case options.Tools && engine == "codex":
 		items, next, err = service.readCodexItems(ctx, storeID, threadID, generation, after, options.Limit, options.ToolLimit)
 	case options.Tools && engine == "antigravity":
-		items, next, err = service.readAntigravityItems(ctx, threadID, after, options.Limit, options.ToolLimit)
+		items, next, err = service.readAntigravityItems(ctx, threadID, subpath, after, options.Limit, options.ToolLimit, true)
+	case !options.Tools && engine == "antigravity" && subpath != "":
+		items, next, err = service.readAntigravityItems(ctx, threadID, subpath, after, options.Limit, options.ToolLimit, false)
 	case options.Tools:
 		items, next, err = service.readClaudeItems(ctx, body["sessionId"].(string), subpath, after, options.Limit, options.ToolLimit)
 	default:

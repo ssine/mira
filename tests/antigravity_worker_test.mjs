@@ -35,3 +35,93 @@ test("Antigravity trace projection renders compaction token reduction and summar
   assert.equal(trace[1].body, "较早的上下文已自动压缩（200,400 → 14,200 tokens）。");
   assert.equal(trace[1].compactionSummary, "Summary: kept OAuth findings.");
 });
+
+test("Antigravity trace projects subagent transcript lines and root invoke_subagent cards", async () => {
+  const { antigravityTrace } = await import("../server/public/antigravity.js");
+  const rootRows = [
+    { seq: 1, turnId: "t1", payload: { type: "user", text: "Run parallel audits" }, createdAt: "2026-12-08T18:50:00Z" },
+    {
+      seq: 2,
+      turnId: "t1",
+      payload: {
+        type: "acp",
+        update: {
+          sessionUpdate: "tool_call",
+          toolCallId: "call_inv",
+          title: "Run invoke_subagent",
+          status: "in_progress",
+          rawInput: JSON.stringify({ Role: "Batch 1 Auditor", TypeName: "perf_auditor", Prompt: "Audit batch 1" }),
+        },
+      },
+      createdAt: "2026-12-08T18:50:01Z",
+    },
+    {
+      seq: 3,
+      turnId: "t1",
+      payload: {
+        type: "acp",
+        update: {
+          sessionUpdate: "tool_call_update",
+          toolCallId: "call_inv",
+          status: "completed",
+          subagentNativeId: "3ac66349-b188-47bb-bbce-caa62fbab5fa",
+          subagentThreadId: "99999999-1111-5111-8111-111111111111",
+          subagentRole: "Batch 1 Auditor",
+          subagentTypeName: "perf_auditor",
+        },
+      },
+      createdAt: "2026-12-08T18:50:02Z",
+    },
+  ];
+  const root = antigravityTrace(rootRows);
+  const inv = root.trace.find(i => i.kind === "tool");
+  assert.equal(inv?.title, "子 Agent · Batch 1 Auditor");
+  assert.equal(inv?.subagentThreadId, "99999999-1111-5111-8111-111111111111");
+  assert.equal(inv?.activity?.actions?.[0]?.kind, "agent");
+
+  const subRows = [
+    {
+      seq: 1,
+      payload: {
+        step_index: 0,
+        source: "SYSTEM",
+        type: "SYSTEM_MESSAGE",
+        status: "DONE",
+        created_at: "2026-12-08T18:50:00Z",
+        content: "The following is a <SYSTEM_MESSAGE>\n\n<SYSTEM_MESSAGE>\n[Message] timestamp=2026-12-08T18:50:00Z sender=parent content=Audit batch 1\n</SYSTEM_MESSAGE>",
+      },
+    },
+    {
+      seq: 2,
+      payload: {
+        step_index: 1,
+        source: "MODEL",
+        type: "PLANNER_RESPONSE",
+        status: "DONE",
+        created_at: "2026-12-08T18:50:01Z",
+        model: "gemini-4-neon-xhigh",
+        thinking: "Checking records",
+        content: "Running check",
+        tool_calls: [{ name: "run_command", args: { CommandLine: "echo ok", toolSummary: "Check batch" } }],
+      },
+    },
+    {
+      seq: 3,
+      payload: {
+        step_index: 2,
+        source: "MODEL",
+        type: "GENERIC",
+        status: "ERROR",
+        created_at: "2026-12-08T18:50:02Z",
+        content: "Command exited with code 1.",
+      },
+    },
+  ];
+  const sub = antigravityTrace(subRows, { child: true });
+  assert.deepEqual(sub.trace.map(i => i.kind), ["user", "reasoning", "assistant", "tool"]);
+  assert.equal(sub.trace[0].title, "父 Agent 派发");
+  assert.equal(sub.trace[0].body, "Audit batch 1");
+  assert.equal(sub.trace[3].title, "执行 · Check batch");
+  assert.equal(sub.trace[3].status, "failed");
+  assert.ok(sub.trace[3].body.includes("Command exited with code 1."));
+});

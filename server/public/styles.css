@@ -585,6 +585,8 @@ progress { width: 100%; accent-color: var(--accent); }
 .trace-card.user .trace-body { padding: 8px 12px; border-radius: 7px; background: var(--accent-soft); font: 14px/1.6 var(--font-ui); line-height: calc(1.6em + 1px); }
 .trace-card.user[data-steer-state] .trace-body { opacity: .65; }
 .trace-steer-state { margin-top: 3px; color: var(--muted); font: 12px/1.4 var(--font-ui); text-align: right; }
+.trace-subagent-link { display: inline-block; margin-top: 6px; color: var(--accent); font: 12px/1.4 var(--font-ui); text-decoration: none; }
+.trace-subagent-link:hover { text-decoration: underline; }
 .trace-card.question { padding: 10px 12px; border-left: 2px solid var(--accent); background: var(--surface); }
 .trace-card.question .trace-kind { color: var(--text); font-size: 13px; }
 .trace-card.question .trace-body { font: 14px/1.6 var(--font-ui); }

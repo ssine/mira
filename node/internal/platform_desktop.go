@@ -115,6 +115,7 @@ func (runtimeValue *capabilityRuntime) advertisedCapabilities(context.Context) m
 		"antigravitySessionCacheV1":       antigravity.Supported(),
 		"antigravitySessionCacheStatusV1": antigravity.Supported(),
 		"antigravityDeltaCheckpointV1":    antigravity.Supported(),
+		"antigravitySubagentsV1":          antigravity.Supported(),
 		"claudeRuntimeV1":            true,
 		"claudeSessionCacheV1":       true,
 		"claudeSessionCacheStatusV1": true,

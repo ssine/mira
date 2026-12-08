@@ -451,7 +451,8 @@ async function loadClaudeTranscript(threadId, options = {}) {
       // durable signals, so polling is only a fallback while it is connected.
       const behind = job.backlog || claudeLive?.threadId === threadId && claudeLive.durable > runtime.cursor;
       const live = claudeLive?.threadId === threadId && claudeLive.source.readyState === EventSource.OPEN;
-      const active = agent.activeTurns.has(threadId);
+      const active = agent.activeTurns.has(threadId) ||
+        Boolean(thread.subpath && (thread.activity?.state === "running" || agent.activeTurns.has(thread.sessionId)));
       claudePollTimer = setTimeout(() => {
         if (document.hidden) return;
         void loadClaudeTranscript(threadId, { poll: true }).catch(error => setConversationNotice(`连接暂时中断，恢复后会继续加载：${error.message}`, "error"));
@@ -571,6 +572,25 @@ function decorateClaudeCards(cards, result, forms, thread) {
     let note = card.querySelector(".trace-steer-state");
     if (steerNote && !note) card.append(note = element("div", "trace-steer-state"));
     if (note) { note.textContent = steerNote; note.hidden = !steerNote; }
+    let subLink = card.querySelector(".trace-subagent-link");
+    if (item.subagentThreadId) {
+      if (!subLink) {
+        subLink = element("a", "trace-subagent-link");
+        subLink.textContent = "打开子对话 →";
+        subLink.addEventListener("click", event => {
+          if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey || event.button !== 0) return;
+          event.preventDefault();
+          const targetId = subLink.dataset.subagentThreadId;
+          if (targetId) void selectAgentThread(targetId);
+        });
+        card.append(subLink);
+      }
+      subLink.dataset.subagentThreadId = item.subagentThreadId;
+      subLink.href = `/?thread=${encodeURIComponent(item.subagentThreadId)}`;
+      subLink.hidden = false;
+    } else if (subLink) {
+      subLink.hidden = true;
+    }
     const q = result.questions.get(item.questionId);
     if (q) {
       const form = forms.get(q.questionId) || claudeQuestionForm(q, thread.sessionId);
@@ -7128,9 +7148,21 @@ function threadPageFallback(view, key) {
 async function loadThreadPath(threadId, epoch) {
   if (isNativeEngine(engineOf(threadId))) {
     const child = agent.threads.find(t => t.threadId === threadId);
-    if (child?.subpath && !agent.threads.some(t => t.threadId === child.sessionId)) {
-      const root = await api(`/v1/claude/conversations/${child.sessionId}`);
-      if (epoch === agent.selectionEpoch) { acceptClaudeSummary(root); agent.subagentOpen.set(root.threadId, true); }
+    if (child?.subpath) {
+      const base = conversationPath(child.engine);
+      const seen = new Set([threadId]);
+      let nextParent = child.parentThreadId || child.sessionId;
+      while (nextParent && !seen.has(nextParent)) {
+        seen.add(nextParent);
+        let ancestor = agent.threads.find(t => t.threadId === nextParent);
+        if (!ancestor) {
+          ancestor = await api(`${base}/${encodeURIComponent(nextParent)}`);
+          if (epoch !== agent.selectionEpoch) return;
+          acceptClaudeSummary(ancestor);
+        }
+        agent.subagentOpen.set(ancestor.threadId, true);
+        nextParent = ancestor.parentThreadId || (ancestor.subpath ? ancestor.sessionId : null);
+      }
     }
     return;
   }

@@ -51,6 +51,8 @@ func runTestFixture(name string, args []string) {
 		fixtureFork()
 	case "google-turn":
 		fixtureGoogleTurn()
+	case "subagent":
+		fixtureSubagent()
 	default:
 		fmt.Fprintf(os.Stderr, "unknown TEST_AGY_FIXTURE: %s\n", name)
 		os.Exit(2)
@@ -488,6 +490,133 @@ func fixtureGoogleTurn() {
 				"sessionId": testNativeID,
 				"update":    map[string]any{"sessionUpdate": "agent_message_chunk", "content": map[string]any{"type": "text", "text": "Google ok"}},
 			}})
+			fixtureSend(map[string]any{"id": m["id"], "result": map[string]any{"stopReason": "end_turn"}})
+		}
+	}
+}
+
+func fixtureSubagent() {
+	root := filepath.Join(os.Getenv("HOME"), ".gemini", "antigravity-cli")
+	childID := os.Getenv("FIXTURE_CHILD_ID")
+	parentDBPath := filepath.Join(root, "conversations", testNativeID+".db")
+	childDBPath := filepath.Join(root, "conversations", childID+".db")
+	childLogDir := filepath.Join(root, "brain", childID, ".system_generated", "logs")
+
+	makeToolMeta := func(callID, toolName, argsJSON string) []byte {
+		inner := append(fixtureBField(1, []byte(callID)), fixtureBField(2, []byte(toolName))...)
+		if argsJSON != "" {
+			inner = append(inner, fixtureBField(3, []byte(argsJSON))...)
+		}
+		return fixtureBField(4, inner)
+	}
+	makeInvokePayload := func(role, typeName, spawnedID string) []byte {
+		kv1 := append(fixtureBField(1, []byte("Role")), fixtureBField(2, []byte(role))...)
+		kv2 := append(fixtureBField(1, []byte("TypeName")), fixtureBField(2, []byte(typeName))...)
+		outText := fmt.Sprintf("Created the following subagent:\n{\n  \"conversationId\":  \"%s\"\n}", spawnedID)
+		res := fixtureBField(2, fixtureBField(1, []byte(outText)))
+		inner := append(fixtureBField(1, kv1), fixtureBField(1, kv2)...)
+		inner = append(inner, res...)
+		return fixtureBField(140, inner)
+	}
+
+	var parentDB *sql.DB
+	scanner := bufio.NewScanner(os.Stdin)
+	for scanner.Scan() {
+		var m map[string]any
+		if json.Unmarshal(scanner.Bytes(), &m) != nil {
+			continue
+		}
+		switch m["method"] {
+		case "initialize":
+			fixtureSend(map[string]any{"id": m["id"], "result": map[string]any{"protocolVersion": 1, "agentInfo": map[string]any{"version": "1.5.25"}}})
+		case "authenticate":
+			fixtureSend(map[string]any{"id": m["id"], "result": map[string]any{}})
+		case "session/new":
+			_ = os.MkdirAll(filepath.Dir(parentDBPath), 0o700)
+			var err error
+			parentDB, err = sql.Open("sqlite", parentDBPath)
+			if err != nil {
+				os.Exit(2)
+			}
+			_, _ = parentDB.Exec("CREATE TABLE steps (idx INTEGER PRIMARY KEY, step_type INTEGER, status INTEGER, metadata BLOB, step_payload BLOB)")
+			fixtureSend(map[string]any{"id": m["id"], "result": map[string]any{"sessionId": testNativeID}})
+		case "session/prompt":
+			// 1. Parent runs invoke_subagent
+			invokeArgs := `{"Prompt":"Audit batch 1","Role":"Batch 1 Auditor","TypeName":"perf_auditor"}`
+			_, _ = parentDB.Exec("INSERT INTO steps VALUES(?,?,?,?,?)", 1, 132, 3, makeToolMeta("call_invoke_1", "invoke_subagent", invokeArgs), makeInvokePayload("Batch 1 Auditor", "perf_auditor", childID))
+			fixtureSend(map[string]any{"method": "session/update", "params": map[string]any{
+				"sessionId": testNativeID,
+				"update": map[string]any{
+					"sessionUpdate": "tool_call", "toolCallId": "call_invoke_1", "title": "Run invoke_subagent",
+					"rawInput": invokeArgs, "status": "in_progress",
+				},
+			}})
+			fixtureSend(map[string]any{"method": "session/update", "params": map[string]any{
+				"sessionId": testNativeID,
+				"update": map[string]any{
+					"sessionUpdate": "tool_call_update", "toolCallId": "call_invoke_1", "status": "completed",
+				},
+			}})
+
+			// 2. Child creates its own DB and transcript.jsonl, and leaks its run_command onto parent ACP stream!
+			childDB, err := sql.Open("sqlite", childDBPath)
+			if err != nil {
+				os.Exit(2)
+			}
+			_, _ = childDB.Exec("CREATE TABLE steps (idx INTEGER PRIMARY KEY, step_type INTEGER, status INTEGER, metadata BLOB, step_payload BLOB)")
+			_, _ = childDB.Exec("INSERT INTO steps VALUES(?,?,?,?,?)", 2, 132, 3, makeToolMeta("call_child_cmd", "run_command", `{"CommandLine":"echo hi"}`), []byte{})
+			_ = childDB.Close()
+
+			_ = os.MkdirAll(childLogDir, 0o700)
+			transcript := strings.Join([]string{
+				fmt.Sprintf(`{"step_index":0,"source":"SYSTEM","type":"SYSTEM_MESSAGE","status":"DONE","created_at":"2026-12-08T18:50:00Z","content":"The following is a <SYSTEM_MESSAGE>\n\n<SYSTEM_MESSAGE>\n[Message] timestamp=2026-12-08T18:50:00Z sender=%s content=Audit batch 1\n</SYSTEM_MESSAGE>"}`, testNativeID),
+				`{"step_index":1,"source":"MODEL","type":"PLANNER_RESPONSE","status":"DONE","created_at":"2026-12-08T18:50:01Z","model":"gemini-4-neon-xhigh","input_tokens":1000,"cache_read_tokens":500,"output_tokens":120,"thinking":"Inspecting batch 1","content":"Starting batch 1","tool_calls":[{"name":"run_command","args":{"CommandLine":"echo hi","toolSummary":"Echo hi"}}]}`,
+				`{"step_index":2,"source":"MODEL","type":"GENERIC","status":"DONE","created_at":"2026-12-08T18:50:02Z","content":"Command exited with code 0.\nhi"}`,
+				`{"step_index":3,"source":"MODEL","type":"PLANNER_RESPONSE","status":"DONE","created_at":"2026-12-08T18:50:03Z","model":"gemini-4-neon-xhigh","input_tokens":400,"cache_read_tokens":1200,"output_tokens":80,"content":"Batch 1 audit complete."}`,
+			}, "\n") + "\n"
+			_ = os.WriteFile(filepath.Join(childLogDir, "transcript.jsonl"), []byte(transcript), 0o600)
+
+			// Leaked child tool_call + tool_call_update on parent ACP stream (both unprefixed and <childId>:<callId> namespaced, including nested invoke_subagent): must all be filtered!
+			fixtureSend(map[string]any{"method": "session/update", "params": map[string]any{
+				"sessionId": testNativeID,
+				"update": map[string]any{
+					"sessionUpdate": "tool_call", "toolCallId": "call_child_cmd", "title": "echo hi", "status": "in_progress",
+				},
+			}})
+			fixtureSend(map[string]any{"method": "session/update", "params": map[string]any{
+				"sessionId": testNativeID,
+				"update": map[string]any{
+					"sessionUpdate": "tool_call_update", "toolCallId": "call_child_cmd", "status": "completed", "rawOutput": "hi",
+				},
+			}})
+			fixtureSend(map[string]any{"method": "session/update", "params": map[string]any{
+				"sessionId": testNativeID,
+				"update": map[string]any{
+					"sessionUpdate": "tool_call", "toolCallId": childID + ":call_child_prefixed", "title": "echo hi2", "status": "pending",
+				},
+			}})
+			fixtureSend(map[string]any{"method": "session/update", "params": map[string]any{
+				"sessionId": testNativeID,
+				"update": map[string]any{
+					"sessionUpdate": "tool_call", "toolCallId": childID + ":call_child_nested_invoke", "title": "Run invoke_subagent", "status": "in_progress",
+				},
+			}})
+
+			// 3. Parent executes its own tool call: must NOT be filtered!
+			_, _ = parentDB.Exec("INSERT INTO steps VALUES(?,?,?,?,?)", 2, 132, 3, makeToolMeta("call_parent_ok", "read_file", `{"Path":"/tmp/a"}`), []byte{})
+			fixtureSend(map[string]any{"method": "session/update", "params": map[string]any{
+				"sessionId": testNativeID,
+				"update": map[string]any{
+					"sessionUpdate": "tool_call", "toolCallId": "call_parent_ok", "title": "Read /tmp/a", "status": "completed",
+				},
+			}})
+			fixtureSend(map[string]any{"method": "session/update", "params": map[string]any{
+				"sessionId": testNativeID,
+				"update": map[string]any{
+					"sessionUpdate": "agent_message_chunk", "content": map[string]any{"type": "text", "text": "Merged subagent findings."},
+				},
+			}})
+			_ = parentDB.Close()
 			fixtureSend(map[string]any{"id": m["id"], "result": map[string]any{"stopReason": "end_turn"}})
 		}
 	}
@@ -1634,5 +1763,155 @@ func TestStorageDeltaChainLocalCacheDirtyRecoveryLegacyAndSymlink(t *testing.T) 
 	_ = os.Symlink("/etc/hosts", filepath.Join(badDir, "conversations", nativeID+".db"))
 	if _, err := saveCheckpoint(ctx, makeStore(turn1, ""), badDir, root, nativeID, "1.5.25", false, nil); err == nil || !strings.Contains(err.Error(), "Unexpected symlink in native conversation") {
 		t.Fatalf("expected symlink rejection error, got %v", err)
+	}
+}
+
+func TestWorkerMirrorsSubagentsFiltersChildToolsAndEnrichesInvoke(t *testing.T) {
+	sessionID := "99999999-1111-4111-8111-111111111111"
+	childID := "3ac66349-b188-47bb-bbce-caa62fbab5fa"
+	t.Setenv("TEST_AGY_FIXTURE", "subagent")
+	t.Setenv("FIXTURE_CHILD_ID", childID)
+
+	dir := t.TempDir()
+	var mu sync.Mutex
+	var events []map[string]any
+	var subBatches []subagentSyncBatch
+	var uploadedParts [][]byte
+	var finish map[string]any
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		raw, _ := io.ReadAll(r.Body)
+		_, suffix, _ := strings.Cut(r.URL.Path, "/storage/turn/")
+		var body any = map[string]any{}
+		switch {
+		case suffix == "base":
+			body = nil
+		case strings.HasPrefix(suffix, "events/"):
+			var ev map[string]any
+			_ = json.Unmarshal(raw, &ev)
+			mu.Lock()
+			events = append(events, ev)
+			mu.Unlock()
+		case suffix == "subagents":
+			var batch subagentSyncBatch
+			_ = json.Unmarshal(raw, &batch)
+			mu.Lock()
+			subBatches = append(subBatches, batch)
+			mu.Unlock()
+			body = map[string]any{"ok": true}
+		case strings.HasPrefix(suffix, "parts/"):
+			mu.Lock()
+			uploadedParts = append(uploadedParts, append([]byte(nil), raw...))
+			mu.Unlock()
+		case suffix == "finish":
+			mu.Lock()
+			_ = json.Unmarshal(raw, &finish)
+			mu.Unlock()
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(body)
+	}))
+	defer srv.Close()
+
+	inW, _, done := runWorkerInProcess(t, map[string]any{
+		"action":     "start",
+		"dir":        dir,
+		"cwd":        dir,
+		"binary":     testSelfBinary(t),
+		"session":    sessionID,
+		"turn":       "turn",
+		"endpoint":   srv.URL,
+		"credential": "fixture-only",
+		"config":     map[string]any{"authType": "api_key", "apiKey": "fixture-only"},
+		"text":       "Run subagent",
+	})
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+	_ = inW.Close()
+
+	if str(finish, "error") != "" {
+		t.Fatalf("unexpected finish error: %v", finish)
+	}
+
+	var sawParentTool, sawChildTool bool
+	var invokeUpdate map[string]any
+	for _, ev := range events {
+		upd, _ := ev["update"].(map[string]any)
+		if upd == nil {
+			continue
+		}
+		tcID := str(upd, "toolCallId")
+		if tcID == "call_child_cmd" || tcID == childID+":call_child_prefixed" || tcID == childID+":call_child_nested_invoke" {
+			sawChildTool = true
+		}
+		if tcID == "call_parent_ok" {
+			sawParentTool = true
+		}
+		if tcID == "call_invoke_1" && str(upd, "sessionUpdate") == "tool_call_update" {
+			invokeUpdate = upd
+		}
+	}
+	if sawChildTool {
+		t.Fatal("leaked child subagent tool_call must be filtered from parent events")
+	}
+	if !sawParentTool {
+		t.Fatal("parent's own tool_call must be preserved")
+	}
+	wantThreadID := subagentThreadID(sessionID, childID)
+	if invokeUpdate == nil ||
+		str(invokeUpdate, "subagentNativeId") != childID ||
+		str(invokeUpdate, "subagentThreadId") != wantThreadID ||
+		str(invokeUpdate, "subagentRole") != "Batch 1 Auditor" ||
+		str(invokeUpdate, "subagentTypeName") != "perf_auditor" {
+		t.Fatalf("invoke_subagent update was not enriched properly: %#v", invokeUpdate)
+	}
+
+	seenSteps := map[int64]bool{}
+	var gotRole, gotType, gotModel, gotParent string
+	for _, batch := range subBatches {
+		if batch.RootNativeID != testNativeID {
+			t.Fatalf("unexpected rootNativeId: %q", batch.RootNativeID)
+		}
+		for _, sub := range batch.Subagents {
+			if sub.NativeID != childID {
+				continue
+			}
+			if sub.Role != "" {
+				gotRole = sub.Role
+			}
+			if sub.TypeName != "" {
+				gotType = sub.TypeName
+			}
+			if sub.Model != "" {
+				gotModel = sub.Model
+			}
+			if sub.ParentNativeID != "" {
+				gotParent = sub.ParentNativeID
+			}
+			for _, ev := range sub.Events {
+				seenSteps[ev.StepIndex] = true
+			}
+		}
+	}
+	if gotRole != "Batch 1 Auditor" || gotType != "perf_auditor" || gotModel != "gemini-4-neon-xhigh" || gotParent != testNativeID {
+		t.Fatalf("unexpected mirrored subagent metadata: role=%q type=%q model=%q parent=%q", gotRole, gotType, gotModel, gotParent)
+	}
+	for _, idx := range []int64{0, 1, 2, 3} {
+		if !seenSteps[idx] {
+			t.Fatalf("missing mirrored subagent step %d (seen=%v)", idx, seenSteps)
+		}
+	}
+
+	// Confirm checkpoint packed conversations/*.db without brain/.
+	packed, err := decompressKeyframe(bytes.Join(uploadedParts, nil))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Contains(packed, []byte("conversations/"+childID+".db")) {
+		t.Fatal("checkpoint should retain child native SQLite DB")
+	}
+	if bytes.Contains(packed, []byte("brain/")) {
+		t.Fatal("checkpoint must never include brain/")
 	}
 }

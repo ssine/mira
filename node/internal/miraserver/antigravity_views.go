@@ -439,22 +439,49 @@ func (s *Server) agyUsageFields(ctx context.Context, sessionID, sessionModel str
 	if err != nil {
 		return nil, err
 	}
-	total := m.sessionTotals.tokenUsageMap()
-	est := m.sessionTotals.estimateMap()
+	return s.agyUsageRollup(ctx, sessionID, sessionModel, forked, &m.sessionTotals)
+}
+
+func (s *Server) agyUsageRollup(ctx context.Context, sessionID, sessionModel string, forked bool, selfTotals *agyCostTotals) (map[string]any, error) {
+	_, subCount, err := s.agySubagentCount(ctx, sessionID)
+	if err != nil {
+		return nil, err
+	}
+	selfUsage := selfTotals.tokenUsageMap()
+	totalTotals := selfTotals
+	var subTotals *agyCostTotals
+	if subCount > 0 {
+		subTotals, err = s.agySubagentEventTotals(ctx, "session_id=$1", sessionID, sessionModel)
+		if err != nil {
+			return nil, err
+		}
+		totalTotals = agyCombineTotals(selfTotals, subTotals)
+	}
+	totalUsage := totalTotals.tokenUsageMap()
+	est := totalTotals.estimateMap()
 	scope := "antigravity_session"
 	if forked {
 		scope = "fork"
 		est["scope"] = "fork"
 	}
+	summary := map[string]any{
+		"total":             totalUsage,
+		"self":              selfUsage,
+		"includesSubagents": subCount > 0,
+		"subagentCount":     subCount,
+		"scope":             scope,
+	}
+	if subCount > 0 {
+		est["includesSubagents"] = true
+		est["subagentCount"] = subCount
+		est["selfAmount"] = agyTotalDollars(selfTotals)
+		est["subagentAmount"] = agyTotalDollars(subTotals)
+		summary["subagents"] = subTotals.tokenUsageMap()
+	}
 	return map[string]any{
-		"costEstimate": est,
-		"tokenUsage":   total,
-		"tokenUsageSummary": map[string]any{
-			"total":             total,
-			"self":              total,
-			"includesSubagents": false,
-			"scope":             scope,
-		},
+		"costEstimate":      est,
+		"tokenUsage":        totalUsage,
+		"tokenUsageSummary": summary,
 	}, nil
 }
 
@@ -584,25 +611,17 @@ func (s *Server) agyCosts(ctx context.Context, w http.ResponseWriter, r *http.Re
 			estimates[tid] = est
 		}
 	}
-	total := m.sessionTotals.tokenUsageMap()
-	sessionEst := m.sessionTotals.estimateMap()
-	scope := "antigravity_session"
-	if forked {
-		scope = "fork"
-		sessionEst["scope"] = "fork"
+	rollup, err := s.agyUsageRollup(ctx, id, sessionModel, forked, &m.sessionTotals)
+	if err != nil {
+		return err
 	}
 	return writeJSON(w, 200, map[string]any{
 		"generation":        1,
 		"turnCostEstimates": estimates,
 		"turnTimings":       timings,
-		"costEstimate":      sessionEst,
-		"tokenUsage":        total,
-		"tokenUsageSummary": map[string]any{
-			"total":             total,
-			"self":              total,
-			"includesSubagents": false,
-			"scope":             scope,
-		},
+		"costEstimate":      rollup["costEstimate"],
+		"tokenUsage":        rollup["tokenUsage"],
+		"tokenUsageSummary": rollup["tokenUsageSummary"],
 	})
 }
 

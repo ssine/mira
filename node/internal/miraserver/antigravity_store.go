@@ -280,6 +280,19 @@ func (s *Server) agyStorage(ctx context.Context, w http.ResponseWriter, r *http.
 			if err = agyAppendEvent(ctx, tx, id, turn, parts[2], data); err != nil {
 				return err
 			}
+		case op == "subagents" && len(parts) == 2 && r.Method == "POST":
+			data, e := agyBody(r, 8<<20)
+			if e != nil {
+				return e
+			}
+			threads, e := agyStoreSubagents(ctx, tx, id, turn, data)
+			if e != nil {
+				return e
+			}
+			if err = tx.Commit(ctx); err != nil {
+				return err
+			}
+			return writeJSON(w, 200, map[string]any{"ok": true, "threads": threads})
 		default:
 			return claudeError(404, "Unknown Antigravity storage operation")
 		}
@@ -445,6 +458,9 @@ func (s *Server) agyFinish(ctx context.Context, tx pgx.Tx, id, turn, baseTurn st
 	}
 	_, err = tx.Exec(ctx, `UPDATE mira_agy_sessions SET active_turn=NULL WHERE id=$1`, id)
 	if err != nil {
+		return err
+	}
+	if err = agySettleSubagents(ctx, tx, id, status); err != nil {
 		return err
 	}
 	ev, _ := json.Marshal(map[string]any{"type": "finished", "status": status, "error": c.Error})

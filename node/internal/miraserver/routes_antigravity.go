@@ -104,7 +104,7 @@ func (s *Server) routeAntigravity(ctx context.Context, w http.ResponseWriter, r 
 			return s.agyList(ctx, w, r)
 		}
 		if len(p) == 2 && claudeUUID(p[1]) {
-			v, e := s.agySession(ctx, p[1])
+			v, e := s.agyConversation(ctx, p[1])
 			if e != nil {
 				return e
 			}
@@ -204,6 +204,12 @@ func (s *Server) routeAntigravity(ctx context.Context, w http.ResponseWriter, r 
 		}
 		if p[2] == "events" && r.Method == "GET" {
 			return s.agyEvents(ctx, w, r, id)
+		}
+		if p[2] == "history" && r.Method == "GET" {
+			return s.agySubagentHistory(ctx, w, r, id)
+		}
+		if p[2] == "children" && r.Method == "GET" {
+			return s.agySubagentChildren(ctx, w, id)
 		}
 		if r.Method == "POST" {
 			if p[2] == "turns" {
@@ -537,15 +543,15 @@ func (s *Server) agyControl(ctx context.Context, w http.ResponseWriter, r *http.
 	return writeJSON(w, 200, v)
 }
 
-const agySummary = `SELECT id::text,node_id::text,account_id::text,cwd,title,model,effort,archived,active_turn::text,next_seq-1,read_seq,latest_prose,COALESCE((SELECT execution_known FROM mira_agy_turns t WHERE t.id=active_turn),false),created_at,updated_at,forked_from_session_id::text,forked_from_turn_id::text FROM mira_agy_sessions `
+const agySummary = `SELECT id::text,node_id::text,account_id::text,cwd,title,model,effort,archived,active_turn::text,next_seq-1,read_seq,latest_prose,COALESCE((SELECT execution_known FROM mira_agy_turns t WHERE t.id=active_turn),false),created_at,updated_at,forked_from_session_id::text,forked_from_turn_id::text,COALESCE((SELECT count(*) FROM mira_agy_subagents sub WHERE sub.parent_thread_id=mira_agy_sessions.id),0),COALESCE((SELECT count(*) FROM mira_agy_subagents sub WHERE sub.session_id=mira_agy_sessions.id),0) FROM mira_agy_sessions `
 
 func (s *Server) agyReadSummary(row pgx.Row) (map[string]any, error) {
 	var id, node, acct, cwd, title, model, effort string
 	var archived, known bool
 	var active, forkedFromSession, forkedFromTurn *string
-	var count, read, latest int64
+	var count, read, latest, childCount, subagentCount int64
 	var created, updated time.Time
-	err := row.Scan(&id, &node, &acct, &cwd, &title, &model, &effort, &archived, &active, &count, &read, &latest, &known, &created, &updated, &forkedFromSession, &forkedFromTurn)
+	err := row.Scan(&id, &node, &acct, &cwd, &title, &model, &effort, &archived, &active, &count, &read, &latest, &known, &created, &updated, &forkedFromSession, &forkedFromTurn, &childCount, &subagentCount)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, claudeError(404, "Antigravity session not found")
 	}
@@ -559,10 +565,21 @@ func (s *Server) agyReadSummary(row pgx.Row) (map[string]any, error) {
 			state = "running"
 		}
 	}
-	return map[string]any{"engine": agyEngine, "threadId": id, "sessionId": id, "nodeId": node, "runtimeNodeId": node, "sourceNodeId": node, "nodeAccountId": acct, "cwd": cwd, "title": title, "model": model, "reasoningEffort": effort, "generation": 1, "itemCount": count, "readState": agyReadState(read, latest), "listRoot": true, "archived": archived, "activeTurn": active, "forkedFromSessionId": forkedFromSession, "forkedFromTurnId": forkedFromTurn, "createdAt": created, "updatedAt": updated, "activity": map[string]any{"state": state, "turnId": active, "itemCount": count, "generation": 1}}, nil
+	return map[string]any{"engine": agyEngine, "threadId": id, "sessionId": id, "nodeId": node, "runtimeNodeId": node, "sourceNodeId": node, "nodeAccountId": acct, "cwd": cwd, "title": title, "model": model, "reasoningEffort": effort, "generation": 1, "itemCount": count, "readState": agyReadState(read, latest), "listRoot": true, "archived": archived, "activeTurn": active, "forkedFromSessionId": forkedFromSession, "forkedFromTurnId": forkedFromTurn, "childCount": childCount, "descendantCount": subagentCount, "subagentCount": subagentCount, "hasSubagents": subagentCount > 0, "createdAt": created, "updatedAt": updated, "activity": map[string]any{"state": state, "turnId": active, "itemCount": count, "generation": 1}}, nil
 }
 func (s *Server) agySessionBase(ctx context.Context, id string) (map[string]any, error) {
 	return s.agyReadSummary(s.pool.QueryRow(ctx, agySummary+"WHERE id=$1", id))
+}
+func (s *Server) agyConversation(ctx context.Context, id string) (map[string]any, error) {
+	v, err := s.agySession(ctx, id)
+	if err == nil {
+		return v, nil
+	}
+	var httpErr *HTTPError
+	if errors.As(err, &httpErr) && httpErr.Status == 404 {
+		return s.agySubagentSummary(ctx, id, true)
+	}
+	return nil, err
 }
 func (s *Server) agySession(ctx context.Context, id string) (map[string]any, error) {
 	session, err := s.agySessionBase(ctx, id)
@@ -586,7 +603,7 @@ func (s *Server) agyList(ctx context.Context, w http.ResponseWriter, r *http.Req
 	data := []map[string]any{}
 	projects := []map[string]any{}
 	if q.Get("view") == "children" {
-		return writeJSON(w, 200, map[string]any{"data": data, "nextCursor": nil})
+		return s.agyListChildren(ctx, w, r)
 	}
 	var pair []string
 	if project != "" && (json.Unmarshal([]byte(project), &pair) != nil || len(pair) != 2) {

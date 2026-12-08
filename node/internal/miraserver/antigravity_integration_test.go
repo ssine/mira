@@ -885,3 +885,204 @@ func TestAntigravityDeltaChainFailureCleanupAndCacheEndpoints(t *testing.T) {
 		t.Fatalf("expected unloaded when disabled, got %+v", disabled)
 	}
 }
+
+func TestAntigravitySubagentsStorageViewsCostsAndCLI(t *testing.T) {
+	f := newClaudeFixture(t)
+	ctx := context.Background()
+	exec := func(q string, args ...any) {
+		t.Helper()
+		if _, err := f.server.pool.Exec(ctx, q, args...); err != nil {
+			t.Fatal(err)
+		}
+	}
+	acct := uuidClaude()
+	sessID := uuidClaude()
+	turnID := uuidClaude()
+	rootNative := uuidClaude()
+	childNative := uuidClaude()
+	grandNative := uuidClaude()
+
+	exec("UPDATE codex_nodes SET capabilities = capabilities || '{\"antigravityRuntimeV1\":true,\"antigravitySubagentsV1\":true}'::jsonb WHERE node_id=$1", f.nodeID)
+	exec("INSERT INTO mira_agy_accounts(node_account_id,node_id,name,auth_type,configured,enabled) VALUES($1,$2,'Sub','api_key',true,true)", acct, f.nodeID)
+	exec("INSERT INTO mira_agy_sessions(id,creation_digest,node_id,account_id,cwd,title,model) VALUES($1,'',$2,$3,'/tmp','Root With Subagents','gemini-4-neon-xhigh')", sessID, f.nodeID, acct)
+	exec("INSERT INTO mira_agy_turns(id,session_id,node_id,account_id,runtime_id,request_digest) VALUES($1,$2,$3,$4,'rt','')", turnID, sessID, f.nodeID, acct)
+	exec("UPDATE mira_agy_sessions SET active_turn=$2 WHERE id=$1", sessID, turnID)
+
+	nodeHeaders := map[string]string{"Authorization": "Bearer " + f.token}
+	shaHex := func(s string) string { h := sha256.Sum256([]byte(s)); return hex.EncodeToString(h[:]) }
+	manifestHex := func(raw []byte) string { return shaHex(shaHex(string(raw)) + "\n") }
+
+	// Parent turn result usage.
+	evBody, _ := json.Marshal(map[string]any{
+		"type":  "result",
+		"model": "gemini-4-neon-xhigh",
+		"result": map[string]any{
+			"stopReason": "end_turn",
+			"usage":      map[string]any{"inputTokens": 1000, "cachedReadTokens": 0, "outputTokens": 200},
+		},
+	})
+	if st, body := f.request("POST", "/v1/antigravity/storage/"+turnID+"/events/"+uuidClaude(), string(evBody), nodeHeaders); st != 200 {
+		t.Fatalf("append parent result: %d %s", st, body)
+	}
+
+	// Upload depth-1 child + depth-2 nested grandchild via POST /storage/{turn}/subagents.
+	batchPayload, _ := json.Marshal(map[string]any{
+		"rootNativeId": rootNative,
+		"subagents": []map[string]any{
+			{
+				"nativeId":       childNative,
+				"parentNativeId": rootNative,
+				"role":           "Batch 1 Auditor",
+				"typeName":       "perf_auditor",
+				"model":          "gemini-4-neon-xhigh",
+				"status":         "running",
+				"startedAt":      "2026-12-08T18:50:00Z",
+				"updatedAt":      "2026-12-08T18:50:05Z",
+				"events": []map[string]any{
+					{
+						"stepIndex": 0, "status": "DONE", "createdAt": "2026-12-08T18:50:00Z",
+						"payload": map[string]any{"step_index": 0, "source": "SYSTEM", "type": "SYSTEM_MESSAGE", "status": "DONE", "content": "Audit batch 1"},
+					},
+					{
+						"stepIndex": 1, "status": "DONE", "createdAt": "2026-12-08T18:50:02Z",
+						"payload": map[string]any{
+							"step_index": 1, "source": "MODEL", "type": "PLANNER_RESPONSE", "status": "DONE",
+							"model": "gemini-4-neon-xhigh", "input_tokens": 5000, "cache_read_tokens": 2000, "output_tokens": 400,
+							"thinking": "Analyzing batch 1", "content": "Batch 1 done.",
+							"tool_calls": []map[string]any{{"name": "run_command", "args": map[string]any{"CommandLine": "echo ok"}}},
+						},
+					},
+					{
+						"stepIndex": 2, "status": "DONE", "createdAt": "2026-12-08T18:50:03Z",
+						"payload": map[string]any{"step_index": 2, "source": "MODEL", "type": "GENERIC", "status": "DONE", "content": "ok"},
+					},
+				},
+			},
+			{
+				"nativeId":       grandNative,
+				"parentNativeId": childNative,
+				"role":           "Leaf Helper",
+				"typeName":       "research",
+				"model":          "gemini-3.6-flash",
+				"status":         "running",
+				"startedAt":      "2026-12-08T18:50:01Z",
+				"updatedAt":      "2026-12-08T18:50:04Z",
+				"events": []map[string]any{
+					{
+						"stepIndex": 0, "status": "DONE", "createdAt": "2026-12-08T18:50:01Z",
+						"payload": map[string]any{
+							"step_index": 0, "source": "MODEL", "type": "PLANNER_RESPONSE", "status": "DONE",
+							"model": "gemini-3.6-flash", "input_tokens": 3000, "cache_read_tokens": 0, "output_tokens": 100,
+							"content": "Leaf result",
+						},
+					},
+				},
+			},
+		},
+	})
+	st, body := f.request("POST", "/v1/antigravity/storage/"+turnID+"/subagents", string(batchPayload), nodeHeaders)
+	if st != 200 {
+		t.Fatalf("upload subagents: %d %s", st, body)
+	}
+	// Idempotent retry must succeed and not double-count tokens.
+	if st, body := f.request("POST", "/v1/antigravity/storage/"+turnID+"/subagents", string(batchPayload), nodeHeaders); st != 200 {
+		t.Fatalf("retry subagents: %d %s", st, body)
+	}
+
+	// Finish turn -> running subagents must settle to completed.
+	wire := []byte("checkpoint-bytes")
+	if st, b := f.request("PUT", "/v1/antigravity/storage/"+turnID+"/parts/0", string(wire), nodeHeaders); st != 200 {
+		t.Fatalf("put part: %d %s", st, b)
+	}
+	finBody, _ := json.Marshal(map[string]any{
+		"nativeId": rootNative, "version": "1.5.25", "chunks": 1, "bytes": len(wire),
+		"hash": manifestHex(wire), "format": agyFormatZstdV2, "contentSha256": shaHex("packed"), "interrupted": false,
+	})
+	if st, b := f.request("POST", "/v1/antigravity/storage/"+turnID+"/finish", string(finBody), nodeHeaders); st != 200 {
+		t.Fatalf("finish: %d %s", st, b)
+	}
+
+	childThreadID := agySubagentThreadID(sessID, childNative)
+	grandThreadID := agySubagentThreadID(sessID, grandNative)
+
+	// Root conversation summary reports counts and subagent cost/usage rollup.
+	rootSummary := f.call("GET", "/v1/antigravity/conversations/"+sessID, nil)
+	if int(rootSummary["childCount"].(float64)) != 1 || int(rootSummary["subagentCount"].(float64)) != 2 || rootSummary["hasSubagents"] != true {
+		t.Fatalf("unexpected root subagent counts: %+v", rootSummary)
+	}
+	usageSum := rootSummary["tokenUsageSummary"].(map[string]any)
+	if usageSum["includesSubagents"] != true || int(usageSum["subagentCount"].(float64)) != 2 {
+		t.Fatalf("unexpected root tokenUsageSummary: %+v", usageSum)
+	}
+	subUsage := usageSum["subagents"].(map[string]any)
+	// child: 5000+2000=7000 in, 2000 cached, 400 out; grand: 3000 in, 0 cached, 100 out -> 10000 in, 2000 cached, 500 out
+	if int(subUsage["inputTokens"].(float64)) != 10000 || int(subUsage["cachedInputTokens"].(float64)) != 2000 || int(subUsage["outputTokens"].(float64)) != 500 {
+		t.Fatalf("unexpected subagent token rollup: %+v", subUsage)
+	}
+	costEst := rootSummary["costEstimate"].(map[string]any)
+	if costEst["includesSubagents"] != true || costEst["subagentAmount"].(float64) <= 0 || costEst["selfAmount"].(float64) <= 0 {
+		t.Fatalf("unexpected root costEstimate with subagents: %+v", costEst)
+	}
+
+	// Sidebar view=children for root returns depth-1 child; for child returns depth-2 grandchild.
+	rootChildren := f.call("GET", "/v1/antigravity/conversations?view=children&parentThreadId="+sessID, nil)
+	list := rootChildren["data"].([]any)
+	if len(list) != 1 {
+		t.Fatalf("expected 1 direct child, got %d: %+v", len(list), list)
+	}
+	childItem := list[0].(map[string]any)
+	if childItem["threadId"] != childThreadID || childItem["subpath"] != "subagent/"+childNative ||
+		childItem["title"] != "子 Agent · Batch 1 Auditor" || childItem["status"] != "completed" ||
+		int(childItem["childCount"].(float64)) != 1 {
+		t.Fatalf("unexpected depth-1 child item: %+v", childItem)
+	}
+	nestedChildren := f.call("GET", "/v1/antigravity/conversations?view=children&parentThreadId="+childThreadID, nil)
+	nestedList := nestedChildren["data"].([]any)
+	if len(nestedList) != 1 || nestedList[0].(map[string]any)["threadId"] != grandThreadID {
+		t.Fatalf("expected depth-2 grandchild %s, got %+v", grandThreadID, nestedList)
+	}
+
+	// Direct child conversation summary and history endpoint.
+	childDetail := f.call("GET", "/v1/antigravity/conversations/"+childThreadID, nil)
+	if childDetail["parentThreadId"] != sessID || childDetail["costEstimate"].(map[string]any)["amount"].(float64) <= 0 {
+		t.Fatalf("unexpected child detail: %+v", childDetail)
+	}
+	hist := f.call("GET", "/v1/antigravity/sessions/"+sessID+"/history?subpath=subagent/"+childNative+"&view=transcript&before=0", nil)
+	if len(hist["data"].([]any)) != 3 {
+		t.Fatalf("expected 3 subagent history events, got %+v", hist)
+	}
+
+	// CLI / views integration: root lists children, child reads prose & tools, timeline has lanes.
+	vs := views.New(f.server.pool)
+	rootView, err := vs.ReadConversationMessages(ctx, "", sessID, views.MessagesOptions{Tools: true})
+	if err != nil || rootView.Status != 200 {
+		t.Fatalf("root CLI view: %v %+v", err, rootView)
+	}
+	rootViewRaw, _ := json.Marshal(rootView.Body)
+	if !strings.Contains(string(rootViewRaw), childThreadID) {
+		t.Fatalf("root CLI view missing child %s: %s", childThreadID, rootViewRaw)
+	}
+	childView, err := vs.ReadConversationMessages(ctx, "", childThreadID, views.MessagesOptions{Tools: true})
+	if err != nil || childView.Status != 200 {
+		t.Fatalf("child CLI view: %v %+v", err, childView)
+	}
+	childViewRaw, _ := json.Marshal(childView.Body)
+	if !strings.Contains(string(childViewRaw), "Batch 1 done.") || !strings.Contains(string(childViewRaw), "run_command") {
+		t.Fatalf("child CLI view missing expected content: %s", childViewRaw)
+	}
+	childProse, err := vs.ReadConversationMessages(ctx, "", childThreadID, views.MessagesOptions{Tools: false})
+	if err != nil || childProse.Status != 200 {
+		t.Fatalf("child prose CLI view: %v %+v", err, childProse)
+	}
+	if !strings.Contains(fmt.Sprint(childProse.Body), "Batch 1 done.") {
+		t.Fatalf("child prose view missing assistant text: %+v", childProse.Body)
+	}
+	tl, err := vs.GetAntigravityTimeline(ctx, sessID)
+	if err != nil || tl.Status != 200 {
+		t.Fatalf("timeline: %v %+v", err, tl)
+	}
+	tlRaw, _ := json.Marshal(tl.Body)
+	if !strings.Contains(string(tlRaw), childThreadID) || !strings.Contains(string(tlRaw), grandThreadID) {
+		t.Fatalf("timeline missing subagent lanes: %s", tlRaw)
+	}
+}
