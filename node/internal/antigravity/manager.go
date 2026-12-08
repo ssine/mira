@@ -43,10 +43,12 @@ type process struct {
 	done    chan struct{}
 }
 type Manager struct {
-	mu                                                        sync.Mutex
-	cacheMu                                                   sync.Mutex
-	root, accounts, runtimeID, binary, worker, state, problem string
-	cancel                                                    context.CancelFunc
+	mu                                                sync.Mutex
+	cacheMu                                           sync.Mutex
+	root, accounts, runtimeID, binary, state, problem string
+	workerExe                                         string
+	workerArgs                                        []string
+	cancel                                            context.CancelFunc
 	ctx                                                       context.Context
 	lastPrepare                                               time.Time
 	preparation                                               chan struct{}
@@ -124,7 +126,7 @@ func (m *Manager) prepareLocked() {
 		defer m.wg.Done()
 		ctx, cancel := context.WithTimeout(m.ctx, 10*time.Minute)
 		defer cancel()
-		bin, worker, e := m.install(ctx)
+		bin, e := m.install(ctx)
 		m.mu.Lock()
 		defer m.mu.Unlock()
 		defer close(m.preparation)
@@ -133,7 +135,7 @@ func (m *Manager) prepareLocked() {
 			m.problem = e.Error()
 			return
 		}
-		m.binary, m.worker, m.state = bin, worker, "ready"
+		m.binary, m.state = bin, "ready"
 	}()
 }
 
@@ -436,7 +438,16 @@ func (m *Manager) run(id string, p *process, b map[string]any, a account, result
 		workerCtx, cancel = context.WithTimeout(m.ctx, limit)
 		defer cancel()
 	}
-	cmd := exec.Command(nodeBinary(), m.worker)
+	workerExe := m.workerExe
+	workerArgs := m.workerArgs
+	if workerExe == "" {
+		workerExe, e = os.Executable()
+		if e != nil {
+			return
+		}
+		workerArgs = []string{"antigravity-worker"}
+	}
+	cmd := exec.Command(workerExe, workerArgs...)
 	cmd.Env = append(os.Environ(), accountegress.EnvList(env)...)
 	procgroup.Configure(cmd)
 	in, e := cmd.StdinPipe()

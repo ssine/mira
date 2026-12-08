@@ -5,6 +5,8 @@ import (
 	"errors"
 	"fmt"
 	"io"
+
+	"github.com/ssine/mira/node/internal/antigravity"
 )
 
 var ErrSupervisorHandoff = errors.New("Mira Supervisor handed off to the installed release")
@@ -37,6 +39,8 @@ func RunSystemRole(ctx context.Context, args []string, stdin io.Reader, stdout, 
 		err = ValidateSupervisorCandidate(args[1:])
 	case "ssh-worker", "--internal-ssh-worker":
 		err = RunSSHWorker(ctx)
+	case "antigravity-worker":
+		err = antigravity.RunWorker(ctx, stdin, stdout)
 	}
 	if err != nil && err != context.Canceled {
 		fmt.Fprintln(stderr, err)
@@ -49,7 +53,7 @@ func isSystemRole(args []string) bool {
 	if len(args) == 0 {
 		return false
 	}
-	if args[0] == "node-worker" || args[0] == "server-worker" || args[0] == "supervisor" || args[0] == "supervisor-check" || args[0] == "ssh-worker" || args[0] == "--internal-ssh-worker" || args[0] == "ssh-command-worker" {
+	if args[0] == "node-worker" || args[0] == "server-worker" || args[0] == "supervisor" || args[0] == "supervisor-check" || args[0] == "ssh-worker" || args[0] == "--internal-ssh-worker" || args[0] == "ssh-command-worker" || args[0] == "antigravity-worker" {
 		return true
 	}
 	return len(args) >= 2 && args[0] == "server" && args[1] == "admin"

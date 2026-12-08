@@ -6,7 +6,7 @@ Mira Server 的 PostgreSQL 保存 Antigravity 托管会话的有序事件和原�
 
 在「Agent 账号」中选择 **Google Antigravity**、执行 Node 及认证方式。Gemini API key 可配置兼容服务地址。Google 登录使用官方 CLI 的浏览器授权流程，可粘贴授权码或回调地址。Node 保管账号密钥和刷新令牌。Server 记录绑定、认证类型、默认模型、就绪状态及公开的出口设置。
 
-桌面 Node 上报 `antigravityRuntimeV1`。首次准备时，Node 下载固定的 Google Antigravity CLI 1.5.25，校验发行文件 SHA-512，并检查运行时版本。执行机需要支持 `node:sqlite` 在线备份的 Node.js 22.16 或更高版本。可用 `MIRA_NODE_AGY_NODE` 指向 Node.js，用 `MIRA_NODE_AGY_BINARY` 指向已安装的同版 AGY 绝对路径。账号可选择 Google 托管出口配置档。[官方认证说明](https://antigravity.google/docs/install/?tab=cli)
+桌面 Node 上报 `antigravityRuntimeV1`。首次准备时，Node 下载固定的 Google Antigravity CLI 1.5.25，校验发行文件 SHA-512，并检查运行时版本。会话 worker 作为 `mira antigravity-worker` 纯 Go 子进程内建在 Mira 二进制中（内置纯 Go SQLite 在线备份与 zstd），不再依赖宿主机 Node.js。可用 `MIRA_NODE_AGY_BINARY` 指向已安装的同版 AGY 绝对路径。账号可选择 Google 托管出口配置档。[官方认证说明](https://antigravity.google/docs/install/?tab=cli)
 
 Mira 启动 AGY 时设置 `AGY_CLI_DISABLE_AUTO_UPDATE=true`。这样查询额度的 `agy usage --json` 也会跳过后台更新，托管版本随 Mira 发布升级。
 
@@ -24,7 +24,7 @@ Mira 为登录及执行设置 `AGY_CLI_FORCE_FILE_TOKEN_STORAGE=1`。每个 Goog
 1. 浏览器用不同的请求 UUID 创建会话和发起轮次。Server 在会话锁下记录轮次、账号、执行 Node、运行时实例和上一个已确认快照。相同请求体重试返回原来的 ID。同一 ID 的不同内容产生冲突。
 2. Node 从 `GET /v1/antigravity/storage/{turn}/base` 读取已确认清单与 `chain`（含格式 `raw-v1` / `zstd-v2` / `delta-v2` 与 `contentSha256`）。命中本地校验缓存时直接复用；未命中或分支时通过 `GET chain/{chainTurnId}/{ordinal}`（或旧版 `base/{ordinal}`）拉取关键帧与前向补丁，逐级校验大小、路径与 SHA-256 后，首轮调用 ACP `session/new`，续聊调用 `session/load`（分支首轮调用 `session/fork`）。只有新一轮的输出写入 Mira 的有序历史，加载时的原生回放不重复追加。
 3. Node 使用 `POST events/{operationId}` 持久化 ACP 通知，保留未知字段。搜索索引提取用户与助手正文，网页和 CLI 通过各自的读取投影展示工具、问答及错误。运行中即可读取已送达事件。
-4. 原生进程停止后，Node 仅对 `conversations/*.db`（SQLite 在线备份）与 `annotations/*.pbtxt` 打包（不再将 `brain/` 写入数据库，避免大文件与 `scratch/` 符号链接污染），使用 Node.js 内置 `zstd` 压缩或基于上一轮基线生成前向字节级差分 `delta-v2`（链长达到 64 或累计增量超过完整压缩体积 2.5 倍时自动生成新的 `zstd-v2` 关键帧），按最长 1 MiB 切片通过 `PUT parts/{ordinal}` 上传并按会话及 SHA-256 去重。
+4. 原生进程停止后，Node 仅对 `conversations/*.db`（纯 Go SQLite 在线备份）与 `annotations/*.pbtxt` 打包（不再将 `brain/` 写入数据库，避免大文件与 `scratch/` 符号链接污染），使用内置纯 Go `zstd` 压缩或基于上一轮基线生成前向字节级差分 `delta-v2`（链长达到 64 或累计增量超过完整压缩体积 2.5 倍时自动生成新的 `zstd-v2` 关键帧），按最长 1 MiB 切片通过 `PUT parts/{ordinal}` 上传并按会话及 SHA-256 去重。
 5. `POST finish` 携带原生会话 ID、版本、格式、可选 `deltaBaseTurn`、`contentSha256`、分块数、总长度及有序分块摘要。Server 校验连续序号与增量链合法性，在同一事务中写入完成回执、终止事件并推进可恢复版本。相同完成回执可重试。失败轮次（含对账判停）在 `finish` 事务内立刻回收已上传的 `mira_agy_parts` 及无引用的孤儿 `mira_agy_chunks`，保留诊断与已收到事件，下一次续聊从上一次确认点开始。
 
 只有轮次绑定的 Node 能读取其恢复数据并上传，过期轮次不能覆盖后继轮次。Server 在调度结果不明时向原运行时核验。运行时登记待执行的轮次 UUID，并在确认停止前阻止延迟到达的启动消息。失联的实例保留占用，直到取得可信的退出记录。整个过程只重试存储或状态查询。

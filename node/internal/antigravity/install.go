@@ -5,7 +5,6 @@ import (
 	"archive/tar"
 	"compress/gzip"
 	"context"
-	"crypto/sha256"
 	"crypto/sha512"
 	"embed"
 	"encoding/hex"
@@ -28,7 +27,7 @@ const Version = "1.5.25"
 
 const disableAutoUpdate = "AGY_CLI_DISABLE_AUTO_UPDATE"
 
-//go:embed releases.json assets/*.mjs
+//go:embed releases.json
 var files embed.FS
 
 func platformKey() string {
@@ -44,59 +43,22 @@ func platformKey() string {
 func Supported() bool {
 	return runtime.GOOS != "android" && (os.Getenv("MIRA_NODE_AGY_BINARY") != "" || (runtime.GOARCH == "amd64" || runtime.GOARCH == "arm64") && (runtime.GOOS == "linux" || runtime.GOOS == "windows" || runtime.GOOS == "darwin"))
 }
-func nodeBinary() string {
-	if p := os.Getenv("MIRA_NODE_AGY_NODE"); p != "" {
-		return p
-	}
-	return "node"
-}
-func (m *Manager) install(ctx context.Context) (string, string, error) {
+func (m *Manager) install(ctx context.Context) (string, error) {
 	if !Supported() {
-		return "", "", errors.New("Antigravity unavailable for this platform")
-	}
-	probe := exec.CommandContext(ctx, nodeBinary(), "-e", "if(typeof require('node:sqlite').backup !== 'function' || typeof require('node:zlib').zstdCompressSync !== 'function')process.exit(1)")
-	procgroup.Configure(probe)
-	if e := probe.Run(); e != nil {
-		return "", "", errors.New("Antigravity requires Node.js 22.16+ with node:sqlite on this Node")
+		return "", errors.New("Antigravity unavailable for this platform")
 	}
 	if e := os.MkdirAll(m.root, 0700); e != nil {
-		return "", "", e
-	}
-	names, _ := files.ReadDir("assets")
-	hash := sha256.New()
-	for _, n := range names {
-		b, e := files.ReadFile("assets/" + n.Name())
-		if e != nil {
-			return "", "", e
-		}
-		hash.Write(b)
-	}
-	assets := filepath.Join(m.root, "worker-"+hex.EncodeToString(hash.Sum(nil))[:20])
-	if _, e := os.Stat(assets); os.IsNotExist(e) {
-		stage, e := os.MkdirTemp(m.root, ".worker-")
-		if e != nil {
-			return "", "", e
-		}
-		defer os.RemoveAll(stage)
-		for _, n := range names {
-			b, _ := files.ReadFile("assets/" + n.Name())
-			if e = os.WriteFile(filepath.Join(stage, n.Name()), b, 0600); e != nil {
-				return "", "", e
-			}
-		}
-		if e = os.Rename(stage, assets); e != nil {
-			return "", "", e
-		}
+		return "", e
 	}
 	binary := os.Getenv("MIRA_NODE_AGY_BINARY")
 	if binary != "" && !filepath.IsAbs(binary) {
-		return "", "", errors.New("MIRA_NODE_AGY_BINARY must be an absolute path")
+		return "", errors.New("MIRA_NODE_AGY_BINARY must be an absolute path")
 	}
 	if binary == "" {
 		var err error
 		binary, err = m.pinned(ctx)
 		if err != nil {
-			return "", "", err
+			return "", err
 		}
 	}
 	check := exec.CommandContext(ctx, binary, "--version")
@@ -104,9 +66,9 @@ func (m *Manager) install(ctx context.Context) (string, string, error) {
 	procgroup.Configure(check)
 	out, e := check.Output()
 	if e != nil || strings.TrimSpace(string(out)) != Version {
-		return "", "", fmt.Errorf("Antigravity CLI %s is required", Version)
+		return "", fmt.Errorf("Antigravity CLI %s is required", Version)
 	}
-	return binary, filepath.Join(assets, "worker.mjs"), nil
+	return binary, nil
 }
 func (m *Manager) pinned(ctx context.Context) (string, error) {
 	var releases map[string]struct{ URL, SHA512 string }
