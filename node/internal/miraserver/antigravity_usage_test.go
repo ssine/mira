@@ -114,7 +114,14 @@ func TestAntigravityPlanUsageSamplerActivityAndIdle(t *testing.T) {
 		}
 	}()
 	deadline := time.Now().Add(5 * time.Second)
-	for !f.server.channel.IsConnected(f.nodeID) {
+	for {
+		var connected bool
+		if f.server.channel.IsConnected(f.nodeID) {
+			_ = f.server.pool.QueryRow(ctx, `SELECT COALESCE((channel_status->>'connected')::boolean,false) FROM codex_nodes WHERE node_id=$1`, f.nodeID).Scan(&connected)
+		}
+		if connected {
+			break
+		}
 		if time.Now().After(deadline) {
 			t.Fatal("Node did not connect")
 		}
