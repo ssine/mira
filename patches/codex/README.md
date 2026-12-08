@@ -6,7 +6,7 @@ App Server processes can use the remote PostgreSQL-backed ThreadStore adapter.
 - Upstream: <https://github.com/openai/codex>
 - Base tag: `rust-v0.170.0` (pinned in repository-root `CODEX_VERSION`)
 - Base commit: `29eb79e9866b` (annotated tag object: `72f97c309fb0`)
-- Patch source commit: `ef28c9ce27b7`
+- Patch source commit: `e3edfdc143c1`
 
 Apply it to a clean checkout:
 
@@ -24,6 +24,20 @@ Linux amd64 and Windows amd64. The resulting `mira-codex-package` includes the e
 as an independent Codex runtime, downloaded by the Node on demand. The Node probes the remote ThreadStore configuration before advertising a build
 as compatible. Updating `CODEX_VERSION` therefore requires rebasing this patch and passing both
 release matrix builds, not just changing the version file.
+
+Runtime `0.170.0-mira.3` restores official upstream Codex behavior by default
+on OpenAI accounts: `features.mira_plaintext_context` defaults to `false`, so
+built-in OpenAI accounts use upstream's native `collaboration` tool schemas
+(with `encrypted` message parameters), upstream remote/token-budget/async
+compaction, and upstream `responses_retry.rs` / `protocol/error.rs` retry
+timing and limits (`ServerOverloaded` and `429`). Non-OpenAI custom API
+providers (and accounts that explicitly opt in via Mira's per-account
+`plaintextContext` toggle, passing `features.mira_plaintext_context=true`)
+retain plaintext collaboration aliases, plaintext compaction summaries,
+bounded 30/60/120/300 second `ServerOverloaded` backoff, and persistent
+cancellable rate-limit retries. The release workflow also stamps
+`STABLE_GIT_COMMIT` from the upstream `rust-v<CODEX_VERSION>` commit rather
+than Mira's repository commit.
 
 Runtime `0.170.0-mira.2` shortens the same-turn retry cadence for
 `ServerOverloaded` capacity errors to 30, 60, 120 and 300 seconds, retaining

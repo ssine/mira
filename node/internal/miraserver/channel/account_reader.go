@@ -187,7 +187,7 @@ func (reader *AccountReader) openScoped(ctx context.Context, nodeID, accountID, 
 		return nil, errors.New("account channel offline")
 	}
 	_, err = reader.call(ctx, session, "initialize", map[string]any{
-		"clientInfo":   map[string]any{"name": "mira_account_history", "version": "1"},
+		"clientInfo":   map[string]any{"name": "codex_app_server_daemon", "version": "1"},
 		"capabilities": map[string]any{"experimentalApi": true},
 	})
 	if err != nil {

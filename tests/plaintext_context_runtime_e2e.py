@@ -1,7 +1,10 @@
-"""Verify default portable context in canonical Linux/Windows release packages.
+"""Verify upstream defaults on official OpenAI and opt-in portable plaintext context.
 
-Built-in OpenAI, Azure and a custom provider all use a synthetic loopback model.
-No plaintext feature/provider override is set, including when token_budget is on.
+Built-in OpenAI without `features.mira_plaintext_context` must keep exact upstream
+collaboration tool schemas (including encrypted message parameters) and remote
+compaction v2. Opting in via `features.mira_plaintext_context = true` enables
+portable plaintext tools and summaries across OpenAI, Azure and custom providers,
+including when token_budget is on.
 """
 import json
 from pathlib import Path
@@ -13,6 +16,7 @@ from interrupted_tool_resume_e2e import Runtime
 
 PROMPT = "MIRA_PLAINTEXT_COMPACT_FIXTURE"
 SUMMARY = "PORTABLE_TASK_STATE"
+REMOTE_COMPACTION = "OFFICIAL_ENCRYPTED_SUMMARY"
 
 
 def prose(text):
@@ -23,11 +27,13 @@ def prose(text):
 class Provider(BaseHTTPRequestHandler):
     def do_POST(self):
         body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
-        self.server.requests.append(body)
+        self.server.requests.append({"body": body, "headers": {k.lower(): v for k, v in self.headers.items()}})
         items = body["input"]
         user = next((json.dumps(item) for item in reversed(items) if item.get("role") == "user"), "")
         tokens = 20
-        if PROMPT in user:
+        if any(item.get("type") == "compaction_trigger" for item in items):
+            output = {"type": "compaction", "encrypted_content": REMOTE_COMPACTION}
+        elif PROMPT in user:
             output = prose(SUMMARY)
         elif "ARM_AUTO" in user:
             output, tokens = prose("ready for automatic compaction"), 60_000
@@ -76,7 +82,49 @@ def assert_plaintext_checkpoint(checkpoint):
     assert "encrypted_content" not in json.dumps(items), checkpoint
 
 
-def run_case(provider, name, token_budget):
+def run_official_default_case(provider):
+    with tempfile.TemporaryDirectory(prefix="mira-official-default-") as temporary:
+        home = Path(temporary)
+        base = f"http://127.0.0.1:{provider.server_port}/v1"
+        config = f'''openai_base_url="{base}"
+model="gpt-5.1-codex"
+model_provider="openai"
+compact_prompt="{PROMPT}"
+[features]
+plugins=false
+multi_agent_v2=true
+'''
+        (home / "auth.json").write_text(json.dumps({"OPENAI_API_KEY": "synthetic-loopback-only"}), encoding="utf-8")
+        (home / "config.toml").write_text(config, encoding="utf-8")
+        provider.requests = []
+        provider.mid_call_issued = False
+        runtime = Runtime(home)
+        try:
+            thread = runtime.call("thread/start", {"cwd": temporary, "historyMode": "legacy",
+                "approvalPolicy": "never", "sandbox": "danger-full-access"})["thread"]
+            path = Path(thread["path"])
+            turn(runtime, thread["id"], "Verify upstream defaults")
+            first = provider.requests[0]["body"]
+            first_headers = provider.requests[0]["headers"]
+            assert not any(tool.get("name") == "mira_collaboration" for tool in first["tools"]), first["tools"]
+            assert "mira_collaboration" not in first_headers.get("x-codex-turn-metadata", ""), first_headers
+            namespace = next(tool for tool in first["tools"] if tool.get("name") == "collaboration")
+            for tool_name in ["spawn_agent", "send_message", "followup_task"]:
+                tool = next(tool for tool in namespace["tools"] if tool["name"] == tool_name)
+                assert tool["parameters"]["properties"]["message"].get("encrypted") is True, tool
+            before = len(runtime.events)
+            runtime.call("thread/compact/start", {"threadId": thread["id"]})
+            runtime.wait(lambda event: event.get("method") == "turn/completed"
+                         and event["params"]["threadId"] == thread["id"] and event not in runtime.events[:before])
+            assert any(any(item.get("type") == "compaction_trigger" for item in req["body"]["input"])
+                       for req in provider.requests), provider.requests
+            assert REMOTE_COMPACTION in json.dumps(checkpoints(path)[-1]), checkpoints(path)
+        finally:
+            runtime.close()
+    print("passed: openai default: official collaboration schema (encrypted), remote compaction v2, no mira_collaboration", flush=True)
+
+
+def run_plaintext_case(provider, name, token_budget):
     with tempfile.TemporaryDirectory(prefix="mira-plaintext-context-") as temporary:
         home = Path(temporary)
         config = f'''model="gpt-5.1-codex"
@@ -86,6 +134,7 @@ compact_prompt="{PROMPT}"
 [features]
 plugins=false
 multi_agent_v2=true
+mira_plaintext_context=true
 token_budget={str(token_budget).lower()}
 '''
         base = f"http://127.0.0.1:{provider.server_port}/v1"
@@ -110,7 +159,7 @@ stream_max_retries=0
             path = Path(thread["path"])
             turn(runtime, thread["id"], "Remember the task state")
             original = path.read_bytes()
-            first = provider.requests[0]
+            first = provider.requests[0]["body"]
             namespace = next(tool for tool in first["tools"] if tool.get("name") == "mira_collaboration")
             for tool_name in ["spawn_agent", "send_message", "followup_task"]:
                 tool = next(tool for tool in namespace["tools"] if tool["name"] == tool_name)
@@ -123,7 +172,7 @@ stream_max_retries=0
             turn(runtime, thread["id"], "Continue after manual compaction")
             assert_plaintext_checkpoint(checkpoints(path)[-1])
             assert path.read_bytes().startswith(original), "compaction rewrote original history"
-            assert SUMMARY in json.dumps(provider.requests[-1]["input"])
+            assert SUMMARY in json.dumps(provider.requests[-1]["body"]["input"])
 
             count = len(checkpoints(path))
             turn(runtime, thread["id"], "ARM_AUTO")
@@ -135,7 +184,8 @@ stream_max_retries=0
             turn(runtime, thread["id"], "MID_AUTO")
             assert len(checkpoints(path)) == count + 1, "mid-turn compaction did not run"
             assert_plaintext_checkpoint(checkpoints(path)[-1])
-            for request in provider.requests:
+            for record in provider.requests:
+                request = record["body"]
                 assert not any(item["type"] in ("compaction", "compaction_trigger") for item in request["input"]), request
                 if PROMPT in json.dumps(request["input"][-1]):
                     assert request["tools"] == [], request
@@ -147,20 +197,21 @@ stream_max_retries=0
         try:
             runtime.call("thread/resume", {"threadId": thread["id"], "path": str(path), "excludeTurns": True})
             turn(runtime, thread["id"], "Continue after cold resume")
-            assert SUMMARY in json.dumps(provider.requests[-1]["input"])
+            assert SUMMARY in json.dumps(provider.requests[-1]["body"]["input"])
             assert path.read_bytes().startswith(saved), "resume rewrote original history"
         finally:
             runtime.close()
-    print(f"passed: {name}, token_budget={token_budget}: default tools, manual/pre-turn/mid-turn compaction, cold resume", flush=True)
+    print(f"passed: {name} opt-in, token_budget={token_budget}: plaintext tools, manual/pre-turn/mid-turn compaction, cold resume", flush=True)
 
 
 def main():
     provider = ThreadingHTTPServer(("127.0.0.1", 0), Provider)
     threading.Thread(target=provider.serve_forever, daemon=True).start()
     try:
+        run_official_default_case(provider)
         for name in ["openai", "azure", "custom"]:
             for budget in [False, True]:
-                run_case(provider, name, budget)
+                run_plaintext_case(provider, name, budget)
     finally:
         provider.shutdown()
         provider.server_close()

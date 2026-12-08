@@ -31,7 +31,7 @@ mira codex --account <selector> --offline exec "..."
 | --- | --- | --- |
 | 配置目录 | 账号自己的 `CODEX_HOME` | 账号私有的 `CLAUDE_CONFIG_DIR` |
 | 凭据 | `auth.json`、托管 `profile.json` 与环境文件 | 订阅 OAuth 或 API key / Bedrock |
-| 默认参数 | 与 `mira codex` 原有一致：1000 subagent、`never`、`danger-full-access` | 账号 model、effort |
+| 默认参数 | `never`、`danger-full-access`；非官方 API 服务商或开启明文兼容时额外附加 `features.mira_plaintext_context=true` 与 `agents.max_threads=1000` | 账号 model、effort |
 | 代理 | 账号 egress | 账号 egress |
 
 账号配置了 egress 时，启动器用同一份代理配置在**自己的随机本机端口**上运行一个私有 sing-box，

@@ -38,6 +38,7 @@ type desiredAppServer struct {
 	ListenURL        string   `json:"listenUrl"`
 	CodexPath        string   `json:"codexPath"`
 	CodexHome        string   `json:"codexHome"`
+	PlaintextContext *bool    `json:"plaintextContext,omitempty"`
 	ConfigOverrides  []string `json:"configOverrides"`
 	EnvironmentFiles []string `json:"environmentFiles"`
 	InheritEnv       []string `json:"inheritEnv"`
@@ -84,6 +85,7 @@ type appServerManager struct {
 	transitioning     bool
 	activityChecking  bool
 	providerView      map[string]any
+	plaintextContext  bool
 	accountHome       string // latest desired Codex home; empty uses Codex's default
 	subscription      codexSubscriptionCache
 	runtimePreparing  bool
@@ -231,15 +233,47 @@ func (manager *appServerManager) effectiveDesired(desired desiredAppServer) desi
 	if desired.CodexHome == "" {
 		desired.CodexHome = manager.configuration.AppServerCodexHome
 	}
-	// Launcher defaults precede explicit settings. Server-provided overrides are
-	// deliberately non-secret. Local overrides are appended last so credentials
-	// stay on the Node and cannot be replaced by
-	// central desired state.
+	// Server-provided overrides are deliberately non-secret. Local overrides
+	// are appended after them so credentials stay on the Node and cannot be
+	// replaced by central desired state.
 	desired.ConfigOverrides = append(
-		append([]string{codexDefaultSubagentOverride}, desired.ConfigOverrides...),
+		append([]string(nil), desired.ConfigOverrides...),
 		manager.configuration.ConfigOverrides...,
 	)
 	return desired
+}
+
+type resolvedAppServerRuntime struct {
+	environment      []string
+	providerView     map[string]any
+	configOverrides  []string
+	plaintextContext bool
+}
+
+// resolveRuntimeConfig merges account provider files, managed credentials, and
+// conditional Mira compatibility defaults. Official OpenAI accounts receive no
+// plaintext/subagent overrides unless explicitly opted in.
+func (manager *appServerManager) resolveRuntimeConfig(desired desiredAppServer) (resolvedAppServerRuntime, error) {
+	managed, err := managedAccountOverrides(manager.configuration)
+	if err != nil {
+		return resolvedAppServerRuntime{}, err
+	}
+	probe := desired
+	probe.ConfigOverrides = append(append([]string(nil), desired.ConfigOverrides...), managed...)
+	environment, provider, envErr := prepareAccountEnvironment(manager.configuration, probe)
+	providerID, _ := provider["id"].(string)
+	home, _ := effectiveAccountHome(desired.CodexHome)
+	defaults, plaintext := codexLauncherDefaultOverrides(providerID, home, desired.PlaintextContext)
+	finalOverrides := make([]string, 0, len(defaults)+len(desired.ConfigOverrides)+len(managed))
+	finalOverrides = append(finalOverrides, defaults...)
+	finalOverrides = append(finalOverrides, desired.ConfigOverrides...)
+	finalOverrides = append(finalOverrides, managed...)
+	return resolvedAppServerRuntime{
+		environment:      environment,
+		providerView:     provider,
+		configOverrides:  finalOverrides,
+		plaintextContext: plaintext,
+	}, envErr
 }
 
 func (manager *appServerManager) reconcile(ctx context.Context, desired desiredAppServer) error {
@@ -269,12 +303,9 @@ func (manager *appServerManager) reconcile(ctx context.Context, desired desiredA
 		}
 		// Stopped profiles expose provenance and missing variable names before
 		// starting Codex. Parsing never exports configuration values.
-		effective := desired
-		managed, err := managedAccountOverrides(manager.configuration)
-		if err == nil {
-			effective.ConfigOverrides = append(append([]string(nil), desired.ConfigOverrides...), managed...)
-			_, manager.providerView, err = prepareAccountEnvironment(manager.configuration, effective)
-		}
+		resolved, err := manager.resolveRuntimeConfig(desired)
+		manager.providerView = resolved.providerView
+		manager.plaintextContext = resolved.plaintextContext
 		manager.lastError = ""
 		if err != nil {
 			manager.lastError = err.Error()
@@ -301,9 +332,10 @@ func (manager *appServerManager) reconcile(ctx context.Context, desired desiredA
 		manager.lastError = "no validated Codex App Server installation found"
 		return fmt.Errorf("%s", manager.lastError)
 	}
+	resolved, resolveErr := manager.resolveRuntimeConfig(desired)
 	if manager.instance != nil && !channelClosed(manager.instance.done) {
 		current := manager.instance
-		if current.requestedListenURL == desired.ListenURL && current.codex.Path == selected.Path && current.codexHome == desired.CodexHome && stringSlicesEqual(current.configOverrides, desired.ConfigOverrides) && stringSlicesEqual(current.environmentFiles, desired.EnvironmentFiles) && stringSlicesEqual(current.inheritEnv, desired.InheritEnv) {
+		if current.requestedListenURL == desired.ListenURL && current.codex.Path == selected.Path && current.codexHome == desired.CodexHome && stringSlicesEqual(current.configOverrides, resolved.configOverrides) && stringSlicesEqual(current.environmentFiles, desired.EnvironmentFiles) && stringSlicesEqual(current.inheritEnv, desired.InheritEnv) {
 			return nil
 		}
 		if err := manager.confirmAccountIdleLocked(ctx); err != nil {
@@ -314,7 +346,7 @@ func (manager *appServerManager) reconcile(ctx context.Context, desired desiredA
 			return err
 		}
 	}
-	return manager.startLocked(ctx, desired, *selected)
+	return manager.startLocked(ctx, desired, *selected, resolved, resolveErr)
 }
 
 // Do not hold the manager lock or delay the reverse-channel heartbeat while a
@@ -430,14 +462,16 @@ func appServerFailureMessage(instance *appServerInstance, fallback string) strin
 	return fallback
 }
 
-func (manager *appServerManager) startLocked(ctx context.Context, desired desiredAppServer, codex codexInstallation) error {
-	managed, err := managedAccountOverrides(manager.configuration)
-	if err != nil {
-		manager.lastError = err.Error()
-		return err
+func (manager *appServerManager) startLocked(ctx context.Context, desired desiredAppServer, codex codexInstallation, resolved resolvedAppServerRuntime, resolveErr error) error {
+	manager.providerView = resolved.providerView
+	manager.plaintextContext = resolved.plaintextContext
+	if resolveErr != nil {
+		manager.lastError = resolveErr.Error()
+		return resolveErr
 	}
 	var egressEnvironment map[string]string
 	var releaseEgress func()
+	var err error
 	if manager.bindingID != "" && manager.egress != nil {
 		egressEnvironment, releaseEgress, err = manager.egress.Acquire(manager.bindingID)
 		if err != nil {
@@ -450,15 +484,7 @@ func (manager *appServerManager) startLocked(ctx context.Context, desired desire
 			releaseEgress()
 		}
 	}
-	effective := desired
-	effective.ConfigOverrides = append(append([]string(nil), desired.ConfigOverrides...), managed...)
-	environment, provider, err := prepareAccountEnvironment(manager.configuration, effective)
-	manager.providerView = provider
-	if err != nil {
-		manager.lastError = err.Error()
-		releaseOnError()
-		return err
-	}
+	environment := append([]string(nil), resolved.environment...)
 	for key, value := range egressEnvironment {
 		environment = append(environment, key+"="+value)
 	}
@@ -470,7 +496,7 @@ func (manager *appServerManager) startLocked(ctx context.Context, desired desire
 	}
 	arguments := []string{"app-server", "--listen", listenURL}
 	if codex.RemoteThreadStoreSupported {
-		override, err := codexAccountSQLiteOverride(manager.configuration.IdentityFile, codex.Path, manager.configuration.CodexAccountID, desired.ConfigOverrides)
+		override, err := codexAccountSQLiteOverride(manager.configuration.IdentityFile, codex.Path, manager.configuration.CodexAccountID, resolved.configOverrides)
 		if err != nil {
 			manager.lastError = err.Error()
 			releaseOnError()
@@ -486,7 +512,7 @@ func (manager *appServerManager) startLocked(ctx context.Context, desired desire
 			arguments = append(arguments, "-c", override)
 		}
 	}
-	for _, override := range effective.ConfigOverrides {
+	for _, override := range resolved.configOverrides {
 		arguments = append(arguments, "-c", override)
 	}
 	command := backgroundCommand(exec.Command(codex.Path, arguments...))
@@ -518,7 +544,7 @@ func (manager *appServerManager) startLocked(ctx context.Context, desired desire
 		runtimeID:        runtimeID,
 		environmentFiles: append([]string(nil), desired.EnvironmentFiles...), inheritEnv: append([]string(nil), desired.InheritEnv...),
 		command: command, codex: codex, requestedListenURL: desired.ListenURL, listenURL: listenURL,
-		codexHome: desired.CodexHome, configOverrides: append([]string(nil), desired.ConfigOverrides...),
+		codexHome: desired.CodexHome, configOverrides: append([]string(nil), resolved.configOverrides...),
 		startedAt: time.Now().UTC(), done: make(chan struct{}), releaseEgress: releaseEgress,
 	}
 	command.Stdout = streamWriter{buffer: &instance.output, stream: "stdout"}
@@ -646,6 +672,7 @@ func (manager *appServerManager) report() map[string]any {
 		return map[string]any{
 			"status": status, "lastError": manager.lastError,
 			"provider":         manager.providerView,
+			"plaintextContext": manager.plaintextContext,
 			"subscription":     subscription,
 			"runtimePreparing": manager.runtimePreparing,
 			"miraCliPath":      miraCLIPath,
@@ -658,7 +685,8 @@ func (manager *appServerManager) report() map[string]any {
 	return map[string]any{
 		"status": status, "pid": instance.command.Process.Pid, "listenUrl": instance.listenURL,
 		"runtimeId": instance.runtimeID, "busy": len(manager.activeThreads) > 0 || len(manager.pendingTurns) > 0 || manager.managementSession != "" || len(manager.threadManagement) > 0,
-		"provider":  manager.providerView,
+		"provider":         manager.providerView,
+		"plaintextContext": manager.plaintextContext,
 		"codexPath": instance.codex.Path, "codexVersion": instance.codex.Version,
 		"miraCliPath": miraCLIPath,
 		"codexHome":   instance.codexHome, "configOverrideCount": len(instance.configOverrides),

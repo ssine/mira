@@ -485,6 +485,17 @@ func (service *Service) normalizedDesiredState(body map[string]any) (desiredStat
 			desired[field] = value
 		}
 	}
+	if rawPlaintext, present := body["plaintextContext"]; present {
+		if rawPlaintext != nil {
+			plaintext, ok := rawPlaintext.(bool)
+			if !ok {
+				return desiredState{}, errors.New("plaintextContext must be a boolean or null")
+			}
+			desired["plaintextContext"] = plaintext
+		} else {
+			desired["plaintextContext"] = nil
+		}
+	}
 	if providedOverrides {
 		desired["configOverrides"] = overrides
 	}

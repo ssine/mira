@@ -74,7 +74,7 @@ func callCodexResidency(parent context.Context, listenURL string, evict *residen
 	}
 	var initialized map[string]any
 	if err := call(1, "initialize", map[string]any{
-		"clientInfo":   map[string]string{"name": "mira_node_residency", "version": Version},
+		"clientInfo":   map[string]string{"name": "codex_app_server_daemon", "version": Version},
 		"capabilities": map[string]bool{"experimentalApi": true},
 	}, &initialized); err != nil {
 		return result, err

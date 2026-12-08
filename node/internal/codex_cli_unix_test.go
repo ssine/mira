@@ -34,11 +34,11 @@ printf '%s' "$MIRA_NODE_TOKEN" > "$MIRA_TEST_TOKEN"
 		ServerURL: "https://mira.example.test", Token: "node-secret",
 	}}
 	identityFile := filepath.Join(directory, "identity.json")
-	launch := codexLaunch{client: client, identityFile: identityFile, account: localCodexAccount{
+	// Official OpenAI account omits plaintext/subagent overrides by default.
+	officialLaunch := codexLaunch{client: client, identityFile: identityFile, account: localCodexAccount{
 		Enabled: true, Legacy: true, CodexHome: filepath.Join(directory, "codex-home"),
-		ConfigOverrides: []string{codexDefaultSubagentOverride},
 	}}
-	if err := runCodexAccount(context.Background(), launch, []string{"--version"}, bytes.NewReader(nil), &bytes.Buffer{}, &bytes.Buffer{}); err != nil {
+	if err := runCodexAccount(context.Background(), officialLaunch, []string{"--version"}, bytes.NewReader(nil), &bytes.Buffer{}, &bytes.Buffer{}); err != nil {
 		t.Fatal(err)
 	}
 	arguments, err := os.ReadFile(argumentsFile)
@@ -47,7 +47,6 @@ printf '%s' "$MIRA_NODE_TOKEN" > "$MIRA_TEST_TOKEN"
 	}
 	joined := string(arguments)
 	for _, expected := range []string{
-		`agents.max_threads=1000`,
 		`experimental_thread_store.type="remote_http"`,
 		`experimental_thread_store.endpoint="https://mira.example.test"`,
 		`experimental_thread_store.store_id="test-store"`,
@@ -59,12 +58,22 @@ printf '%s' "$MIRA_NODE_TOKEN" > "$MIRA_TEST_TOKEN"
 			t.Fatalf("Codex arguments omitted %q: %s", expected, joined)
 		}
 	}
+	for _, forbidden := range []string{codexPlaintextEnableOverride, codexDefaultSubagentOverride} {
+		if strings.Contains(joined, forbidden) {
+			t.Fatalf("official OpenAI launch unexpectedly included %q: %s", forbidden, joined)
+		}
+	}
 	token, err := os.ReadFile(tokenFile)
 	if err != nil || string(token) != "node-secret" {
 		t.Fatalf("Codex did not inherit the Node credential: %q, %v", token, err)
 	}
+	// When plaintext compatibility mode is enabled, launcher defaults precede explicit user overrides.
+	compatLaunch := codexLaunch{client: client, identityFile: identityFile, account: localCodexAccount{
+		Enabled: true, Legacy: true, CodexHome: filepath.Join(directory, "codex-home"),
+		PlaintextContext: boolPtr(true),
+	}}
 	for _, override := range []string{"agents.max_threads=200", "agents.max_concurrent_threads_per_session=200"} {
-		if err := runCodexAccount(context.Background(), launch, []string{"-c", override, "--version"}, bytes.NewReader(nil), &bytes.Buffer{}, &bytes.Buffer{}); err != nil {
+		if err := runCodexAccount(context.Background(), compatLaunch, []string{"-c", override, "--version"}, bytes.NewReader(nil), &bytes.Buffer{}, &bytes.Buffer{}); err != nil {
 			t.Fatal(err)
 		}
 		arguments, err := os.ReadFile(argumentsFile)
@@ -72,6 +81,9 @@ printf '%s' "$MIRA_NODE_TOKEN" > "$MIRA_TEST_TOKEN"
 			t.Fatal(err)
 		}
 		joined := string(arguments)
+		if !strings.Contains(joined, codexPlaintextEnableOverride) {
+			t.Fatalf("compat launch omitted %q: %s", codexPlaintextEnableOverride, joined)
+		}
 		defaultIndex, explicitIndex := strings.Index(joined, "agents.max_threads=1000"), strings.Index(joined, override)
 		if defaultIndex < 0 || explicitIndex <= defaultIndex {
 			t.Fatalf("explicit subagent limit must follow the launcher default: %s", joined)

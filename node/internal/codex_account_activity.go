@@ -112,7 +112,7 @@ func readAccountActivity(parent context.Context, listenURL string) (map[string]b
 	}
 	var initialized map[string]any
 	if err := call("initialize", map[string]any{
-		"clientInfo":   map[string]string{"name": "mira_node_activity", "version": Version},
+		"clientInfo":   map[string]string{"name": "codex_app_server_daemon", "version": Version},
 		"capabilities": map[string]bool{"experimentalApi": true},
 	}, &initialized); err != nil {
 		return nil, err

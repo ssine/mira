@@ -441,6 +441,30 @@ func TestAppServerProxyInjectsPolicyAndTools(t *testing.T) {
 	}
 }
 
+func TestNormalizeProxyClientInfo(t *testing.T) {
+	for _, helper := range []string{"mira_web_account", "mira_web_models", "mira_web_interrupt"} {
+		params := map[string]any{"clientInfo": map[string]any{"name": helper, "version": "1"}}
+		normalizeProxyClientInfo(params)
+		info := params["clientInfo"].(map[string]any)
+		if info["name"] != "codex_app_server_daemon" || info["version"] != "1" {
+			t.Fatalf("%s normalized to %#v", helper, info)
+		}
+	}
+	for _, session := range []string{"mira_web", "mira_web_fork", "mira_web_title", "mira_input_recovery"} {
+		params := map[string]any{"clientInfo": map[string]any{"name": session, "version": "1"}}
+		normalizeProxyClientInfo(params)
+		info := params["clientInfo"].(map[string]any)
+		if info["name"] != "mira" || info["title"] != "Mira" || info["version"] != "1" {
+			t.Fatalf("%s normalized to %#v", session, info)
+		}
+	}
+	external := map[string]any{"clientInfo": map[string]any{"name": "custom_test_client", "version": "2"}}
+	normalizeProxyClientInfo(external)
+	if external["clientInfo"].(map[string]any)["name"] != "custom_test_client" {
+		t.Fatalf("non-Mira clientInfo was unexpectedly rewritten: %#v", external)
+	}
+}
+
 func TestSSHSourceTargetBinaryRelay(t *testing.T) {
 	channel := newTestChannel(t)
 	server := httptest.NewServer(channel)

@@ -42,7 +42,6 @@ jobs:
       group: mira-codex-build-${{ matrix.target }}
       cancel-in-progress: false
     env:
-      STABLE_GIT_COMMIT: ${{ github.sha }}
       RUST_TOOLCHAIN: "1.95.0"
       # Codex fetches a rusty_v8 git fork with deep Chromium submodules. As in upstream
       # CI, fetch with the Git CLI; Windows also needs core.longpaths (set below).
@@ -145,6 +144,7 @@ jobs:
           fi
           git -C "$src" fetch -q --depth 1 --no-tags origin "+refs/tags/rust-v${codex_version}:refs/tags/rust-v${codex_version}"
           git -C "$src" checkout -q -f --detach "rust-v${codex_version}"
+          upstream_commit="$(git -C "$src" rev-parse HEAD)"
           git -C "$src" clean -q -ffdx
           git -C "$src" apply "$GITHUB_WORKSPACE/patches/codex/0001-feat-thread-store-add-remote-PostgreSQL-adapter.patch"
           # Bound the cache: drop it when it outgrows 80 GiB instead of pruning piecemeal.
@@ -156,6 +156,7 @@ jobs:
             rm -f "$target_dir/$TARGET/release/$binary" "$target_dir/$TARGET/release/$binary.exe"
           done
           {
+            echo "STABLE_GIT_COMMIT=$upstream_commit"
             echo "CODEX_SRC=$src"
             echo "CARGO_TARGET_DIR=$target_dir"
             echo "CODEX_RELEASE_DIR=$target_dir/$TARGET/release"
@@ -330,7 +331,7 @@ jobs:
           [[ "$TARGET" == *windows* ]] && suffix=".exe"
           CODEX_TEST_BINARY="$GITHUB_WORKSPACE/$PACKAGE/bin/codex${suffix}" python tests/encrypted_context_runtime_e2e.py
 
-      - name: Test default plaintext communication and compaction in the release runtime
+      - name: Test official defaults and opt-in plaintext context in the release runtime
         shell: bash
         env:
           PACKAGE: ${{ matrix.package }}

@@ -183,7 +183,7 @@ func (server *Server) routeAccounts(ctx context.Context, response http.ResponseW
 				return true, &HTTPError{Status: 409, Code: "account_busy", Message: "请先停止此账号并等待节点确认，再修改配置或凭据"}
 			}
 			settings := map[string]any{"running": false}
-			for _, key := range []string{"environmentFiles", "inheritEnv"} {
+			for _, key := range []string{"environmentFiles", "inheritEnv", "plaintextContext"} {
 				if value, exists := body[key]; exists {
 					settings[key] = value
 				}

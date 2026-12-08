@@ -116,6 +116,13 @@ export class CodexAccounts {
     if (!list.childElementCount) list.append(el("p", "此节点还没有可管理的账号。", "muted"));
   }
 
+  effectivePlaintextContext(account) {
+    if (typeof account?.desiredAppServer?.plaintextContext === "boolean") return account.desiredAppServer.plaintextContext;
+    if (typeof account?.reportedAppServer?.plaintextContext === "boolean") return account.reportedAppServer.plaintextContext;
+    const providerId = account?.reportedAppServer?.provider?.id || account?.provider || "openai";
+    return providerId !== "openai";
+  }
+
   edit(node = null, account = null) {
     this.current = account ? { node, account } : null; this.form.reset(); this.clearSecrets();
     this.dialog.querySelector("[data-account-error]").textContent = "";
@@ -134,6 +141,7 @@ export class CodexAccounts {
     this.form.elements.home.disabled = Boolean(account);
     this.form.elements.environmentFiles.value = (account?.desiredAppServer?.environmentFiles ?? []).join("\n");
     this.form.elements.inheritEnv.value = (account?.desiredAppServer?.inheritEnv ?? []).join(", ");
+    this.form.elements.plaintextContext.checked = account ? this.effectivePlaintextContext(account) : this.form.elements.mode.value === "custom";
     this.form.elements.baseUrl.value = account?.reportedAppServer?.provider?.baseUrl || "";
     this.form.elements.loginEmail.value = account?.email || "";
     this.form.elements.planPeriodEndsOn.value = account?.planPeriodEndsOn || "";
@@ -175,8 +183,13 @@ export class CodexAccounts {
     const agy = this.form.elements.engine.value === "antigravity";
     const google = agy && mode === "google";
     const subscription = claude && mode === "subscription";
-    if (!this.current) this.form.elements.egressProfile.value = agy ? "google" : claude ? "claude" : mode === "chatgpt" ? "openai" : "mafia";
+    if (!this.current) {
+      this.form.elements.egressProfile.value = agy ? "google" : claude ? "claude" : mode === "chatgpt" ? "openai" : "mafia";
+      this.form.elements.plaintextContext.checked = !claude && !agy && mode === "custom";
+    }
     this.dialog.querySelector("[data-account-home]").hidden = mode !== "adopt";
+    this.dialog.querySelector("[data-account-plaintext-context]").hidden = claude || agy;
+    this.dialog.querySelector("[data-account-plaintext-hint]").hidden = claude || agy;
     this.dialog.querySelector("[data-account-provider]").hidden = subscription || google || !agy && !claude && mode !== "custom";
     this.dialog.querySelector("[data-account-login-email]").hidden = !subscription;
     this.dialog.querySelector("[data-account-period-end]").hidden = !subscription;
@@ -245,12 +258,17 @@ export class CodexAccounts {
       if (fields.apiKey.value) body.apiKey = fields.apiKey.value;
       else if (fields.clearKey.checked) body.apiKey = "";
     }
-    if (this.current) for (const key of ["environmentFiles", "inheritEnv"]) {
-      if (JSON.stringify(body[key]) === JSON.stringify(this.current.account.desiredAppServer?.[key] ?? [])) delete body[key];
+    if (this.current) {
+      for (const key of ["environmentFiles", "inheritEnv"]) {
+        if (JSON.stringify(body[key]) === JSON.stringify(this.current.account.desiredAppServer?.[key] ?? [])) delete body[key];
+      }
+      if (fields.plaintextContext.checked !== this.effectivePlaintextContext(this.current.account)) {
+        body.plaintextContext = fields.plaintextContext.checked;
+      }
     }
     if (!this.current) {
       const nodeId = fields.node.value;
-      const created = await this.api(`/v1/nodes/${nodeId}/codex-accounts`, { method: "POST", body: JSON.stringify({ name: fields.name.value.trim(), provider: mode === "chatgpt" ? "openai" : "custom", authType: mode === "chatgpt" ? "chatgpt" : "providerConfig", ...(mode === "adopt" ? { codexHome: fields.home.value.trim() } : {}) }) });
+      const created = await this.api(`/v1/nodes/${nodeId}/codex-accounts`, { method: "POST", body: JSON.stringify({ name: fields.name.value.trim(), provider: mode === "chatgpt" ? "openai" : "custom", authType: mode === "chatgpt" ? "chatgpt" : "providerConfig", plaintextContext: fields.plaintextContext.checked, ...(mode === "adopt" ? { codexHome: fields.home.value.trim() } : {}) }) });
       this.current = { node: { nodeId }, account: created };
       fields.node.disabled = fields.mode.disabled = fields.home.disabled = true;
       this.dialog.querySelector("[data-account-actions]").hidden = false;

@@ -9,26 +9,36 @@ local JSONL mirror, disk outbox, or alternate source of truth.
 
 ## Portable context defaults
 
-Codex runtime `0.155.1-mira.3` enables `features.mira_plaintext_context` by
-default for all providers and child threads. New collaboration messages carry
-readable text, and all compaction entry points use the existing ordinary
-Responses summarizer. The resulting checkpoint contains ordinary messages and
-a plaintext summary, with the original canonical history retained. Manual and
-automatic compaction share this policy, including when token-budget mode is
-enabled. The model, provider and authentication are not changed to select it.
-The plaintext request uses the same retry classification as sampling: permanent
-input errors stop immediately, while temporary rate limits retain cancellable
-backoff and completed work.
+Since runtime `0.170.0-mira.3`, `features.mira_plaintext_context` defaults to
+`false` inside Codex so official OpenAI / ChatGPT accounts match unmodified
+upstream Codex (native `collaboration` tools with encrypted message parameters,
+native remote/token-budget/async compaction, and upstream retry cadence).
+
+Mira exposes a per-account `plaintextContext` switch in `desiredAppServer` and
+the account dialog:
+
+- **Custom API providers** (`provider.id != "openai"`): default to `true`,
+  passing `-c features.mira_plaintext_context=true` and `-c agents.max_threads=1000`
+  before explicit user overrides so new collaboration messages carry readable
+  text and all compaction entry points use the ordinary Responses summarizer.
+- **Official OpenAI / ChatGPT accounts** (`provider.id == "openai"`): default to
+  `false`, passing neither override unless explicitly opted in.
+
+When enabled, manual and automatic compaction share the plaintext summary policy,
+including when token-budget mode is enabled, and the model, provider,
+authentication, compaction hooks and canonical history remain unchanged.
+Custom API providers (and opt-in `mira_plaintext_context = true` accounts) also
+keep Mira's shared Responses retry classification: permanent input errors stop
+immediately, temporary rate limits retain cancellable backoff and completed
+work, and `ServerOverloaded` uses the bounded 30/60/120/300 s schedule.
 This includes the gateway's complete `ratelimiter: tpm acquire project: tpm peek
 tpm:project:…: context deadline exceeded` diagnostic when mislabeled HTTP 401;
 ordinary authentication errors are not classified as temporary rate limits.
 
-An explicit `features.mira_plaintext_context = false` retains the upstream
-encrypted-compaction/token-budget selection for compatibility testing; the
-legacy provider-specific plaintext message option still works. Old encrypted
-history is not rewritten, and encrypted model reasoning remains an independent
-mechanism. Such history can still require the existing scoped recovery flow
-after an incompatible account switch.
+The legacy provider-specific `plaintext_agent_messages = true` option still
+works. Old encrypted history is not rewritten, and encrypted model reasoning
+remains an independent mechanism. Such history can still require the existing
+scoped recovery flow after an incompatible account switch.
 
 ## Model rate limits
 

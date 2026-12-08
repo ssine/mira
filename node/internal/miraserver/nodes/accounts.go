@@ -206,7 +206,7 @@ func (service *Service) ReportAccounts(ctx context.Context, nodeID string, raw a
 			}
 			clean["provider"] = view
 		}
-		for _, key := range []string{"status", "runtimeId", "codexHome", "codexPath", "codexVersion", "listenUrl", "startedAt", "miraCliPath", "runtimePreparing", "lastError", "busy"} {
+		for _, key := range []string{"status", "runtimeId", "codexHome", "codexPath", "codexVersion", "listenUrl", "startedAt", "miraCliPath", "runtimePreparing", "lastError", "busy", "plaintextContext"} {
 			if value, exists := reported[key]; exists {
 				if text, ok := value.(string); ok && (len(text) > 4096 || strings.ContainsRune(text, 0)) {
 					continue
@@ -318,6 +318,13 @@ func (service *Service) CreateAccount(ctx context.Context, request *http.Request
 	desired := map[string]any{"running": false, "listenUrl": "ws://127.0.0.1:0"}
 	if home.Value != nil {
 		desired["codexHome"] = *home.Value
+	}
+	if rawPlaintext, present := body["plaintextContext"]; present && rawPlaintext != nil {
+		plaintext, ok := rawPlaintext.(bool)
+		if !ok {
+			return result(400, map[string]any{"error": "plaintextContext must be a boolean"}), nil
+		}
+		desired["plaintextContext"] = plaintext
 	}
 	encoded, err := marshalJSON(desired)
 	if err != nil {

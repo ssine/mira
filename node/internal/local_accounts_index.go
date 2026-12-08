@@ -23,6 +23,7 @@ type localCodexAccount struct {
 	Enabled          bool     `json:"enabled"`
 	CodexPath        string   `json:"codexPath,omitempty"`
 	CodexHome        string   `json:"codexHome"`
+	PlaintextContext *bool    `json:"plaintextContext,omitempty"`
 	ConfigOverrides  []string `json:"configOverrides,omitempty"`
 	EnvironmentFiles []string `json:"environmentFiles,omitempty"`
 	InheritEnv       []string `json:"inheritEnv,omitempty"`
@@ -120,7 +121,8 @@ func (client *controlClient) buildLocalCodexIndex(accounts []desiredCodexAccount
 		}
 		result = append(result, localCodexAccount{
 			NodeAccountID: account.NodeAccountID, Name: account.Name, Enabled: account.Enabled,
-			CodexPath: codexPath, CodexHome: home, ConfigOverrides: effective.ConfigOverrides,
+			CodexPath: codexPath, CodexHome: home, PlaintextContext: desired.PlaintextContext,
+			ConfigOverrides:  effective.ConfigOverrides,
 			EnvironmentFiles: desired.EnvironmentFiles, InheritEnv: desired.InheritEnv, Legacy: account.IsDefault,
 		})
 	}

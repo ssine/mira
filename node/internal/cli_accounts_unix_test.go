@@ -85,12 +85,12 @@ func TestLocalAccountIndexFromDesiredState(t *testing.T) {
 	}
 	mafia := byID[id]
 	if mafia.Name != "Mafia" || mafia.Legacy || mafia.CodexHome != filepath.Join(directory, "accounts", id, "codex") ||
-		strings.Join(mafia.ConfigOverrides, ";") != `agents.max_threads=1000;model="mafia"` || strings.Join(mafia.InheritEnv, ",") != "EXTRA" {
+		strings.Join(mafia.ConfigOverrides, ";") != `model="mafia"` || strings.Join(mafia.InheritEnv, ",") != "EXTRA" {
 		t.Fatalf("account entry: %#v", mafia)
 	}
 	legacy := byID["63799911-4ed0-5f3d-d831-97d4560f7a47"]
 	if !legacy.Legacy || legacy.CodexHome != filepath.Join(directory, "node-codex") ||
-		strings.Join(legacy.ConfigOverrides, ";") != `agents.max_threads=1000;model="node";model="local"` {
+		strings.Join(legacy.ConfigOverrides, ";") != `model="node";model="local"` {
 		t.Fatalf("legacy entry: %#v", legacy)
 	}
 	if len(index.Claude) != 1 || index.Claude[0].NodeAccountID != "c71824ca-bd0c-4e5e-b224-4553561d6944" || index.Claude[0].Name != "Max" {
@@ -121,7 +121,7 @@ func TestCodexLauncherRunsSelectedAccountOffline(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(directory, "accounts", id, "profile.json"), profile, 0600); err != nil {
 		t.Fatal(err)
 	}
-	index, _ := json.Marshal(localAccountIndex{SchemaVersion: 1, Codex: []localCodexAccount{{NodeAccountID: id, Name: "Mafia", Enabled: true, CodexHome: home, ConfigOverrides: []string{codexDefaultSubagentOverride}}}})
+	index, _ := json.Marshal(localAccountIndex{SchemaVersion: 1, Codex: []localCodexAccount{{NodeAccountID: id, Name: "Mafia", Enabled: true, CodexHome: home}}})
 	if err := os.WriteFile(filepath.Join(directory, "accounts", localAccountIndexName), index, 0600); err != nil {
 		t.Fatal(err)
 	}
@@ -145,7 +145,7 @@ case "$*" in *"features list"*) exit 1 ;; esac
 		t.Fatal(err)
 	}
 	output := string(data)
-	for _, expected := range []string{`model_provider="mafia"`, `approval_policy="never"`, "HOME_DIR=" + home, "KEY=profile-secret", "TOKEN=\n", "exec\nhi\n"} {
+	for _, expected := range []string{codexPlaintextEnableOverride, codexDefaultSubagentOverride, `model_provider="mafia"`, `approval_policy="never"`, "HOME_DIR=" + home, "KEY=profile-secret", "TOKEN=\n", "exec\nhi\n"} {
 		if !strings.Contains(output, expected) {
 			t.Fatalf("offline Codex launch missing %q:\n%s", expected, output)
 		}

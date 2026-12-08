@@ -99,14 +99,14 @@ func listLocalCodexAccounts(identityFile string, egress *accountegress.Manager) 
 		}
 		home := filepath.Join(dir, "accounts", entry.Name(), "codex")
 		if info, err := os.Stat(home); err == nil && info.IsDir() {
-			accounts = append(accounts, localCodexAccount{NodeAccountID: id, Enabled: true, CodexHome: home, ConfigOverrides: []string{codexDefaultSubagentOverride}})
+			accounts = append(accounts, localCodexAccount{NodeAccountID: id, Enabled: true, CodexHome: home})
 		}
 	}
 	if len(accounts) == 0 {
 		// Never enrolled or never reconciled: offer the ambient Codex home.
 		home, err := effectiveAccountHome("")
 		if err == nil {
-			accounts = append(accounts, localCodexAccount{Enabled: true, CodexHome: home, ConfigOverrides: []string{codexDefaultSubagentOverride}, Legacy: true})
+			accounts = append(accounts, localCodexAccount{Enabled: true, CodexHome: home, Legacy: true})
 		}
 	}
 	result := make([]localAccountChoice, 0, len(accounts))
@@ -628,13 +628,15 @@ func runCodexAccount(ctx context.Context, launch codexLaunch, args []string, std
 		return err
 	}
 	overrides := append(append([]string(nil), account.ConfigOverrides...), managed...)
-	environment, _, err := prepareAccountEnvironment(configuration, desiredAppServer{
+	environment, providerView, err := prepareAccountEnvironment(configuration, desiredAppServer{
 		CodexHome: account.CodexHome, ConfigOverrides: overrides,
 		EnvironmentFiles: account.EnvironmentFiles, InheritEnv: account.InheritEnv,
 	})
 	if err != nil {
 		return err
 	}
+	providerID, _ := providerView["id"].(string)
+	defaults, _ := codexLauncherDefaultOverrides(providerID, account.CodexHome, account.PlaintextContext)
 	if err := os.MkdirAll(account.CodexHome, 0700); err != nil {
 		return fmt.Errorf("create Codex home: %w", err)
 	}
@@ -647,7 +649,12 @@ func runCodexAccount(ctx context.Context, launch codexLaunch, args []string, std
 		environment = append(environment, accountegress.EnvList(values)...)
 	}
 	// Launcher defaults come first so explicit user arguments still win.
-	arguments := []string{"-c", codexDefaultSubagentOverride}
+	arguments := make([]string, 0, len(defaults)*2+16)
+	defaultSet := map[string]bool{}
+	for _, override := range defaults {
+		arguments = append(arguments, "-c", override)
+		defaultSet[override] = true
+	}
 	if launch.client != nil {
 		storeID := os.Getenv("MIRA_CODEX_STORE_ID")
 		if storeID == "" {
@@ -686,7 +693,7 @@ func runCodexAccount(ctx context.Context, launch codexLaunch, args []string, std
 		}
 	}
 	for _, override := range finalOverrides {
-		if override != codexDefaultSubagentOverride {
+		if !defaultSet[override] {
 			arguments = append(arguments, "-c", override)
 		}
 	}

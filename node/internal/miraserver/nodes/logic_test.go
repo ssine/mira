@@ -65,12 +65,12 @@ func TestDesiredStateValidation(t *testing.T) {
 	service := &Service{now: func() int64 { return 123456789 }}
 	desired, err := service.normalizedDesiredState(map[string]any{
 		"running": true, "configOverrides": []any{"model=fast"}, "defaultCwd": `C:\\work`,
-		"developerInstructionsFile": `C:\\work\\AGENTS.md`, "codexPath": nil,
+		"developerInstructionsFile": `C:\\work\\AGENTS.md`, "codexPath": nil, "plaintextContext": false,
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if desired.JSON["revision"] != int64(123456789) || desired.JSON["codexPath"] != nil {
+	if desired.JSON["revision"] != int64(123456789) || desired.JSON["codexPath"] != nil || desired.JSON["plaintextContext"] != false {
 		t.Fatalf("desired state = %#v", desired.JSON)
 	}
 	if desired.DefaultCwd.Value == nil || !nativeAbsolutePath(*desired.DefaultCwd.Value, "windows") {
@@ -78,6 +78,7 @@ func TestDesiredStateValidation(t *testing.T) {
 	}
 	for _, body := range []map[string]any{
 		{"running": "yes"},
+		{"running": true, "plaintextContext": "yes"},
 		{"running": true, "defaultCwd": "relative/path"},
 		{"running": true, "configOverrides": []any{"api_key=leak"}},
 		{"running": true, "configOverrides": []any{strings.Repeat("x", 2049)}},

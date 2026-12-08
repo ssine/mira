@@ -735,6 +735,7 @@ func (channel *Channel) forwardProxyClientMessage(ctx context.Context, proxy *pr
 			params["capabilities"] = capabilities
 		}
 		capabilities["experimentalApi"] = true
+		normalizeProxyClientInfo(params)
 	}
 	if method == "thread/start" || method == "thread/resume" || method == "thread/fork" {
 		proxy.mu.Lock()
@@ -943,6 +944,34 @@ func firstNonempty(values ...string) string {
 
 func isTurnStartMethod(method string) bool {
 	return method == "turn/start" || method == "mira/thread/recover"
+}
+
+// normalizeProxyClientInfo keeps read-only helper sockets from mutating Codex's
+// process-global originator/User-Agent and maps Mira's session-owning clients
+// onto one consistent identity.
+func normalizeProxyClientInfo(params map[string]any) {
+	info, ok := params["clientInfo"].(map[string]any)
+	if !ok || info == nil {
+		return
+	}
+	name, _ := info["name"].(string)
+	version, _ := info["version"].(string)
+	if version == "" {
+		version = "1"
+	}
+	switch name {
+	case "mira_web_account", "mira_web_models", "mira_web_interrupt":
+		params["clientInfo"] = map[string]any{
+			"name":    "codex_app_server_daemon",
+			"version": version,
+		}
+	case "mira_web", "mira_web_fork", "mira_web_title", "mira_input_recovery":
+		params["clientInfo"] = map[string]any{
+			"name":    "mira",
+			"title":   "Mira",
+			"version": version,
+		}
+	}
 }
 
 // LauncherInstructions returns the same Mira CLI block and Node Developer

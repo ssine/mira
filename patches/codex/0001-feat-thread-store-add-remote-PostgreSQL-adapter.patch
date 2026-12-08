@@ -1,4 +1,4 @@
-From 4bce35c0762834b6e7a00470d4fa16a969746792 Mon Sep 17 00:00:00 2001
+From e3edfdc143c18d5801ae02bc575f65b913b997e7 Mon Sep 17 00:00:00 2001
 From: ssine <liu.siyao@qq.com>
 Date: Tue, 13 Oct 2026 18:24:39 +0800
 Subject: [PATCH] feat(thread-store): add Mira persistence and input
@@ -24,7 +24,6 @@ Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
  codex-rs/app-server/README.md                 |   27 +
  codex-rs/app-server/src/lib.rs                |    5 +-
  codex-rs/app-server/src/message_processor.rs  |   18 +
- ...essage_processor_thread_lifecycle_tests.rs |    6 +-
  codex-rs/app-server/src/notification_media.rs |    3 +-
  codex-rs/app-server/src/request_processors.rs |    2 +
  .../persisted_resume_settings_tests.rs        |    1 +
@@ -38,16 +37,12 @@ Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
  codex-rs/app-server/src/thread_residency.rs   |  104 ++
  .../app-server/src/thread_residency_tests.rs  |   37 +
  codex-rs/app-server/src/thread_state.rs       |    5 +
- .../tests/common/test_app_server.rs           |   12 +
- .../app-server/tests/suite/v2/config_rpc.rs   |    2 +
- .../tests/suite/v2/daemon_update_recovery.rs  |    5 +-
- .../suite/v2/experimental_feature_list.rs     |    2 +
  codex-rs/app-server/tests/suite/v2/mod.rs     |    1 +
  .../app-server/tests/suite/v2/projects.rs     |   21 +-
  .../tests/suite/v2/thread_residency.rs        |  257 ++++
  .../tests/suite/v2/thread_unsubscribe.rs      |  134 +-
  codex-rs/codex-api/src/api_bridge.rs          |   39 +
- codex-rs/codex-api/src/api_bridge_tests.rs    |  208 ++-
+ codex-rs/codex-api/src/api_bridge_tests.rs    |  200 +++
  codex-rs/codex-api/src/sse/responses.rs       |   73 +-
  codex-rs/codex-api/src/sse/responses_error.rs |    4 +
  .../tests/encrypted_context_retry.rs          |   97 ++
@@ -71,8 +66,8 @@ Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
  codex-rs/core/src/image_compaction.rs         |  157 +++
  codex-rs/core/src/image_compaction_tests.rs   |  117 ++
  codex-rs/core/src/lib.rs                      |    2 +
- codex-rs/core/src/responses_retry.rs          |   88 +-
- codex-rs/core/src/responses_retry_tests.rs    |   22 +
+ codex-rs/core/src/responses_retry.rs          |  105 +-
+ codex-rs/core/src/responses_retry_tests.rs    |   65 +
  codex-rs/core/src/session/async_compaction.rs |    9 +-
  codex-rs/core/src/session/handlers.rs         |   15 +
  codex-rs/core/src/session/input_recovery.rs   |   79 ++
@@ -81,7 +76,7 @@ Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
  .../core/src/session/reasoning_recovery.rs    |  189 +++
  .../src/session/reasoning_recovery_tests.rs   |  107 ++
  codex-rs/core/src/session/session.rs          |   19 +
- codex-rs/core/src/session/tests.rs            |   11 +
+ codex-rs/core/src/session/tests.rs            |    7 +
  codex-rs/core/src/session/turn.rs             |  113 +-
  codex-rs/core/src/tasks/compact.rs            |   28 +-
  codex-rs/core/src/tasks/failure_tests.rs      |   61 +
@@ -95,7 +90,6 @@ Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
  codex-rs/core/src/tools/mod.rs                |    1 +
  .../src/tools/plaintext_agent_messages.rs     |  111 ++
  codex-rs/core/src/tools/spec_plan.rs          |   87 +-
- codex-rs/core/tests/common/lib.rs             |    6 +
  codex-rs/core/tests/responses_headers.rs      |    3 +
  codex-rs/core/tests/suite/client.rs           |    4 +
  .../core/tests/suite/client_websockets.rs     |    1 +
@@ -105,9 +99,8 @@ Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
  codex-rs/core/tests/suite/mod.rs              |    5 +
  .../tests/suite/pending_input_persistence.rs  |   21 +-
  .../tests/suite/plaintext_agent_messages.rs   |  228 ++++
- .../core/tests/suite/plaintext_compaction.rs  |   92 ++
- codex-rs/core/tests/suite/rate_limit_retry.rs |  257 ++++
- codex-rs/core/tests/suite/retry_after.rs      |  213 +--
+ .../core/tests/suite/plaintext_compaction.rs  |   97 ++
+ codex-rs/core/tests/suite/rate_limit_retry.rs |  278 ++++
  .../core/tests/suite/settings_constraints.rs  |    1 +
  ...uite__rate_limit_retry__http_429_wait.snap |    6 +
  .../suite/stream_error_allows_next_turn.rs    |    1 +
@@ -118,8 +111,6 @@ Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
  codex-rs/model-provider-info/src/lib.rs       |    8 +
  .../src/model_provider_info_tests.rs          |    4 +
  codex-rs/model-provider/src/provider_tests.rs |    1 +
- codex-rs/protocol/src/error.rs                |   13 +-
- codex-rs/protocol/src/error_tests.rs          |    2 +-
  codex-rs/protocol/src/protocol.rs             |   21 +
  codex-rs/state/src/extract.rs                 |    1 +
  codex-rs/thread-manager-sample/src/main.rs    |    2 +
@@ -147,7 +138,7 @@ Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
  codex-rs/tui/src/chatwidget/protocol.rs       |    1 +
  .../generated/notification_registry.py        |    3 +
  .../src/openai_codex/generated/v2_all.py      |   41 +
- 141 files changed, 9149 insertions(+), 492 deletions(-)
+ 132 files changed, 9075 insertions(+), 379 deletions(-)
  create mode 100644 codex-rs/app-server-protocol/schema/json/v2/MiraThreadForkProgressNotification.json
  create mode 100644 codex-rs/app-server-protocol/schema/typescript/v2/MiraThreadForkProgressNotification.ts
  create mode 100644 codex-rs/app-server-protocol/schema/typescript/v2/MiraThreadResidencyCandidate.ts
@@ -190,7 +181,7 @@ Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
  create mode 100644 codex-rs/thread-store/src/remote_http/writer.rs
 
 diff --git a/codex-rs/Cargo.lock b/codex-rs/Cargo.lock
-index 9ff507f98f..e16a94bcd1 100644
+index 9ff507f..e16a94b 100644
 --- a/codex-rs/Cargo.lock
 +++ b/codex-rs/Cargo.lock
 @@ -287,7 +287,7 @@ checksum = "2a4385e2e34eb35d6b3efe798b9eb88096925d87726c0798709bf56d9ed84af3"
@@ -1745,7 +1736,7 @@ index 9ff507f98f..e16a94bcd1 100644
   "anyhow",
   "assert_cmd",
 diff --git a/codex-rs/app-server-protocol/schema/json/ClientRequest.json b/codex-rs/app-server-protocol/schema/json/ClientRequest.json
-index e8502e4d5d..294588c56e 100644
+index e8502e4..294588c 100644
 --- a/codex-rs/app-server-protocol/schema/json/ClientRequest.json
 +++ b/codex-rs/app-server-protocol/schema/json/ClientRequest.json
 @@ -2480,6 +2480,26 @@
@@ -1776,7 +1767,7 @@ index e8502e4d5d..294588c56e 100644
        "description": "Initial collaboration mode to use when the TUI starts.",
        "enum": [
 diff --git a/codex-rs/app-server-protocol/schema/json/ServerNotification.json b/codex-rs/app-server-protocol/schema/json/ServerNotification.json
-index f39713d496..f299d752f3 100644
+index f39713d..f299d75 100644
 --- a/codex-rs/app-server-protocol/schema/json/ServerNotification.json
 +++ b/codex-rs/app-server-protocol/schema/json/ServerNotification.json
 @@ -3317,6 +3317,44 @@
@@ -1852,7 +1843,7 @@ index f39713d496..f299d752f3 100644
        "properties": {
          "method": {
 diff --git a/codex-rs/app-server-protocol/schema/json/codex_app_server_protocol.schemas.json b/codex-rs/app-server-protocol/schema/json/codex_app_server_protocol.schemas.json
-index 762933428e..a2082742ea 100644
+index 7629334..a208274 100644
 --- a/codex-rs/app-server-protocol/schema/json/codex_app_server_protocol.schemas.json
 +++ b/codex-rs/app-server-protocol/schema/json/codex_app_server_protocol.schemas.json
 @@ -4767,6 +4767,26 @@
@@ -1950,7 +1941,7 @@ index 762933428e..a2082742ea 100644
          "properties": {
            "detailedExplanation": {
 diff --git a/codex-rs/app-server-protocol/schema/json/codex_app_server_protocol.v2.schemas.json b/codex-rs/app-server-protocol/schema/json/codex_app_server_protocol.v2.schemas.json
-index d26f060332..216c5bf306 100644
+index d26f060..216c5bf 100644
 --- a/codex-rs/app-server-protocol/schema/json/codex_app_server_protocol.v2.schemas.json
 +++ b/codex-rs/app-server-protocol/schema/json/codex_app_server_protocol.v2.schemas.json
 @@ -12404,6 +12404,66 @@
@@ -2049,7 +2040,7 @@ index d26f060332..216c5bf306 100644
              "method": {
 diff --git a/codex-rs/app-server-protocol/schema/json/v2/MiraThreadForkProgressNotification.json b/codex-rs/app-server-protocol/schema/json/v2/MiraThreadForkProgressNotification.json
 new file mode 100644
-index 0000000000..23ba9a8411
+index 0000000..23ba9a8
 --- /dev/null
 +++ b/codex-rs/app-server-protocol/schema/json/v2/MiraThreadForkProgressNotification.json
 @@ -0,0 +1,53 @@
@@ -16310,7 +16301,7 @@ z&gD<J5^z^!ny~)X=JrPc@0GQl&OA3g<F1NZuwCwoD_gJ3Iopz+eK_!k!BgFNe@`(2
 E0GKu!o&W#<
 
 diff --git a/codex-rs/app-server-protocol/schema/typescript/ServerNotification.ts b/codex-rs/app-server-protocol/schema/typescript/ServerNotification.ts
-index 87fcbcbb7a..d0eaeaabf1 100644
+index 87fcbcb..d0eaeaa 100644
 --- a/codex-rs/app-server-protocol/schema/typescript/ServerNotification.ts
 +++ b/codex-rs/app-server-protocol/schema/typescript/ServerNotification.ts
 @@ -33,6 +33,7 @@ import type { McpServerEventStreamNotification } from "./v2/McpServerEventStream
@@ -16328,7 +16319,7 @@ index 87fcbcbb7a..d0eaeaabf1 100644
 -export type ServerNotification = { "method": "error", "params": ErrorNotification } | { "method": "thread/started", "params": ThreadStartedNotification } | { "method": "thread/status/changed", "params": ThreadStatusChangedNotification } | { "method": "thread/readState/changed", "params": ThreadReadStateChangedNotification } | { "method": "thread/archived", "params": ThreadArchivedNotification } | { "method": "thread/deleted", "params": ThreadDeletedNotification } | { "method": "thread/unarchived", "params": ThreadUnarchivedNotification } | { "method": "thread/closed", "params": ThreadClosedNotification } | { "method": "thread/reverted", "params": ThreadRevertedNotification } | { "method": "skills/changed", "params": SkillsChangedNotification } | { "method": "thread/name/updated", "params": ThreadNameUpdatedNotification } | { "method": "thread/section/changed", "params": ThreadSectionChangedNotification } | { "method": "thread/attachment/updated", "params": ThreadAttachmentUpdatedNotification } | { "method": "thread/goal/updated", "params": ThreadGoalUpdatedNotification } | { "method": "thread/prediction/updated", "params": ThreadPredictionUpdatedNotification } | { "method": "thread/goal/cleared", "params": ThreadGoalClearedNotification } | { "method": "thread/queue/changed", "params": ThreadQueueChangedNotification } | { "method": "project/changed", "params": ProjectChangedNotification } | { "method": "thread/project/updated", "params": ThreadProjectUpdatedNotification } | { "method": "thread/environment/connected", "params": EnvironmentConnectionNotification } | { "method": "thread/environment/disconnected", "params": EnvironmentConnectionNotification } | { "method": "thread/settings/updated", "params": ThreadSettingsUpdatedNotification } | { "method": "thread/tokenUsage/updated", "params": ThreadTokenUsageUpdatedNotification } | { "method": "turn/started", "params": TurnStartedNotification } | { "method": "hook/started", "params": HookStartedNotification } | { "method": "turn/completed", "params": TurnCompletedNotification } | { "method": "hook/completed", "params": HookCompletedNotification } | { "method": "turn/diff/updated", "params": TurnDiffUpdatedNotification } | { "method": "turn/plan/updated", "params": TurnPlanUpdatedNotification } | { "method": "item/started", "params": ItemStartedNotification } | { "method": "item/autoApprovalReview/started", "params": ItemGuardianApprovalReviewStartedNotification } | { "method": "item/autoApprovalReview/completed", "params": ItemGuardianApprovalReviewCompletedNotification } | { "method": "autoApprovalReview/strictReviewRequired", "params": StrictReviewRequiredNotification } | { "method": "item/completed", "params": ItemCompletedNotification } | { "method": "rawResponseItem/completed", "params": RawResponseItemCompletedNotification } | { "method": "rawResponse/completed", "params": RawResponseCompletedNotification } | { "method": "item/agentMessage/delta", "params": AgentMessageDeltaNotification } | { "method": "item/plan/delta", "params": PlanDeltaNotification } | { "method": "command/exec/outputDelta", "params": CommandExecOutputDeltaNotification } | { "method": "process/outputDelta", "params": ProcessOutputDeltaNotification } | { "method": "process/exited", "params": ProcessExitedNotification } | { "method": "item/commandExecution/outputDelta", "params": CommandExecutionOutputDeltaNotification } | { "method": "item/commandExecution/terminalInteraction", "params": TerminalInteractionNotification } | { "method": "item/fileChange/outputDelta", "params": FileChangeOutputDeltaNotification } | { "method": "item/fileChange/patchUpdated", "params": FileChangePatchUpdatedNotification } | { "method": "serverRequest/resolved", "params": ServerRequestResolvedNotification } | { "method": "item/mcpToolCall/progress", "params": McpToolCallProgressNotification } | { "method": "mcpServer/oauthLogin/completed", "params": McpServerOauthLoginCompletedNotification } | { "method": "mcpServer/startupStatus/updated", "params": McpServerStatusUpdatedNotification } | { "method": "mcpServer/event/stream/notification", "params": McpServerEventStreamNotification } | { "method": "account/updated", "params": AccountUpdatedNotification } | { "method": "account/gatewayOAuth/changed", "params": GatewayOAuthChangedNotification } | { "method": "account/rateLimits/updated", "params": AccountRateLimitsUpdatedNotification } | { "method": "app/list/updated", "params": AppListUpdatedNotification } | { "method": "remoteControl/status/changed", "params": RemoteControlStatusChangedNotification } | { "method": "externalAgentConfig/import/progress", "params": ExternalAgentConfigImportProgressNotification } | { "method": "externalAgentConfig/import/completed", "params": ExternalAgentConfigImportCompletedNotification } | { "method": "fs/changed", "params": FsChangedNotification } | { "method": "item/reasoning/summaryTextDelta", "params": ReasoningSummaryTextDeltaNotification } | { "method": "item/reasoning/summaryPartAdded", "params": ReasoningSummaryPartAddedNotification } | { "method": "item/reasoning/textDelta", "params": ReasoningTextDeltaNotification } | { "method": "thread/compacted", "params": ContextCompactedNotification } | { "method": "model/rerouted", "params": ModelReroutedNotification } | { "method": "model/verification", "params": ModelVerificationNotification } | { "method": "modelProvider/authRecoveryStarted", "params": AuthRecoveryNotification } | { "method": "modelProvider/authRecoveryCompleted", "params": AuthRecoveryNotification } | { "method": "turn/moderationMetadata", "params": TurnModerationMetadataNotification } | { "method": "model/safetyBuffering/updated", "params": ModelSafetyBufferingUpdatedNotification } | { "method": "warning", "params": WarningNotification } | { "method": "guardianWarning", "params": GuardianWarningNotification } | { "method": "deprecationNotice", "params": DeprecationNoticeNotification } | { "method": "configWarning", "params": ConfigWarningNotification } | { "method": "fuzzyFileSearch/sessionUpdated", "params": FuzzyFileSearchSessionUpdatedNotification } | { "method": "fuzzyFileSearch/sessionCompleted", "params": FuzzyFileSearchSessionCompletedNotification } | { "method": "thread/realtime/started", "params": ThreadRealtimeStartedNotification } | { "method": "thread/realtime/itemAdded", "params": ThreadRealtimeItemAddedNotification } | { "method": "thread/realtime/item/started", "params": ThreadRealtimeItemStartedNotification } | { "method": "thread/realtime/item/transcript/delta", "params": ThreadRealtimeItemTranscriptDeltaNotification } | { "method": "thread/realtime/item/completed", "params": ThreadRealtimeItemCompletedNotification } | { "method": "thread/realtime/transcript/delta", "params": ThreadRealtimeTranscriptDeltaNotification } | { "method": "thread/realtime/transcript/done", "params": ThreadRealtimeTranscriptDoneNotification } | { "method": "thread/realtime/outputAudio/delta", "params": ThreadRealtimeOutputAudioDeltaNotification } | { "method": "thread/realtime/sdp", "params": ThreadRealtimeSdpNotification } | { "method": "thread/realtime/error", "params": ThreadRealtimeErrorNotification } | { "method": "thread/realtime/closed", "params": ThreadRealtimeClosedNotification } | { "method": "windows/worldWritableWarning", "params": WindowsWorldWritableWarningNotification } | { "method": "windowsSandbox/setupCompleted", "params": WindowsSandboxSetupCompletedNotification } | { "method": "account/login/completed", "params": AccountLoginCompletedNotification };
 +export type ServerNotification = { "method": "error", "params": ErrorNotification } | { "method": "mira/thread/fork/progress", "params": MiraThreadForkProgressNotification } | { "method": "thread/started", "params": ThreadStartedNotification } | { "method": "thread/status/changed", "params": ThreadStatusChangedNotification } | { "method": "thread/readState/changed", "params": ThreadReadStateChangedNotification } | { "method": "thread/archived", "params": ThreadArchivedNotification } | { "method": "thread/deleted", "params": ThreadDeletedNotification } | { "method": "thread/unarchived", "params": ThreadUnarchivedNotification } | { "method": "thread/closed", "params": ThreadClosedNotification } | { "method": "thread/reverted", "params": ThreadRevertedNotification } | { "method": "skills/changed", "params": SkillsChangedNotification } | { "method": "thread/name/updated", "params": ThreadNameUpdatedNotification } | { "method": "thread/section/changed", "params": ThreadSectionChangedNotification } | { "method": "thread/attachment/updated", "params": ThreadAttachmentUpdatedNotification } | { "method": "thread/goal/updated", "params": ThreadGoalUpdatedNotification } | { "method": "thread/prediction/updated", "params": ThreadPredictionUpdatedNotification } | { "method": "thread/goal/cleared", "params": ThreadGoalClearedNotification } | { "method": "thread/queue/changed", "params": ThreadQueueChangedNotification } | { "method": "project/changed", "params": ProjectChangedNotification } | { "method": "thread/project/updated", "params": ThreadProjectUpdatedNotification } | { "method": "thread/environment/connected", "params": EnvironmentConnectionNotification } | { "method": "thread/environment/disconnected", "params": EnvironmentConnectionNotification } | { "method": "thread/settings/updated", "params": ThreadSettingsUpdatedNotification } | { "method": "thread/tokenUsage/updated", "params": ThreadTokenUsageUpdatedNotification } | { "method": "turn/started", "params": TurnStartedNotification } | { "method": "hook/started", "params": HookStartedNotification } | { "method": "turn/completed", "params": TurnCompletedNotification } | { "method": "hook/completed", "params": HookCompletedNotification } | { "method": "turn/diff/updated", "params": TurnDiffUpdatedNotification } | { "method": "turn/plan/updated", "params": TurnPlanUpdatedNotification } | { "method": "item/started", "params": ItemStartedNotification } | { "method": "item/autoApprovalReview/started", "params": ItemGuardianApprovalReviewStartedNotification } | { "method": "item/autoApprovalReview/completed", "params": ItemGuardianApprovalReviewCompletedNotification } | { "method": "autoApprovalReview/strictReviewRequired", "params": StrictReviewRequiredNotification } | { "method": "item/completed", "params": ItemCompletedNotification } | { "method": "rawResponseItem/completed", "params": RawResponseItemCompletedNotification } | { "method": "rawResponse/completed", "params": RawResponseCompletedNotification } | { "method": "item/agentMessage/delta", "params": AgentMessageDeltaNotification } | { "method": "item/plan/delta", "params": PlanDeltaNotification } | { "method": "command/exec/outputDelta", "params": CommandExecOutputDeltaNotification } | { "method": "process/outputDelta", "params": ProcessOutputDeltaNotification } | { "method": "process/exited", "params": ProcessExitedNotification } | { "method": "item/commandExecution/outputDelta", "params": CommandExecutionOutputDeltaNotification } | { "method": "item/commandExecution/terminalInteraction", "params": TerminalInteractionNotification } | { "method": "item/fileChange/outputDelta", "params": FileChangeOutputDeltaNotification } | { "method": "item/fileChange/patchUpdated", "params": FileChangePatchUpdatedNotification } | { "method": "serverRequest/resolved", "params": ServerRequestResolvedNotification } | { "method": "item/mcpToolCall/progress", "params": McpToolCallProgressNotification } | { "method": "mcpServer/oauthLogin/completed", "params": McpServerOauthLoginCompletedNotification } | { "method": "mcpServer/startupStatus/updated", "params": McpServerStatusUpdatedNotification } | { "method": "mcpServer/event/stream/notification", "params": McpServerEventStreamNotification } | { "method": "account/updated", "params": AccountUpdatedNotification } | { "method": "account/gatewayOAuth/changed", "params": GatewayOAuthChangedNotification } | { "method": "account/rateLimits/updated", "params": AccountRateLimitsUpdatedNotification } | { "method": "app/list/updated", "params": AppListUpdatedNotification } | { "method": "remoteControl/status/changed", "params": RemoteControlStatusChangedNotification } | { "method": "externalAgentConfig/import/progress", "params": ExternalAgentConfigImportProgressNotification } | { "method": "externalAgentConfig/import/completed", "params": ExternalAgentConfigImportCompletedNotification } | { "method": "fs/changed", "params": FsChangedNotification } | { "method": "item/reasoning/summaryTextDelta", "params": ReasoningSummaryTextDeltaNotification } | { "method": "item/reasoning/summaryPartAdded", "params": ReasoningSummaryPartAddedNotification } | { "method": "item/reasoning/textDelta", "params": ReasoningTextDeltaNotification } | { "method": "thread/compacted", "params": ContextCompactedNotification } | { "method": "model/rerouted", "params": ModelReroutedNotification } | { "method": "model/verification", "params": ModelVerificationNotification } | { "method": "modelProvider/authRecoveryStarted", "params": AuthRecoveryNotification } | { "method": "modelProvider/authRecoveryCompleted", "params": AuthRecoveryNotification } | { "method": "turn/moderationMetadata", "params": TurnModerationMetadataNotification } | { "method": "model/safetyBuffering/updated", "params": ModelSafetyBufferingUpdatedNotification } | { "method": "warning", "params": WarningNotification } | { "method": "guardianWarning", "params": GuardianWarningNotification } | { "method": "deprecationNotice", "params": DeprecationNoticeNotification } | { "method": "configWarning", "params": ConfigWarningNotification } | { "method": "fuzzyFileSearch/sessionUpdated", "params": FuzzyFileSearchSessionUpdatedNotification } | { "method": "fuzzyFileSearch/sessionCompleted", "params": FuzzyFileSearchSessionCompletedNotification } | { "method": "thread/realtime/started", "params": ThreadRealtimeStartedNotification } | { "method": "thread/realtime/itemAdded", "params": ThreadRealtimeItemAddedNotification } | { "method": "thread/realtime/item/started", "params": ThreadRealtimeItemStartedNotification } | { "method": "thread/realtime/item/transcript/delta", "params": ThreadRealtimeItemTranscriptDeltaNotification } | { "method": "thread/realtime/item/completed", "params": ThreadRealtimeItemCompletedNotification } | { "method": "thread/realtime/transcript/delta", "params": ThreadRealtimeTranscriptDeltaNotification } | { "method": "thread/realtime/transcript/done", "params": ThreadRealtimeTranscriptDoneNotification } | { "method": "thread/realtime/outputAudio/delta", "params": ThreadRealtimeOutputAudioDeltaNotification } | { "method": "thread/realtime/sdp", "params": ThreadRealtimeSdpNotification } | { "method": "thread/realtime/error", "params": ThreadRealtimeErrorNotification } | { "method": "thread/realtime/closed", "params": ThreadRealtimeClosedNotification } | { "method": "windows/worldWritableWarning", "params": WindowsWorldWritableWarningNotification } | { "method": "windowsSandbox/setupCompleted", "params": WindowsSandboxSetupCompletedNotification } | { "method": "account/login/completed", "params": AccountLoginCompletedNotification };
 diff --git a/codex-rs/app-server-protocol/schema/typescript/ServerNotificationEnvelope.ts b/codex-rs/app-server-protocol/schema/typescript/ServerNotificationEnvelope.ts
-index 3bc76db45e..bc80444e33 100644
+index 3bc76db..bc80444 100644
 --- a/codex-rs/app-server-protocol/schema/typescript/ServerNotificationEnvelope.ts
 +++ b/codex-rs/app-server-protocol/schema/typescript/ServerNotificationEnvelope.ts
 @@ -33,6 +33,7 @@ import type { McpServerEventStreamNotification } from "./v2/McpServerEventStream
@@ -16347,7 +16338,7 @@ index 3bc76db45e..bc80444e33 100644
 +emittedAtMs?: number, } & ({ "method": "error", "params": ErrorNotification } | { "method": "mira/thread/fork/progress", "params": MiraThreadForkProgressNotification } | { "method": "thread/started", "params": ThreadStartedNotification } | { "method": "thread/status/changed", "params": ThreadStatusChangedNotification } | { "method": "thread/readState/changed", "params": ThreadReadStateChangedNotification } | { "method": "thread/archived", "params": ThreadArchivedNotification } | { "method": "thread/deleted", "params": ThreadDeletedNotification } | { "method": "thread/unarchived", "params": ThreadUnarchivedNotification } | { "method": "thread/closed", "params": ThreadClosedNotification } | { "method": "thread/reverted", "params": ThreadRevertedNotification } | { "method": "skills/changed", "params": SkillsChangedNotification } | { "method": "thread/name/updated", "params": ThreadNameUpdatedNotification } | { "method": "thread/section/changed", "params": ThreadSectionChangedNotification } | { "method": "thread/attachment/updated", "params": ThreadAttachmentUpdatedNotification } | { "method": "thread/goal/updated", "params": ThreadGoalUpdatedNotification } | { "method": "thread/prediction/updated", "params": ThreadPredictionUpdatedNotification } | { "method": "thread/goal/cleared", "params": ThreadGoalClearedNotification } | { "method": "thread/queue/changed", "params": ThreadQueueChangedNotification } | { "method": "project/changed", "params": ProjectChangedNotification } | { "method": "thread/project/updated", "params": ThreadProjectUpdatedNotification } | { "method": "thread/environment/connected", "params": EnvironmentConnectionNotification } | { "method": "thread/environment/disconnected", "params": EnvironmentConnectionNotification } | { "method": "thread/settings/updated", "params": ThreadSettingsUpdatedNotification } | { "method": "thread/tokenUsage/updated", "params": ThreadTokenUsageUpdatedNotification } | { "method": "turn/started", "params": TurnStartedNotification } | { "method": "hook/started", "params": HookStartedNotification } | { "method": "turn/completed", "params": TurnCompletedNotification } | { "method": "hook/completed", "params": HookCompletedNotification } | { "method": "turn/diff/updated", "params": TurnDiffUpdatedNotification } | { "method": "turn/plan/updated", "params": TurnPlanUpdatedNotification } | { "method": "item/started", "params": ItemStartedNotification } | { "method": "item/autoApprovalReview/started", "params": ItemGuardianApprovalReviewStartedNotification } | { "method": "item/autoApprovalReview/completed", "params": ItemGuardianApprovalReviewCompletedNotification } | { "method": "autoApprovalReview/strictReviewRequired", "params": StrictReviewRequiredNotification } | { "method": "item/completed", "params": ItemCompletedNotification } | { "method": "rawResponseItem/completed", "params": RawResponseItemCompletedNotification } | { "method": "rawResponse/completed", "params": RawResponseCompletedNotification } | { "method": "item/agentMessage/delta", "params": AgentMessageDeltaNotification } | { "method": "item/plan/delta", "params": PlanDeltaNotification } | { "method": "command/exec/outputDelta", "params": CommandExecOutputDeltaNotification } | { "method": "process/outputDelta", "params": ProcessOutputDeltaNotification } | { "method": "process/exited", "params": ProcessExitedNotification } | { "method": "item/commandExecution/outputDelta", "params": CommandExecutionOutputDeltaNotification } | { "method": "item/commandExecution/terminalInteraction", "params": TerminalInteractionNotification } | { "method": "item/fileChange/outputDelta", "params": FileChangeOutputDeltaNotification } | { "method": "item/fileChange/patchUpdated", "params": FileChangePatchUpdatedNotification } | { "method": "serverRequest/resolved", "params": ServerRequestResolvedNotification } | { "method": "item/mcpToolCall/progress", "params": McpToolCallProgressNotification } | { "method": "mcpServer/oauthLogin/completed", "params": McpServerOauthLoginCompletedNotification } | { "method": "mcpServer/startupStatus/updated", "params": McpServerStatusUpdatedNotification } | { "method": "mcpServer/event/stream/notification", "params": McpServerEventStreamNotification } | { "method": "account/updated", "params": AccountUpdatedNotification } | { "method": "account/gatewayOAuth/changed", "params": GatewayOAuthChangedNotification } | { "method": "account/rateLimits/updated", "params": AccountRateLimitsUpdatedNotification } | { "method": "app/list/updated", "params": AppListUpdatedNotification } | { "method": "remoteControl/status/changed", "params": RemoteControlStatusChangedNotification } | { "method": "externalAgentConfig/import/progress", "params": ExternalAgentConfigImportProgressNotification } | { "method": "externalAgentConfig/import/completed", "params": ExternalAgentConfigImportCompletedNotification } | { "method": "fs/changed", "params": FsChangedNotification } | { "method": "item/reasoning/summaryTextDelta", "params": ReasoningSummaryTextDeltaNotification } | { "method": "item/reasoning/summaryPartAdded", "params": ReasoningSummaryPartAddedNotification } | { "method": "item/reasoning/textDelta", "params": ReasoningTextDeltaNotification } | { "method": "thread/compacted", "params": ContextCompactedNotification } | { "method": "model/rerouted", "params": ModelReroutedNotification } | { "method": "model/verification", "params": ModelVerificationNotification } | { "method": "modelProvider/authRecoveryStarted", "params": AuthRecoveryNotification } | { "method": "modelProvider/authRecoveryCompleted", "params": AuthRecoveryNotification } | { "method": "turn/moderationMetadata", "params": TurnModerationMetadataNotification } | { "method": "model/safetyBuffering/updated", "params": ModelSafetyBufferingUpdatedNotification } | { "method": "warning", "params": WarningNotification } | { "method": "guardianWarning", "params": GuardianWarningNotification } | { "method": "deprecationNotice", "params": DeprecationNoticeNotification } | { "method": "configWarning", "params": ConfigWarningNotification } | { "method": "fuzzyFileSearch/sessionUpdated", "params": FuzzyFileSearchSessionUpdatedNotification } | { "method": "fuzzyFileSearch/sessionCompleted", "params": FuzzyFileSearchSessionCompletedNotification } | { "method": "thread/realtime/started", "params": ThreadRealtimeStartedNotification } | { "method": "thread/realtime/itemAdded", "params": ThreadRealtimeItemAddedNotification } | { "method": "thread/realtime/item/started", "params": ThreadRealtimeItemStartedNotification } | { "method": "thread/realtime/item/transcript/delta", "params": ThreadRealtimeItemTranscriptDeltaNotification } | { "method": "thread/realtime/item/completed", "params": ThreadRealtimeItemCompletedNotification } | { "method": "thread/realtime/transcript/delta", "params": ThreadRealtimeTranscriptDeltaNotification } | { "method": "thread/realtime/transcript/done", "params": ThreadRealtimeTranscriptDoneNotification } | { "method": "thread/realtime/outputAudio/delta", "params": ThreadRealtimeOutputAudioDeltaNotification } | { "method": "thread/realtime/sdp", "params": ThreadRealtimeSdpNotification } | { "method": "thread/realtime/error", "params": ThreadRealtimeErrorNotification } | { "method": "thread/realtime/closed", "params": ThreadRealtimeClosedNotification } | { "method": "windows/worldWritableWarning", "params": WindowsWorldWritableWarningNotification } | { "method": "windowsSandbox/setupCompleted", "params": WindowsSandboxSetupCompletedNotification } | { "method": "account/login/completed", "params": AccountLoginCompletedNotification });
 diff --git a/codex-rs/app-server-protocol/schema/typescript/v2/MiraThreadForkProgressNotification.ts b/codex-rs/app-server-protocol/schema/typescript/v2/MiraThreadForkProgressNotification.ts
 new file mode 100644
-index 0000000000..070f5662ea
+index 0000000..070f566
 --- /dev/null
 +++ b/codex-rs/app-server-protocol/schema/typescript/v2/MiraThreadForkProgressNotification.ts
 @@ -0,0 +1,9 @@
@@ -16362,7 +16353,7 @@ index 0000000000..070f5662ea
 +export type MiraThreadForkProgressNotification = { requestId: RequestId, threadId: string, uploadId: string | null, phase: string, completedBytes: bigint, totalBytes: bigint, };
 diff --git a/codex-rs/app-server-protocol/schema/typescript/v2/MiraThreadResidencyCandidate.ts b/codex-rs/app-server-protocol/schema/typescript/v2/MiraThreadResidencyCandidate.ts
 new file mode 100644
-index 0000000000..07e9d6d6eb
+index 0000000..07e9d6d
 --- /dev/null
 +++ b/codex-rs/app-server-protocol/schema/typescript/v2/MiraThreadResidencyCandidate.ts
 @@ -0,0 +1,5 @@
@@ -16372,7 +16363,7 @@ index 0000000000..07e9d6d6eb
 +
 +export type MiraThreadResidencyCandidate = { threadId: string, revision: string, idleAt: bigint, };
 diff --git a/codex-rs/app-server-protocol/schema/typescript/v2/index.ts b/codex-rs/app-server-protocol/schema/typescript/v2/index.ts
-index c3e0d64de9..92537766da 100644
+index c3e0d64..9253776 100644
 --- a/codex-rs/app-server-protocol/schema/typescript/v2/index.ts
 +++ b/codex-rs/app-server-protocol/schema/typescript/v2/index.ts
 @@ -338,6 +338,8 @@ export type { MemoryCitation } from "./MemoryCitation";
@@ -16385,7 +16376,7 @@ index c3e0d64de9..92537766da 100644
  export type { MisalignmentSteer } from "./MisalignmentSteer";
  export type { Model } from "./Model";
 diff --git a/codex-rs/app-server-protocol/src/protocol/common.rs b/codex-rs/app-server-protocol/src/protocol/common.rs
-index 52ed76c606..a15450e1e4 100644
+index 52ed76c..a15450e 100644
 --- a/codex-rs/app-server-protocol/src/protocol/common.rs
 +++ b/codex-rs/app-server-protocol/src/protocol/common.rs
 @@ -618,6 +618,24 @@ client_request_definitions! {
@@ -16422,7 +16413,7 @@ index 52ed76c606..a15450e1e4 100644
      ThreadStatusChanged => "thread/status/changed" (v2::ThreadStatusChangedNotification),
      #[experimental("thread/readState/changed")]
 diff --git a/codex-rs/app-server-protocol/src/protocol/v2/thread.rs b/codex-rs/app-server-protocol/src/protocol/v2/thread.rs
-index 821eff1733..5faedb5066 100644
+index 821eff1..5faedb5 100644
 --- a/codex-rs/app-server-protocol/src/protocol/v2/thread.rs
 +++ b/codex-rs/app-server-protocol/src/protocol/v2/thread.rs
 @@ -754,6 +754,71 @@ pub struct ThreadUnsubscribeParams {
@@ -16515,7 +16506,7 @@ index 821eff1733..5faedb5066 100644
 +    pub total_bytes: u64,
 +}
 diff --git a/codex-rs/app-server/README.md b/codex-rs/app-server/README.md
-index b595f77f68..909b4de1bb 100644
+index b595f77..909b4de 100644
 --- a/codex-rs/app-server/README.md
 +++ b/codex-rs/app-server/README.md
 @@ -812,6 +812,33 @@ existing SSO session. Core accepts the callback only for the requesting login
@@ -16553,7 +16544,7 @@ index b595f77f68..909b4de1bb 100644
  
  Use `modelProvider/list` with `{}` to list OpenAI and providers explicitly defined
 diff --git a/codex-rs/app-server/src/lib.rs b/codex-rs/app-server/src/lib.rs
-index 7a2892b598..726c954c5a 100644
+index 7a2892b..726c954 100644
 --- a/codex-rs/app-server/src/lib.rs
 +++ b/codex-rs/app-server/src/lib.rs
 @@ -148,6 +148,7 @@ mod request_serialization;
@@ -16576,7 +16567,7 @@ index 7a2892b598..726c954c5a 100644
                                      }
                                  }
 diff --git a/codex-rs/app-server/src/message_processor.rs b/codex-rs/app-server/src/message_processor.rs
-index 4bf10fc6cc..6bdec90d44 100644
+index 4bf10fc..6bdec90 100644
 --- a/codex-rs/app-server/src/message_processor.rs
 +++ b/codex-rs/app-server/src/message_processor.rs
 @@ -351,6 +351,7 @@ impl MessageProcessor {
@@ -16611,32 +16602,8 @@ index 4bf10fc6cc..6bdec90d44 100644
              ClientRequest::ThreadResume { params, .. } => {
                  self.thread_processor
                      .thread_resume(
-diff --git a/codex-rs/app-server/src/message_processor_thread_lifecycle_tests.rs b/codex-rs/app-server/src/message_processor_thread_lifecycle_tests.rs
-index 26fdf46839..91c1e4e028 100644
---- a/codex-rs/app-server/src/message_processor_thread_lifecycle_tests.rs
-+++ b/codex-rs/app-server/src/message_processor_thread_lifecycle_tests.rs
-@@ -303,7 +303,9 @@ async fn disconnected_v2_child_lifecycle(unload_delay_secs: u64, ephemeral: bool
-             "thread_unload_delay_secs = {unload_delay_secs}\napprovals_reviewer = \"user\""
-         ))
-         .enable_feature(Feature::Collab)
--        .enable_feature(Feature::MultiAgentV2);
-+        .enable_feature(Feature::MultiAgentV2)
-+        // These fixtures call upstream's encrypted `collaboration` namespace.
-+        .disable_feature(Feature::MiraPlaintextContext);
-     config.write(home.path())?;
-     let config = Arc::new(
-         ConfigBuilder::default()
-@@ -569,6 +571,8 @@ decision = "prompt-user"
-         .with_root_config("approvals_reviewer = \"auto_review\"")
-         .enable_feature(Feature::Collab)
-         .enable_feature(Feature::MultiAgentV2)
-+        // These fixtures call upstream's encrypted `collaboration` namespace.
-+        .disable_feature(Feature::MiraPlaintextContext)
-         .write(home.path())?;
-     let config = Arc::new(
-         ConfigBuilder::default()
 diff --git a/codex-rs/app-server/src/notification_media.rs b/codex-rs/app-server/src/notification_media.rs
-index 1e3d3d91c1..5a1e344ecc 100644
+index 1e3d3d9..5a1e344 100644
 --- a/codex-rs/app-server/src/notification_media.rs
 +++ b/codex-rs/app-server/src/notification_media.rs
 @@ -139,7 +139,8 @@ pub(crate) fn without_notification_media(notification: ServerNotification) -> Se
@@ -16650,7 +16617,7 @@ index 1e3d3d91c1..5a1e344ecc 100644
  }
  
 diff --git a/codex-rs/app-server/src/request_processors.rs b/codex-rs/app-server/src/request_processors.rs
-index 82dbae7584..c98aaa1091 100644
+index 82dbae7..c98aaa1 100644
 --- a/codex-rs/app-server/src/request_processors.rs
 +++ b/codex-rs/app-server/src/request_processors.rs
 @@ -729,7 +729,9 @@ pub(crate) mod config_errors;
@@ -16664,7 +16631,7 @@ index 82dbae7584..c98aaa1091 100644
  mod thread_summary;
  
 diff --git a/codex-rs/app-server/src/request_processors/persisted_resume_settings_tests.rs b/codex-rs/app-server/src/request_processors/persisted_resume_settings_tests.rs
-index c0f89032a0..94ffe3e413 100644
+index c0f8903..94ffe3e 100644
 --- a/codex-rs/app-server/src/request_processors/persisted_resume_settings_tests.rs
 +++ b/codex-rs/app-server/src/request_processors/persisted_resume_settings_tests.rs
 @@ -31,6 +31,7 @@ fn settings_item(
@@ -16677,7 +16644,7 @@ index c0f89032a0..94ffe3e413 100644
                  model_provider_id: "openai".to_string(),
 diff --git a/codex-rs/app-server/src/request_processors/thread_handoff.rs b/codex-rs/app-server/src/request_processors/thread_handoff.rs
 new file mode 100644
-index 0000000000..3c2bdd825c
+index 0000000..3c2bdd8
 --- /dev/null
 +++ b/codex-rs/app-server/src/request_processors/thread_handoff.rs
 @@ -0,0 +1,134 @@
@@ -16816,7 +16783,7 @@ index 0000000000..3c2bdd825c
 +    }
 +}
 diff --git a/codex-rs/app-server/src/request_processors/thread_lifecycle.rs b/codex-rs/app-server/src/request_processors/thread_lifecycle.rs
-index b9062d6e7a..d66d510c69 100644
+index b9062d6..d66d510 100644
 --- a/codex-rs/app-server/src/request_processors/thread_lifecycle.rs
 +++ b/codex-rs/app-server/src/request_processors/thread_lifecycle.rs
 @@ -30,6 +30,9 @@ pub(super) struct ListenerTaskContext {
@@ -16982,7 +16949,7 @@ index b9062d6e7a..d66d510c69 100644
  }
  
 diff --git a/codex-rs/app-server/src/request_processors/thread_processor.rs b/codex-rs/app-server/src/request_processors/thread_processor.rs
-index f019d79ad5..f4786fe1f0 100644
+index f019d79..f4786fe 100644
 --- a/codex-rs/app-server/src/request_processors/thread_processor.rs
 +++ b/codex-rs/app-server/src/request_processors/thread_processor.rs
 @@ -134,6 +134,7 @@ fn collect_resume_override_mismatches(
@@ -17208,7 +17175,7 @@ index f019d79ad5..f4786fe1f0 100644
          let NewThread {
              thread_id,
 diff --git a/codex-rs/app-server/src/request_processors/thread_processor_tests.rs b/codex-rs/app-server/src/request_processors/thread_processor_tests.rs
-index 2fc26a2e4b..d1d4566861 100644
+index 2fc26a2..d1d4566 100644
 --- a/codex-rs/app-server/src/request_processors/thread_processor_tests.rs
 +++ b/codex-rs/app-server/src/request_processors/thread_processor_tests.rs
 @@ -663,6 +663,7 @@ mod thread_processor_behavior_tests {
@@ -17229,7 +17196,7 @@ index 2fc26a2e4b..d1d4566861 100644
          );
 diff --git a/codex-rs/app-server/src/request_processors/thread_residency.rs b/codex-rs/app-server/src/request_processors/thread_residency.rs
 new file mode 100644
-index 0000000000..90508c582f
+index 0000000..90508c5
 --- /dev/null
 +++ b/codex-rs/app-server/src/request_processors/thread_residency.rs
 @@ -0,0 +1,119 @@
@@ -17353,7 +17320,7 @@ index 0000000000..90508c582f
 +    }
 +}
 diff --git a/codex-rs/app-server/src/request_processors/turn_processor.rs b/codex-rs/app-server/src/request_processors/turn_processor.rs
-index 6a69cc899d..fd45bbbdda 100644
+index 6a69cc8..fd45bbb 100644
 --- a/codex-rs/app-server/src/request_processors/turn_processor.rs
 +++ b/codex-rs/app-server/src/request_processors/turn_processor.rs
 @@ -23,6 +23,8 @@ use codex_utils_path_uri::PathUri;
@@ -17399,7 +17366,7 @@ index 6a69cc899d..fd45bbbdda 100644
                  return Err(internal_error(
 diff --git a/codex-rs/app-server/src/request_processors/turn_processor/input_recovery.rs b/codex-rs/app-server/src/request_processors/turn_processor/input_recovery.rs
 new file mode 100644
-index 0000000000..caef9f6094
+index 0000000..caef9f6
 --- /dev/null
 +++ b/codex-rs/app-server/src/request_processors/turn_processor/input_recovery.rs
 @@ -0,0 +1,87 @@
@@ -17492,7 +17459,7 @@ index 0000000000..caef9f6094
 +}
 diff --git a/codex-rs/app-server/src/thread_residency.rs b/codex-rs/app-server/src/thread_residency.rs
 new file mode 100644
-index 0000000000..827d685ab7
+index 0000000..827d685
 --- /dev/null
 +++ b/codex-rs/app-server/src/thread_residency.rs
 @@ -0,0 +1,104 @@
@@ -17602,7 +17569,7 @@ index 0000000000..827d685ab7
 +mod tests;
 diff --git a/codex-rs/app-server/src/thread_residency_tests.rs b/codex-rs/app-server/src/thread_residency_tests.rs
 new file mode 100644
-index 0000000000..173d54b0d6
+index 0000000..173d54b
 --- /dev/null
 +++ b/codex-rs/app-server/src/thread_residency_tests.rs
 @@ -0,0 +1,37 @@
@@ -17644,7 +17611,7 @@ index 0000000000..173d54b0d6
 +    assert!(residency.candidates().is_empty());
 +}
 diff --git a/codex-rs/app-server/src/thread_state.rs b/codex-rs/app-server/src/thread_state.rs
-index 26d6b0e228..5db174e99d 100644
+index 26d6b0e..5db174e 100644
 --- a/codex-rs/app-server/src/thread_state.rs
 +++ b/codex-rs/app-server/src/thread_state.rs
 @@ -404,6 +404,7 @@ pub(crate) struct ConnectionCapabilities {
@@ -17673,73 +17640,8 @@ index 26d6b0e228..5db174e99d 100644
          thread_entry.update_has_connections();
          true
      }
-diff --git a/codex-rs/app-server/tests/common/test_app_server.rs b/codex-rs/app-server/tests/common/test_app_server.rs
-index 45616c0a2a..9306edbc5a 100644
---- a/codex-rs/app-server/tests/common/test_app_server.rs
-+++ b/codex-rs/app-server/tests/common/test_app_server.rs
-@@ -2123,6 +2123,18 @@ impl TestAppServerBuilder {
-             }
-         };
-         let custom_program = program.is_some();
-+        let mut args = args;
-+        if !custom_program {
-+            // Upstream fixtures exercise the legacy encrypted protocols. Mira's
-+            // canonical runtime tests cover the plaintext defaults without overrides.
-+            args.splice(
-+                0..0,
-+                [
-+                    "-c".to_string(),
-+                    "features.mira_plaintext_context=false".to_string(),
-+                ],
-+            );
-+        }
-         let mut program = match program {
-             Some(program) => program,
-             None => codex_utils_cargo_bin::cargo_bin("codex-app-server")
-diff --git a/codex-rs/app-server/tests/suite/v2/config_rpc.rs b/codex-rs/app-server/tests/suite/v2/config_rpc.rs
-index 76ba4e268a..46659fa99a 100644
---- a/codex-rs/app-server/tests/suite/v2/config_rpc.rs
-+++ b/codex-rs/app-server/tests/suite/v2/config_rpc.rs
-@@ -2906,6 +2906,8 @@ fn assert_config_layers(
-         flags.config,
-         json!({
-             "features": {
-+                // Added by the Mira test harness for upstream encrypted fixtures.
-+                "mira_plaintext_context": false,
-                 "tool_suggest": false,
-                 "recommended_plugins": false,
-             },
-diff --git a/codex-rs/app-server/tests/suite/v2/daemon_update_recovery.rs b/codex-rs/app-server/tests/suite/v2/daemon_update_recovery.rs
-index c78e181337..b62a9a2367 100644
---- a/codex-rs/app-server/tests/suite/v2/daemon_update_recovery.rs
-+++ b/codex-rs/app-server/tests/suite/v2/daemon_update_recovery.rs
-@@ -395,7 +395,10 @@ async fn managed_force_shutdown_exits_with_blocked_rollout_writer() -> Result<()
-     let config = std::fs::read_to_string(&config_path)?;
-     std::fs::write(
-         config_path,
--        format!("{config}\n[features.multi_agent_v2]\nenabled = true\n"),
-+        // The fixture calls upstream's encrypted `collaboration` namespace.
-+        format!(
-+            "{config}\n[features]\nmira_plaintext_context = false\n\n[features.multi_agent_v2]\nenabled = true\n"
-+        ),
-     )?;
-     let socket_path = home.path().join("control/server.sock");
-     let mut server = spawn_server(home.path(), &socket_path)?;
-diff --git a/codex-rs/app-server/tests/suite/v2/experimental_feature_list.rs b/codex-rs/app-server/tests/suite/v2/experimental_feature_list.rs
-index 652050a9e2..fa4e86d1c1 100644
---- a/codex-rs/app-server/tests/suite/v2/experimental_feature_list.rs
-+++ b/codex-rs/app-server/tests/suite/v2/experimental_feature_list.rs
-@@ -39,6 +39,8 @@ async fn experimental_feature_list_returns_feature_metadata_with_stage() -> Resu
-         .cli_overrides(vec![
-             ("features.tool_suggest".to_string(), false.into()),
-             ("features.recommended_plugins".to_string(), false.into()),
-+            // Mirrors the Mira test harness override for upstream encrypted fixtures.
-+            ("features.mira_plaintext_context".to_string(), false.into()),
-         ])
-         .loader_overrides(LoaderOverrides::with_managed_config_path_for_tests(
-             codex_home.path().join("managed_config.toml"),
 diff --git a/codex-rs/app-server/tests/suite/v2/mod.rs b/codex-rs/app-server/tests/suite/v2/mod.rs
-index d8ba076fc5..58c9696ea3 100644
+index d8ba076..58c9696 100644
 --- a/codex-rs/app-server/tests/suite/v2/mod.rs
 +++ b/codex-rs/app-server/tests/suite/v2/mod.rs
 @@ -169,6 +169,7 @@ mod thread_name_websocket;
@@ -17751,7 +17653,7 @@ index d8ba076fc5..58c9696ea3 100644
  mod thread_revert;
  mod thread_sample;
 diff --git a/codex-rs/app-server/tests/suite/v2/projects.rs b/codex-rs/app-server/tests/suite/v2/projects.rs
-index fb89279ea9..94b9e33b1d 100644
+index fb89279..94b9e33 100644
 --- a/codex-rs/app-server/tests/suite/v2/projects.rs
 +++ b/codex-rs/app-server/tests/suite/v2/projects.rs
 @@ -1046,6 +1046,19 @@ async fn projects_validate_filters_cursors_and_sqlite_less_assignment() -> Resul
@@ -17798,7 +17700,7 @@ index fb89279ea9..94b9e33b1d 100644
      assert_eq!(response.id, RequestId::Integer(ephemeral_id));
 diff --git a/codex-rs/app-server/tests/suite/v2/thread_residency.rs b/codex-rs/app-server/tests/suite/v2/thread_residency.rs
 new file mode 100644
-index 0000000000..8096120b17
+index 0000000..8096120
 --- /dev/null
 +++ b/codex-rs/app-server/tests/suite/v2/thread_residency.rs
 @@ -0,0 +1,257 @@
@@ -18060,7 +17962,7 @@ index 0000000000..8096120b17
 +    Ok(())
 +}
 diff --git a/codex-rs/app-server/tests/suite/v2/thread_unsubscribe.rs b/codex-rs/app-server/tests/suite/v2/thread_unsubscribe.rs
-index f12de00674..f3afb36dff 100644
+index f12de00..f3afb36 100644
 --- a/codex-rs/app-server/tests/suite/v2/thread_unsubscribe.rs
 +++ b/codex-rs/app-server/tests/suite/v2/thread_unsubscribe.rs
 @@ -43,6 +43,85 @@ use test_case::test_case;
@@ -18254,7 +18156,7 @@ index f12de00674..f3afb36dff 100644
          timeout(DEFAULT_READ_TIMEOUT, mcp.read_notification("thread/closed")).await??;
      assert_eq!(
 diff --git a/codex-rs/codex-api/src/api_bridge.rs b/codex-rs/codex-api/src/api_bridge.rs
-index 4a65ddcd4d..008963d9a7 100644
+index 4a65ddc..008963d 100644
 --- a/codex-rs/codex-api/src/api_bridge.rs
 +++ b/codex-rs/codex-api/src/api_bridge.rs
 @@ -58,6 +58,19 @@ pub fn map_api_error(err: ApiError) -> CodexErr {
@@ -18318,7 +18220,7 @@ index 4a65ddcd4d..008963d9a7 100644
                              let limit_id = extract_header(headers.as_ref(), ACTIVE_LIMIT_HEADER);
                              let promo_message = headers.as_ref().and_then(parse_promo_message);
 diff --git a/codex-rs/codex-api/src/api_bridge_tests.rs b/codex-rs/codex-api/src/api_bridge_tests.rs
-index 99bd0bc148..176ab5c49b 100644
+index 99bd0bc..dd52f16 100644
 --- a/codex-rs/codex-api/src/api_bridge_tests.rs
 +++ b/codex-rs/codex-api/src/api_bridge_tests.rs
 @@ -4,6 +4,7 @@ use codex_http_client::RetryAfter;
@@ -18329,23 +18231,7 @@ index 99bd0bc148..176ab5c49b 100644
  
  #[test]
  fn map_api_error_maps_server_overloaded() {
-@@ -151,12 +152,11 @@ async fn http_retry_deadline_survives_mapping_and_respects_terminal_errors() {
-                     error.http_status_code_value(),
-                     error.to_string()
-                 ),
-+                // Mira classifies HTTP 429 as a retryable rate limit, not exhausted retries.
-                 (
--                    CodexErrorInfo::ResponseTooManyFailedAttempts {
--                        http_status_code: Some(429),
--                    },
-+                    CodexErrorInfo::RateLimitExceeded,
-                     Some(429),
--                    "exceeded retry limit, last status: 429 Too Many Requests".to_string(),
-+                    "rate limit reached, status: 429 Too Many Requests".to_string(),
-                 ),
-             );
-         }
-@@ -582,6 +582,56 @@ fn map_api_error_keeps_other_400_errors_generic() {
+@@ -582,6 +583,56 @@ fn map_api_error_keeps_other_400_errors_generic() {
      }
  }
  
@@ -18402,18 +18288,7 @@ index 99bd0bc148..176ab5c49b 100644
  #[test]
  fn map_api_error_distinguishes_http_quota_errors_from_rate_limits() {
      for error in [
-@@ -595,9 +645,7 @@ fn map_api_error_distinguishes_http_quota_errors_from_rate_limits() {
-         serde_json::json!({"type": "rate_limit_error", "code": "slow_down"}),
-     ] {
-         let expected = if error["type"] == "rate_limit_error" {
--            CodexErrorInfo::ResponseTooManyFailedAttempts {
--                http_status_code: Some(429),
--            }
-+            CodexErrorInfo::RateLimitExceeded
-         } else {
-             CodexErrorInfo::UsageLimitExceeded
-         };
-@@ -966,3 +1014,149 @@ fn runtime_auth_denials_stop_retries_without_losing_http_diagnostics() {
+@@ -966,3 +1017,152 @@ fn runtime_auth_denials_stop_retries_without_losing_http_diagnostics() {
          }
      }
  }
@@ -18447,11 +18322,14 @@ index 99bd0bc148..176ab5c49b 100644
 +                err.to_string()
 +            ),
 +            (
-+                true,
++                expected.is_some(),
 +                Some(429),
 +                expected,
-+                CodexErrorInfo::RateLimitExceeded,
-+                "rate limit reached, status: 429 Too Many Requests, request id: request-429".into()
++                CodexErrorInfo::ResponseTooManyFailedAttempts {
++                    http_status_code: Some(429),
++                },
++                "exceeded retry limit, last status: 429 Too Many Requests, request id: request-429"
++                    .into()
 +            )
 +        );
 +    }
@@ -18564,7 +18442,7 @@ index 99bd0bc148..176ab5c49b 100644
 +    }
 +}
 diff --git a/codex-rs/codex-api/src/sse/responses.rs b/codex-rs/codex-api/src/sse/responses.rs
-index eafc92dd69..5b349c02a1 100644
+index eafc92d..5b349c0 100644
 --- a/codex-rs/codex-api/src/sse/responses.rs
 +++ b/codex-rs/codex-api/src/sse/responses.rs
 @@ -5,7 +5,6 @@ use crate::common::ResponseStream;
@@ -18674,7 +18552,7 @@ index eafc92dd69..5b349c02a1 100644
 +    }
  }
 diff --git a/codex-rs/codex-api/src/sse/responses_error.rs b/codex-rs/codex-api/src/sse/responses_error.rs
-index b16822c14c..6b6040c506 100644
+index b16822c..6b6040c 100644
 --- a/codex-rs/codex-api/src/sse/responses_error.rs
 +++ b/codex-rs/codex-api/src/sse/responses_error.rs
 @@ -78,6 +78,10 @@ pub(super) fn parse_failed_response(response: Option<Value>) -> ApiError {
@@ -18690,7 +18568,7 @@ index b16822c14c..6b6040c506 100644
                  .message
 diff --git a/codex-rs/codex-api/tests/encrypted_context_retry.rs b/codex-rs/codex-api/tests/encrypted_context_retry.rs
 new file mode 100644
-index 0000000000..060c17163a
+index 0000000..060c171
 --- /dev/null
 +++ b/codex-rs/codex-api/tests/encrypted_context_retry.rs
 @@ -0,0 +1,97 @@
@@ -18792,7 +18670,7 @@ index 0000000000..060c17163a
 +    }
 +}
 diff --git a/codex-rs/codex-client/src/retry.rs b/codex-rs/codex-client/src/retry.rs
-index b10fa50794..da494f928f 100644
+index b10fa50..da494f9 100644
 --- a/codex-rs/codex-client/src/retry.rs
 +++ b/codex-rs/codex-client/src/retry.rs
 @@ -24,6 +24,14 @@ impl RetryOn {
@@ -18811,7 +18689,7 @@ index b10fa50794..da494f928f 100644
              TransportError::Http { status, .. } => {
                  (self.retry_429 && status.as_u16() == 429)
 diff --git a/codex-rs/config/src/config_toml.rs b/codex-rs/config/src/config_toml.rs
-index 340861ba53..4f2027b6f8 100644
+index 340861b..4f2027b 100644
 --- a/codex-rs/config/src/config_toml.rs
 +++ b/codex-rs/config/src/config_toml.rs
 @@ -165,6 +165,10 @@ pub struct FeatureToggleToml {
@@ -18850,7 +18728,7 @@ index 340861ba53..4f2027b6f8 100644
      InMemory {
          id: String,
 diff --git a/codex-rs/config/src/profile_toml.rs b/codex-rs/config/src/profile_toml.rs
-index 53f32f3fba..a1212a5f4a 100644
+index 53f32f3..a1212a5 100644
 --- a/codex-rs/config/src/profile_toml.rs
 +++ b/codex-rs/config/src/profile_toml.rs
 @@ -23,6 +23,8 @@ use codex_protocol::protocol::AskForApproval;
@@ -18863,7 +18741,7 @@ index 53f32f3fba..a1212a5f4a 100644
      /// `default`, `priority`, or `flex`; legacy `fast` also works).
      pub service_tier: Option<String>,
 diff --git a/codex-rs/config/src/thread_config.rs b/codex-rs/config/src/thread_config.rs
-index a40e59436a..fe2b3678e7 100644
+index a40e594..fe2b367 100644
 --- a/codex-rs/config/src/thread_config.rs
 +++ b/codex-rs/config/src/thread_config.rs
 @@ -321,6 +321,7 @@ mod tests {
@@ -18875,7 +18753,7 @@ index a40e59436a..fe2b3678e7 100644
      }
  }
 diff --git a/codex-rs/config/src/thread_config/remote.rs b/codex-rs/config/src/thread_config/remote.rs
-index fd616daa27..e6deaacd9f 100644
+index fd616da..e6deaac 100644
 --- a/codex-rs/config/src/thread_config/remote.rs
 +++ b/codex-rs/config/src/thread_config/remote.rs
 @@ -205,6 +205,7 @@ fn model_provider_from_proto(
@@ -18911,7 +18789,7 @@ index fd616daa27..e6deaacd9f 100644
              capabilities: Some(ModelProviderCapabilities {
                  cyber_access_programs: Some(true),
 diff --git a/codex-rs/core/config.schema.json b/codex-rs/core/config.schema.json
-index bfbd2b7300..a945747e47 100644
+index bfbd2b7..a945747 100644
 --- a/codex-rs/core/config.schema.json
 +++ b/codex-rs/core/config.schema.json
 @@ -1181,6 +1181,9 @@
@@ -19008,7 +18886,7 @@ index bfbd2b7300..a945747e47 100644
        "description": "Optional override of model selection.",
        "type": "string"
 diff --git a/codex-rs/core/src/agent/control/spawn.rs b/codex-rs/core/src/agent/control/spawn.rs
-index c7e97c62b4..9e93d4485d 100644
+index c7e97c6..9e93d44 100644
 --- a/codex-rs/core/src/agent/control/spawn.rs
 +++ b/codex-rs/core/src/agent/control/spawn.rs
 @@ -95,18 +95,14 @@ pub(in crate::agent) async fn fresh_child_history_and_tools(
@@ -19036,7 +18914,7 @@ index c7e97c62b4..9e93d4485d 100644
  
  impl LocalAgentControl {
 diff --git a/codex-rs/core/src/agent/control_tests.rs b/codex-rs/core/src/agent/control_tests.rs
-index 0c26ab4482..8159fda20f 100644
+index 0c26ab4..8159fda 100644
 --- a/codex-rs/core/src/agent/control_tests.rs
 +++ b/codex-rs/core/src/agent/control_tests.rs
 @@ -2461,6 +2461,7 @@ async fn spawn_agent_fork_from_paginated_parent_uses_model_context_prefix(
@@ -19059,7 +18937,7 @@ index 0c26ab4482..8159fda20f 100644
  #[tokio::test]
  async fn spawn_agent_without_fork_from_paginated_parent_stays_fresh_and_paginated(
 diff --git a/codex-rs/core/src/codex_delegate.rs b/codex-rs/core/src/codex_delegate.rs
-index 31c65b3454..f03706e65f 100644
+index 31c65b3..f03706e 100644
 --- a/codex-rs/core/src/codex_delegate.rs
 +++ b/codex-rs/core/src/codex_delegate.rs
 @@ -146,7 +146,7 @@ pub(crate) async fn run_codex_thread_interactive(
@@ -19072,7 +18950,7 @@ index 31c65b3454..f03706e65f 100644
          user_shell_override: None,
          inherited_environments: Some(parent_environments.clone()),
 diff --git a/codex-rs/core/src/codex_thread.rs b/codex-rs/core/src/codex_thread.rs
-index b8406d1f44..ba5286e47c 100644
+index b8406d1..ba5286e 100644
 --- a/codex-rs/core/src/codex_thread.rs
 +++ b/codex-rs/core/src/codex_thread.rs
 @@ -655,6 +655,25 @@ impl CodexThread {
@@ -19102,7 +18980,7 @@ index b8406d1f44..ba5286e47c 100644
      /// TurnComplete, so another worker can recover its original turn ID.
      ///
 diff --git a/codex-rs/core/src/compact.rs b/codex-rs/core/src/compact.rs
-index 4aa7e07adf..a022ab86e9 100644
+index 4aa7e07..a022ab8 100644
 --- a/codex-rs/core/src/compact.rs
 +++ b/codex-rs/core/src/compact.rs
 @@ -18,8 +18,13 @@ use crate::hook_runtime::PostCompactHookOutcome;
@@ -19238,7 +19116,7 @@ index 4aa7e07adf..a022ab86e9 100644
          new_history,
          replacement_step_context.to_turn_context_item(),
 diff --git a/codex-rs/core/src/compact_remote_v2_attempt.rs b/codex-rs/core/src/compact_remote_v2_attempt.rs
-index ce2063fc66..14e7aa213d 100644
+index ce2063f..14e7aa2 100644
 --- a/codex-rs/core/src/compact_remote_v2_attempt.rs
 +++ b/codex-rs/core/src/compact_remote_v2_attempt.rs
 @@ -19,6 +19,7 @@ use crate::context::world_state::WorldState;
@@ -19265,13 +19143,13 @@ index ce2063fc66..14e7aa213d 100644
      rejected_audio::project_compaction_audio(&mut input, &mut prompt_input_metadata, &unavailable);
 diff --git a/codex-rs/core/src/compaction_mode.rs b/codex-rs/core/src/compaction_mode.rs
 new file mode 100644
-index 0000000000..75adaa5615
+index 0000000..1a9da38
 --- /dev/null
 +++ b/codex-rs/core/src/compaction_mode.rs
 @@ -0,0 +1,29 @@
 +//! One compaction policy for manual, pre-turn, mid-turn and model-downshift requests.
-+//! Keep provider capabilities separate: Mira prefers portable summaries even when
-+//! a provider supports encrypted checkpoints or token-budget context resets.
++//! Upstream selection applies by default; opting into `features.mira_plaintext_context`
++//! forces portable plaintext summaries for compatible third-party gateways.
 +
 +use crate::session::turn_context::TurnContext;
 +use codex_features::Feature;
@@ -19299,7 +19177,7 @@ index 0000000000..75adaa5615
 +    }
 +}
 diff --git a/codex-rs/core/src/config/config_tests.rs b/codex-rs/core/src/config/config_tests.rs
-index 2d41d3fcb4..0e99245bef 100644
+index 2d41d3f..0e99245 100644
 --- a/codex-rs/core/src/config/config_tests.rs
 +++ b/codex-rs/core/src/config/config_tests.rs
 @@ -662,6 +662,57 @@ async fn load_config_resolves_update_plan_enabled() -> std::io::Result<()> {
@@ -19361,7 +19239,7 @@ index 2d41d3fcb4..0e99245bef 100644
  async fn load_config_resolves_code_mode_config() -> std::io::Result<()> {
      let codex_home = tempdir()?;
 diff --git a/codex-rs/core/src/config/mod.rs b/codex-rs/core/src/config/mod.rs
-index 5e86ea9e4a..1afa2c9a52 100644
+index 5e86ea9..1afa2c9 100644
 --- a/codex-rs/core/src/config/mod.rs
 +++ b/codex-rs/core/src/config/mod.rs
 @@ -626,6 +626,12 @@ pub enum ThreadStoreConfig {
@@ -19431,7 +19309,7 @@ index 5e86ea9e4a..1afa2c9a52 100644
                  .suppress_unstable_features_warning
                  .unwrap_or(false),
 diff --git a/codex-rs/core/src/context_manager/history.rs b/codex-rs/core/src/context_manager/history.rs
-index 4c07b7fb3f..96dba26d4d 100644
+index 4c07b7f..96dba26 100644
 --- a/codex-rs/core/src/context_manager/history.rs
 +++ b/codex-rs/core/src/context_manager/history.rs
 @@ -1609,7 +1609,7 @@ fn estimate_function_output_bytes(
@@ -19444,7 +19322,7 @@ index 4c07b7fb3f..96dba26d4d 100644
          ResponseItem::Message { role, .. } => role == "assistant",
          ResponseItem::Reasoning { .. }
 diff --git a/codex-rs/core/src/context_manager/mod.rs b/codex-rs/core/src/context_manager/mod.rs
-index 67be01956c..b7c5ddd467 100644
+index 67be019..b7c5ddd 100644
 --- a/codex-rs/core/src/context_manager/mod.rs
 +++ b/codex-rs/core/src/context_manager/mod.rs
 @@ -9,6 +9,7 @@ pub(crate) use history::HistoryReplacement;
@@ -19457,7 +19335,7 @@ index 67be01956c..b7c5ddd467 100644
  pub(crate) use image_availability::replace_unresolvable_image_files;
 diff --git a/codex-rs/core/src/image_compaction.rs b/codex-rs/core/src/image_compaction.rs
 new file mode 100644
-index 0000000000..487d3f5767
+index 0000000..487d3f5
 --- /dev/null
 +++ b/codex-rs/core/src/image_compaction.rs
 @@ -0,0 +1,157 @@
@@ -19620,7 +19498,7 @@ index 0000000000..487d3f5767
 +}
 diff --git a/codex-rs/core/src/image_compaction_tests.rs b/codex-rs/core/src/image_compaction_tests.rs
 new file mode 100644
-index 0000000000..ef404d465e
+index 0000000..ef404d4
 --- /dev/null
 +++ b/codex-rs/core/src/image_compaction_tests.rs
 @@ -0,0 +1,117 @@
@@ -19742,7 +19620,7 @@ index 0000000000..ef404d465e
 +    );
 +}
 diff --git a/codex-rs/core/src/lib.rs b/codex-rs/core/src/lib.rs
-index 12d65a0b78..6a10bd34f3 100644
+index 12d65a0..6a10bd3 100644
 --- a/codex-rs/core/src/lib.rs
 +++ b/codex-rs/core/src/lib.rs
 @@ -41,6 +41,8 @@ mod compact_remote_history;
@@ -19755,21 +19633,23 @@ index 12d65a0b78..6a10bd34f3 100644
  pub use codex_network_proxy::EnvironmentNetworkPolicy;
  pub use codex_network_proxy::NetworkDomainPermission;
 diff --git a/codex-rs/core/src/responses_retry.rs b/codex-rs/core/src/responses_retry.rs
-index d795969bb6..355a3a29cd 100644
+index d795969..afa58d0 100644
 --- a/codex-rs/core/src/responses_retry.rs
 +++ b/codex-rs/core/src/responses_retry.rs
-@@ -1,7 +1,9 @@
+@@ -1,7 +1,11 @@
  //! Shared retry and transport fallback decisions for Responses requests.
  //! Content-filter guidance is recorded for sampling requests before retry decisions.
 -//! Server advice controls timing without extending configured retry limits.
-+//! Capacity overloads use a bounded 30/60/120/300 second schedule, honoring shorter
-+//! server advice; other retryable failures retain upstream timing and limits.
++//! Official OpenAI accounts retain exact upstream retry timing and limits unless
++//! `features.mira_plaintext_context` is explicitly enabled. Custom providers (and
++//! opt-in plaintext mode) use bounded 30/60/120/300 second capacity backoff and
++//! persistent cancellable rate-limit retries.
  
 +use rand::Rng;
  use std::time::Duration;
  
  use crate::client::ModelClientSession;
-@@ -22,10 +24,25 @@ use tracing::warn;
+@@ -22,10 +26,33 @@ use tracing::warn;
  
  const INITIAL_CONNECTION_RETRY_DELAY: Duration = Duration::from_secs(5);
  const MAX_CONNECTION_RETRY_DELAY: Duration = Duration::from_secs(60);
@@ -19787,6 +19667,14 @@ index d795969bb6..355a3a29cd 100644
 +    let policy_delay = CAPACITY_RETRY_DELAYS[index];
 +    server_delay.map_or(policy_delay, |server| server.min(policy_delay))
 +}
++
++fn is_mira_retryable_rate_limit(err: &CodexErr, retry_count: u64) -> bool {
++    match err.details() {
++        CodexErrorDetails::RateLimitExceeded(_) => true,
++        CodexErrorDetails::RetryLimit(limit) if limit.status.as_u16() == 429 => true,
++        _ => err.http_status_code_value() == Some(429) && err.retry_delay(retry_count).is_some(),
++    }
++}
  
  #[derive(Debug, Clone, Copy)]
  pub(crate) enum ResponsesStreamRequest {
@@ -19795,7 +19683,7 @@ index d795969bb6..355a3a29cd 100644
      RemoteCompactionV2,
  }
  
-@@ -33,6 +50,8 @@ pub(crate) struct ResponsesStreamRetryState {
+@@ -33,6 +60,8 @@ pub(crate) struct ResponsesStreamRetryState {
      retries: u64,
      connection_retries: u64,
      connection_retry_delay: Duration,
@@ -19804,7 +19692,7 @@ index d795969bb6..355a3a29cd 100644
  }
  
  impl Default for ResponsesStreamRetryState {
-@@ -41,6 +60,8 @@ impl Default for ResponsesStreamRetryState {
+@@ -41,6 +70,8 @@ impl Default for ResponsesStreamRetryState {
              retries: 0,
              connection_retries: 0,
              connection_retry_delay: INITIAL_CONNECTION_RETRY_DELAY,
@@ -19813,7 +19701,7 @@ index d795969bb6..355a3a29cd 100644
          }
      }
  }
-@@ -82,14 +103,66 @@ pub(crate) async fn handle_response_stream_error(
+@@ -82,14 +113,73 @@ pub(crate) async fn handle_response_stream_error(
          .await;
      }
      let operation = match request {
@@ -19826,24 +19714,18 @@ index d795969bb6..355a3a29cd 100644
      let retry_count = retry_state.retries.saturating_add(1);
 -    let Some(delay) = err.retry_delay(retry_count) else {
 -        return Err(err);
-+    let (delay, retry_after) = if matches!(err.details(), CodexErrorDetails::ServerOverloaded) {
-+        let delay = capacity_retry_delay(retry_count, err.server_retry_delay());
-+        (delay, RetryAfter::from_delay(delay))
-+    } else {
-+        let Some(delay) = err.retry_delay(retry_count) else {
-+            return Err(err);
-+        };
-+        (delay, err.retry_after())
-     };
--    let retry_after = err.retry_after();
++    let use_mira_compat_retry = turn_context
++        .config
++        .features
++        .enabled(Feature::MiraPlaintextContext)
++        || !turn_context.provider.info().is_openai();
 +
-+    // HTTP/WS 429 and typed SSE rate limits reject this inference request. Keep the same
-+    // turn and its completed tool results, with a separate unbounded retry budget.
++    // For custom API providers (or explicit opt-in), HTTP/WS 429 and typed SSE rate limits
++    // keep the same turn and its completed tool results with a separate unbounded retry budget.
 +    // Structured quota/usage failures are classified as terminal by the API bridge.
-+    // Private Guardian reviewers keep upstream's bounded retries: Guardian receives the
-+    // exhausted advice (`ExhaustedResponseRetry`) and owns the cancellable review retry.
-+    if (err.http_status_code_value() == Some(429)
-+        || matches!(err.details(), CodexErrorDetails::RateLimitExceeded(_)))
++    // Official OpenAI accounts and private Guardian reviewers retain upstream retry behavior.
++    if use_mira_compat_retry
++        && is_mira_retryable_rate_limit(&err, retry_count)
 +        && !sess.is_private_guardian_reviewer().await
 +    {
 +        let base = err
@@ -19881,10 +19763,23 @@ index d795969bb6..355a3a29cd 100644
 +        }
 +        return Ok(());
 +    }
++
++    let (delay, retry_after) = if use_mira_compat_retry
++        && matches!(err.details(), CodexErrorDetails::ServerOverloaded)
++    {
++        let delay = capacity_retry_delay(retry_count, err.server_retry_delay());
++        (delay, RetryAfter::from_delay(delay))
++    } else {
++        let Some(delay) = err.retry_delay(retry_count) else {
++            return Err(err);
++        };
++        (delay, err.retry_after())
+     };
+-    let retry_after = err.retry_after();
  
      if turn_context
          .config
-@@ -198,13 +271,14 @@ fn log_retry(
+@@ -198,13 +288,14 @@ fn log_retry(
                  "stream disconnected - retrying sampling request ({retries}/{max_retries} in {delay:?})...",
              );
          }
@@ -19902,7 +19797,7 @@ index d795969bb6..355a3a29cd 100644
          }
      }
 diff --git a/codex-rs/core/src/responses_retry_tests.rs b/codex-rs/core/src/responses_retry_tests.rs
-index 65aa29397c..d8873afebc 100644
+index 65aa293..7beb660 100644
 --- a/codex-rs/core/src/responses_retry_tests.rs
 +++ b/codex-rs/core/src/responses_retry_tests.rs
 @@ -1,5 +1,6 @@
@@ -19940,8 +19835,55 @@ index 65aa29397c..d8873afebc 100644
  #[tokio::test]
  async fn sampling_retry_logs_stream_error_context() {
      let (_session, turn_context) = make_session_and_context().await;
+@@ -98,3 +120,46 @@ async fn stream_retry_preserves_deadline_across_delayed_notification() {
+         "retry resumed at {resumed_at:?}, expected {advice:?}"
+     );
+ }
++
++#[tokio::test]
++async fn default_openai_keeps_upstream_retry_policy_without_mira_opt_in() {
++    let (session, turn_context) = make_session_and_context().await;
++    assert!(turn_context.provider.info().is_openai());
++    assert!(
++        !turn_context
++            .config
++            .features
++            .enabled(codex_features::Feature::MiraPlaintextContext)
++    );
++    let step_context = StepContext::for_test(Arc::new(turn_context));
++    let mut client_session = session.services.model_client.new_session();
++    let mut retry_state = ResponsesStreamRetryState::default();
++
++    // Without server Retry-After, upstream treats ServerOverloaded and RetryLimit(429) as terminal.
++    let overloaded = handle_response_stream_error(
++        &mut retry_state,
++        /*max_retries*/ 2,
++        CodexErr::ServerOverloaded,
++        &mut client_session,
++        &session,
++        &step_context,
++        ResponsesStreamRequest::Sampling,
++    )
++    .await;
++    assert!(overloaded.is_err());
++
++    let rate_limit = handle_response_stream_error(
++        &mut retry_state,
++        /*max_retries*/ 2,
++        CodexErr::RetryLimit(codex_protocol::error::RetryLimitReachedError {
++            status: http::StatusCode::TOO_MANY_REQUESTS,
++            request_id: None,
++        }),
++        &mut client_session,
++        &session,
++        &step_context,
++        ResponsesStreamRequest::Sampling,
++    )
++    .await;
++    assert!(rate_limit.is_err());
++}
 diff --git a/codex-rs/core/src/session/async_compaction.rs b/codex-rs/core/src/session/async_compaction.rs
-index 98a28dba87..2e3e48c3a4 100644
+index 98a28db..2e3e48c 100644
 --- a/codex-rs/core/src/session/async_compaction.rs
 +++ b/codex-rs/core/src/session/async_compaction.rs
 @@ -15,7 +15,6 @@ use crate::session::step_context::StepContext;
@@ -19968,7 +19910,7 @@ index 98a28dba87..2e3e48c3a4 100644
  
  pub(super) async fn maybe_start(
 diff --git a/codex-rs/core/src/session/handlers.rs b/codex-rs/core/src/session/handlers.rs
-index 746ff4f220..03d78fc326 100644
+index 746ff4f..03d78fc 100644
 --- a/codex-rs/core/src/session/handlers.rs
 +++ b/codex-rs/core/src/session/handlers.rs
 @@ -661,6 +661,21 @@ pub(super) async fn submission_loop(
@@ -19995,7 +19937,7 @@ index 746ff4f220..03d78fc326 100644
                          super::turn_suspension::suspend_turn_and_shutdown(&sess, sub.id.clone())
 diff --git a/codex-rs/core/src/session/input_recovery.rs b/codex-rs/core/src/session/input_recovery.rs
 new file mode 100644
-index 0000000000..07283f29d3
+index 0000000..07283f2
 --- /dev/null
 +++ b/codex-rs/core/src/session/input_recovery.rs
 @@ -0,0 +1,79 @@
@@ -20080,7 +20022,7 @@ index 0000000000..07283f29d3
 +mod tests;
 diff --git a/codex-rs/core/src/session/input_recovery_tests.rs b/codex-rs/core/src/session/input_recovery_tests.rs
 new file mode 100644
-index 0000000000..2240eb7fa6
+index 0000000..2240eb7
 --- /dev/null
 +++ b/codex-rs/core/src/session/input_recovery_tests.rs
 @@ -0,0 +1,45 @@
@@ -20130,7 +20072,7 @@ index 0000000000..2240eb7fa6
 +    assert!(session.active_turn.lock().await.is_none());
 +}
 diff --git a/codex-rs/core/src/session/mod.rs b/codex-rs/core/src/session/mod.rs
-index b932d39dca..af259204eb 100644
+index b932d39..af25920 100644
 --- a/codex-rs/core/src/session/mod.rs
 +++ b/codex-rs/core/src/session/mod.rs
 @@ -269,6 +269,7 @@ mod submission;
@@ -20187,7 +20129,7 @@ index b932d39dca..af259204eb 100644
          context: PersistContext,
 diff --git a/codex-rs/core/src/session/reasoning_recovery.rs b/codex-rs/core/src/session/reasoning_recovery.rs
 new file mode 100644
-index 0000000000..1db0dc6722
+index 0000000..1db0dc6
 --- /dev/null
 +++ b/codex-rs/core/src/session/reasoning_recovery.rs
 @@ -0,0 +1,189 @@
@@ -20382,7 +20324,7 @@ index 0000000000..1db0dc6722
 +mod tests;
 diff --git a/codex-rs/core/src/session/reasoning_recovery_tests.rs b/codex-rs/core/src/session/reasoning_recovery_tests.rs
 new file mode 100644
-index 0000000000..0f1b3e7493
+index 0000000..0f1b3e7
 --- /dev/null
 +++ b/codex-rs/core/src/session/reasoning_recovery_tests.rs
 @@ -0,0 +1,107 @@
@@ -20494,7 +20436,7 @@ index 0000000000..0f1b3e7493
 +    assert_eq!(restore(&InitialHistory::New, None, None).unwrap(), None);
 +}
 diff --git a/codex-rs/core/src/session/session.rs b/codex-rs/core/src/session/session.rs
-index 933dc85a1c..cd338d323b 100644
+index 933dc85..cd338d3 100644
 --- a/codex-rs/core/src/session/session.rs
 +++ b/codex-rs/core/src/session/session.rs
 @@ -163,6 +163,8 @@ pub(crate) struct SessionConfiguration {
@@ -20538,7 +20480,7 @@ index 933dc85a1c..cd338d323b 100644
              "Configuring session: model={}; provider={:?}",
              session_configuration
 diff --git a/codex-rs/core/src/session/tests.rs b/codex-rs/core/src/session/tests.rs
-index 0927131d14..74bf79c5f9 100644
+index 0927131..e44318b 100644
 --- a/codex-rs/core/src/session/tests.rs
 +++ b/codex-rs/core/src/session/tests.rs
 @@ -4477,6 +4477,7 @@ async fn set_rate_limits_retains_previous_credits() {
@@ -20557,18 +20499,7 @@ index 0927131d14..74bf79c5f9 100644
          turn_extension_init: Default::default(),
          provider: create_model_provider(config.model_provider.clone(), /*auth_manager*/ None),
          environments: Vec::new(),
-@@ -4989,6 +4991,10 @@ fn text_block(s: &str) -> serde_json::Value {
- 
- async fn build_test_config(codex_home: &Path) -> Config {
-     ConfigBuilder::without_managed_config_for_tests()
-+        .cli_overrides(vec![(
-+            "features.mira_plaintext_context".to_string(),
-+            false.into(),
-+        )])
-         .codex_home(codex_home.to_path_buf())
-         .harness_overrides(ConfigOverrides {
-             model: Some("gpt-5.5".to_string()),
-@@ -5227,6 +5233,7 @@ pub(crate) async fn make_session_configuration_for_tests() -> SessionConfigurati
+@@ -5227,6 +5229,7 @@ pub(crate) async fn make_session_configuration_for_tests() -> SessionConfigurati
      };
  
      SessionConfiguration {
@@ -20576,7 +20507,7 @@ index 0927131d14..74bf79c5f9 100644
          turn_extension_init: Default::default(),
          provider: create_model_provider(config.model_provider.clone(), /*auth_manager*/ None),
          environments: Vec::new(),
-@@ -6905,6 +6912,7 @@ pub(crate) async fn make_session_and_context() -> (Session, TurnContext) {
+@@ -6905,6 +6908,7 @@ pub(crate) async fn make_session_and_context() -> (Session, TurnContext) {
      };
      let default_environments = vec![local(config.cwd.clone())];
      let session_configuration = SessionConfiguration {
@@ -20584,7 +20515,7 @@ index 0927131d14..74bf79c5f9 100644
          turn_extension_init: Default::default(),
          environments: default_environments.clone(),
          provider: create_model_provider(
-@@ -7242,6 +7250,7 @@ async fn make_session_with_config_and_rx(
+@@ -7242,6 +7246,7 @@ async fn make_session_with_config_and_rx(
      };
      let default_environments = vec![local(config.cwd.clone())];
      let session_configuration = SessionConfiguration {
@@ -20592,7 +20523,7 @@ index 0927131d14..74bf79c5f9 100644
          turn_extension_init: Default::default(),
          environments: default_environments.clone(),
          provider: create_model_provider(
-@@ -7381,6 +7390,7 @@ async fn make_session_with_history_source_and_agent_control_and_rx(
+@@ -7381,6 +7386,7 @@ async fn make_session_with_history_source_and_agent_control_and_rx(
      };
      let default_environments = vec![local(config.cwd.clone())];
      let session_configuration = SessionConfiguration {
@@ -20600,7 +20531,7 @@ index 0927131d14..74bf79c5f9 100644
          turn_extension_init: Default::default(),
          environments: default_environments.clone(),
          provider: create_model_provider(
-@@ -9250,6 +9260,7 @@ where
+@@ -9250,6 +9256,7 @@ where
      };
      let default_environments = vec![local(config.cwd.clone())];
      let session_configuration = SessionConfiguration {
@@ -20609,7 +20540,7 @@ index 0927131d14..74bf79c5f9 100644
          environments: default_environments.clone(),
          provider: create_model_provider(
 diff --git a/codex-rs/core/src/session/turn.rs b/codex-rs/core/src/session/turn.rs
-index 0d3da231c9..6112202b8f 100644
+index 0d3da23..6112202 100644
 --- a/codex-rs/core/src/session/turn.rs
 +++ b/codex-rs/core/src/session/turn.rs
 @@ -13,6 +13,7 @@ use crate::compact::AutoCompactionDisabled;
@@ -20809,7 +20740,7 @@ index 0d3da231c9..6112202b8f 100644
              &mut retry_state,
              max_retries,
 diff --git a/codex-rs/core/src/tasks/compact.rs b/codex-rs/core/src/tasks/compact.rs
-index 6014a2d7f7..e146427ec9 100644
+index 6014a2d..e146427 100644
 --- a/codex-rs/core/src/tasks/compact.rs
 +++ b/codex-rs/core/src/tasks/compact.rs
 @@ -3,12 +3,11 @@ use std::sync::Arc;
@@ -20867,7 +20798,7 @@ index 6014a2d7f7..e146427ec9 100644
                      "local",
 diff --git a/codex-rs/core/src/tasks/failure_tests.rs b/codex-rs/core/src/tasks/failure_tests.rs
 new file mode 100644
-index 0000000000..28ed006ad9
+index 0000000..28ed006
 --- /dev/null
 +++ b/codex-rs/core/src/tasks/failure_tests.rs
 @@ -0,0 +1,61 @@
@@ -20933,7 +20864,7 @@ index 0000000000..28ed006ad9
 +    );
 +}
 diff --git a/codex-rs/core/src/tasks/mod.rs b/codex-rs/core/src/tasks/mod.rs
-index 506b17877f..b8cf9bd02c 100644
+index 506b178..b8cf9bd 100644
 --- a/codex-rs/core/src/tasks/mod.rs
 +++ b/codex-rs/core/src/tasks/mod.rs
 @@ -6,6 +6,10 @@ mod review;
@@ -21044,7 +20975,7 @@ index 506b17877f..b8cf9bd02c 100644
 +    )
 +}
 diff --git a/codex-rs/core/src/thread_manager.rs b/codex-rs/core/src/thread_manager.rs
-index b7d841c399..96a45fd4c1 100644
+index b7d841c..96a45fd 100644
 --- a/codex-rs/core/src/thread_manager.rs
 +++ b/codex-rs/core/src/thread_manager.rs
 @@ -1,5 +1,6 @@
@@ -21081,7 +21012,7 @@ index b7d841c399..96a45fd4c1 100644
          let (thread_created_tx, _) = broadcast::channel(THREAD_CREATED_CHANNEL_CAPACITY);
 diff --git a/codex-rs/core/src/thread_manager/remote_agent_graph.rs b/codex-rs/core/src/thread_manager/remote_agent_graph.rs
 new file mode 100644
-index 0000000000..562570a107
+index 0000000..562570a
 --- /dev/null
 +++ b/codex-rs/core/src/thread_manager/remote_agent_graph.rs
 @@ -0,0 +1,96 @@
@@ -21182,7 +21113,7 @@ index 0000000000..562570a107
 +    }
 +}
 diff --git a/codex-rs/core/src/thread_store_builder.rs b/codex-rs/core/src/thread_store_builder.rs
-index fb10b8bb1b..048f890f87 100644
+index fb10b8b..048f890 100644
 --- a/codex-rs/core/src/thread_store_builder.rs
 +++ b/codex-rs/core/src/thread_store_builder.rs
 @@ -9,6 +9,7 @@ use codex_rollout::state_db::StateDbHandle;
@@ -21211,7 +21142,7 @@ index fb10b8bb1b..048f890f87 100644
      }
  }
 diff --git a/codex-rs/core/src/tools/handlers/multi_agents_v2.rs b/codex-rs/core/src/tools/handlers/multi_agents_v2.rs
-index 8333a10d6f..6f80eecf89 100644
+index 8333a10..6f80eec 100644
 --- a/codex-rs/core/src/tools/handlers/multi_agents_v2.rs
 +++ b/codex-rs/core/src/tools/handlers/multi_agents_v2.rs
 @@ -54,12 +54,14 @@ pub(crate) async fn emit_sub_agent_activity(
@@ -21231,7 +21162,7 @@ index 8333a10d6f..6f80eecf89 100644
      } else {
          AgentMessage::Encrypted(message)
 diff --git a/codex-rs/core/src/tools/handlers/multi_agents_v2/message_tool.rs b/codex-rs/core/src/tools/handlers/multi_agents_v2/message_tool.rs
-index 8392960121..eed03418b6 100644
+index 8392960..eed0341 100644
 --- a/codex-rs/core/src/tools/handlers/multi_agents_v2/message_tool.rs
 +++ b/codex-rs/core/src/tools/handlers/multi_agents_v2/message_tool.rs
 @@ -52,6 +52,7 @@ pub(super) async fn handle_message_string_tool(
@@ -21252,7 +21183,7 @@ index 8392960121..eed03418b6 100644
              },
              start_options: TurnStartOptions {
 diff --git a/codex-rs/core/src/tools/handlers/multi_agents_v2/spawn.rs b/codex-rs/core/src/tools/handlers/multi_agents_v2/spawn.rs
-index c23caa0145..7ef21a8e25 100644
+index c23caa0..7ef21a8 100644
 --- a/codex-rs/core/src/tools/handlers/multi_agents_v2/spawn.rs
 +++ b/codex-rs/core/src/tools/handlers/multi_agents_v2/spawn.rs
 @@ -108,6 +108,7 @@ async fn handle_spawn_agent(
@@ -21273,7 +21204,7 @@ index c23caa0145..7ef21a8e25 100644
              agent_type: args.agent_type.clone(),
              model: args.model,
 diff --git a/codex-rs/core/src/tools/mod.rs b/codex-rs/core/src/tools/mod.rs
-index eebc88af8b..da3e35ed67 100644
+index eebc88a..da3e35e 100644
 --- a/codex-rs/core/src/tools/mod.rs
 +++ b/codex-rs/core/src/tools/mod.rs
 @@ -16,6 +16,7 @@ pub(crate) use native_tool_review::review as review_native_tool_call;
@@ -21286,13 +21217,13 @@ index eebc88af8b..da3e35ed67 100644
  pub(crate) mod runtimes;
 diff --git a/codex-rs/core/src/tools/plaintext_agent_messages.rs b/codex-rs/core/src/tools/plaintext_agent_messages.rs
 new file mode 100644
-index 0000000000..57a6205551
+index 0000000..6111524
 --- /dev/null
 +++ b/codex-rs/core/src/tools/plaintext_agent_messages.rs
 @@ -0,0 +1,111 @@
-+//! Portable agent messages, enabled by default independently of the active provider.
-+//! Only the three message-bearing v2 tools change identity. Raw calls and Code Mode
-+//! provenance remain intact, and the existing collaboration handlers own execution.
++//! Portable agent messages, opt-in via `features.mira_plaintext_context` or provider
++//! `plaintext_agent_messages`. Official OpenAI accounts keep upstream collaboration tools
++//! untouched by default. Only the three message-bearing v2 tools change identity when enabled.
 +
 +use super::context::ToolInvocation;
 +use super::context::ToolPayload;
@@ -21402,7 +21333,7 @@ index 0000000000..57a6205551
 +    }
 +}
 diff --git a/codex-rs/core/src/tools/spec_plan.rs b/codex-rs/core/src/tools/spec_plan.rs
-index a5851263d2..6d22ea13ac 100644
+index a585126..6d22ea1 100644
 --- a/codex-rs/core/src/tools/spec_plan.rs
 +++ b/codex-rs/core/src/tools/spec_plan.rs
 @@ -54,6 +54,7 @@ use crate::tools::handlers::view_image_spec::ViewImageToolOptions;
@@ -21525,26 +21456,8 @@ index a5851263d2..6d22ea13ac 100644
                      ),
                      exposure,
                      native_review,
-diff --git a/codex-rs/core/tests/common/lib.rs b/codex-rs/core/tests/common/lib.rs
-index 85c9a2fd2d..3a36b848c1 100644
---- a/codex-rs/core/tests/common/lib.rs
-+++ b/codex-rs/core/tests/common/lib.rs
-@@ -214,7 +214,13 @@ pub async fn load_default_config_for_test_with_cloud_config_bundle(
-     codex_home: &TempDir,
-     cloud_config_bundle: CloudConfigBundleLoader,
- ) -> Config {
-+    // Upstream wire fixtures exercise the legacy encrypted protocols. Mira's
-+    // plaintext suites opt back in; native release tests verify the actual defaults.
-     let mut config = ConfigBuilder::default()
-+        .cli_overrides(vec![(
-+            "features.mira_plaintext_context".to_string(),
-+            false.into(),
-+        )])
-         .loader_overrides(LoaderOverrides::without_managed_config_for_tests())
-         .codex_home(codex_home.path().to_path_buf())
-         .harness_overrides(default_test_overrides())
 diff --git a/codex-rs/core/tests/responses_headers.rs b/codex-rs/core/tests/responses_headers.rs
-index 82a93700f4..305f61e579 100644
+index 82a9370..305f61e 100644
 --- a/codex-rs/core/tests/responses_headers.rs
 +++ b/codex-rs/core/tests/responses_headers.rs
 @@ -98,6 +98,7 @@ async fn responses_stream_includes_subagent_header_on_review() {
@@ -21572,7 +21485,7 @@ index 82a93700f4..305f61e579 100644
  
      let codex_home = TempDir::new().expect("failed to create TempDir");
 diff --git a/codex-rs/core/tests/suite/client.rs b/codex-rs/core/tests/suite/client.rs
-index c0a421f1fb..eb02e479c8 100644
+index c0a421f..eb02e47 100644
 --- a/codex-rs/core/tests/suite/client.rs
 +++ b/codex-rs/core/tests/suite/client.rs
 @@ -1884,6 +1884,7 @@ async fn send_provider_auth_request(server: &MockServer, auth: ModelProviderAuth
@@ -21608,7 +21521,7 @@ index c0a421f1fb..eb02e479c8 100644
  
      // Init session
 diff --git a/codex-rs/core/tests/suite/client_websockets.rs b/codex-rs/core/tests/suite/client_websockets.rs
-index ae69634c9a..f694e00c95 100755
+index ae69634..f694e00 100755
 --- a/codex-rs/core/tests/suite/client_websockets.rs
 +++ b/codex-rs/core/tests/suite/client_websockets.rs
 @@ -2830,6 +2830,7 @@ fn websocket_provider_with_connect_timeout(
@@ -21620,7 +21533,7 @@ index ae69634c9a..f694e00c95 100755
  }
  
 diff --git a/codex-rs/core/tests/suite/guardian_history.rs b/codex-rs/core/tests/suite/guardian_history.rs
-index cf86b062cc..adb3ca86fd 100644
+index cf86b06..adb3ca8 100644
 --- a/codex-rs/core/tests/suite/guardian_history.rs
 +++ b/codex-rs/core/tests/suite/guardian_history.rs
 @@ -73,6 +73,9 @@ async fn guardian_history_survives_restart_and_user_fork(
@@ -21635,7 +21548,7 @@ index cf86b062cc..adb3ca86fd 100644
          .with_history_mode(history_mode)
 diff --git a/codex-rs/core/tests/suite/mira_image_compaction.rs b/codex-rs/core/tests/suite/mira_image_compaction.rs
 new file mode 100644
-index 0000000000..47ebef4763
+index 0000000..47ebef4
 --- /dev/null
 +++ b/codex-rs/core/tests/suite/mira_image_compaction.rs
 @@ -0,0 +1,298 @@
@@ -21939,7 +21852,7 @@ index 0000000000..47ebef4763
 +}
 diff --git a/codex-rs/core/tests/suite/mira_reasoning_recovery.rs b/codex-rs/core/tests/suite/mira_reasoning_recovery.rs
 new file mode 100644
-index 0000000000..c78a5b225c
+index 0000000..c78a5b2
 --- /dev/null
 +++ b/codex-rs/core/tests/suite/mira_reasoning_recovery.rs
 @@ -0,0 +1,239 @@
@@ -22183,7 +22096,7 @@ index 0000000000..c78a5b225c
 +    Ok(())
 +}
 diff --git a/codex-rs/core/tests/suite/mod.rs b/codex-rs/core/tests/suite/mod.rs
-index 756524d6c5..29a09eac5a 100644
+index 756524d..29a09ea 100644
 --- a/codex-rs/core/tests/suite/mod.rs
 +++ b/codex-rs/core/tests/suite/mod.rs
 @@ -155,6 +155,8 @@ mod mcp_tool_cache;
@@ -22211,7 +22124,7 @@ index 756524d6c5..29a09eac5a 100644
  mod realtime_conversation;
  mod realtime_initial_items;
 diff --git a/codex-rs/core/tests/suite/pending_input_persistence.rs b/codex-rs/core/tests/suite/pending_input_persistence.rs
-index 6312e5342a..6fce4eeffa 100644
+index 6312e53..6fce4ee 100644
 --- a/codex-rs/core/tests/suite/pending_input_persistence.rs
 +++ b/codex-rs/core/tests/suite/pending_input_persistence.rs
 @@ -3,6 +3,7 @@
@@ -22293,7 +22206,7 @@ index 6312e5342a..6fce4eeffa 100644
          .with_thread_store(store)
 diff --git a/codex-rs/core/tests/suite/plaintext_agent_messages.rs b/codex-rs/core/tests/suite/plaintext_agent_messages.rs
 new file mode 100644
-index 0000000000..ece1feed33
+index 0000000..ece1fee
 --- /dev/null
 +++ b/codex-rs/core/tests/suite/plaintext_agent_messages.rs
 @@ -0,0 +1,228 @@
@@ -22527,10 +22440,10 @@ index 0000000000..ece1feed33
 +}
 diff --git a/codex-rs/core/tests/suite/plaintext_compaction.rs b/codex-rs/core/tests/suite/plaintext_compaction.rs
 new file mode 100644
-index 0000000000..7a5987719d
+index 0000000..d628d08
 --- /dev/null
 +++ b/codex-rs/core/tests/suite/plaintext_compaction.rs
-@@ -0,0 +1,92 @@
+@@ -0,0 +1,97 @@
 +use anyhow::Result;
 +use codex_core::compact::SUMMARY_PREFIX;
 +use codex_features::Feature;
@@ -22623,14 +22536,20 @@ index 0000000000..7a5987719d
 +    );
 +    Ok(())
 +}
++
++#[test]
++fn mira_plaintext_context_defaults_to_disabled() {
++    assert!(!codex_features::Features::with_defaults().enabled(Feature::MiraPlaintextContext));
++}
 diff --git a/codex-rs/core/tests/suite/rate_limit_retry.rs b/codex-rs/core/tests/suite/rate_limit_retry.rs
 new file mode 100644
-index 0000000000..3442dcc62e
+index 0000000..60270f1
 --- /dev/null
 +++ b/codex-rs/core/tests/suite/rate_limit_retry.rs
-@@ -0,0 +1,257 @@
+@@ -0,0 +1,278 @@
 +use anyhow::Result;
 +use codex_core::StartThreadOptions;
++use codex_features::Feature;
 +use codex_protocol::dynamic_tools::DynamicToolCallOutputContentItem;
 +use codex_protocol::dynamic_tools::DynamicToolFunctionSpec;
 +use codex_protocol::dynamic_tools::DynamicToolNamespaceSpec;
@@ -22730,6 +22649,10 @@ index 0000000000..3442dcc62e
 +    .await;
 +    let base = test_codex()
 +        .with_config(|config| {
++            config
++                .features
++                .enable(Feature::MiraPlaintextContext)
++                .expect("mira compat retry");
 +            config.model_provider.request_max_retries = Some(0);
 +            config.model_provider.stream_max_retries = Some(0);
 +        })
@@ -22831,7 +22754,15 @@ index 0000000000..3442dcc62e
 +        .expect(1)
 +        .mount(&server)
 +        .await;
-+    let test = test_codex().build_with_auto_env(&server).await?;
++    let test = test_codex()
++        .with_config(|config| {
++            config
++                .features
++                .enable(Feature::MiraPlaintextContext)
++                .expect("mira compat retry");
++        })
++        .build_with_auto_env(&server)
++        .await?;
 +    test.codex
 +        .start_or_steer_turn(TurnInputRequest::user_input(vec![UserInput::Text {
 +            text: "wait for capacity".into(),
@@ -22868,7 +22799,15 @@ index 0000000000..3442dcc62e
 +        .expect(1)
 +        .mount(&server)
 +        .await;
-+    let test = test_codex().build_with_auto_env(&server).await?;
++    let test = test_codex()
++        .with_config(|config| {
++            config
++                .features
++                .enable(Feature::MiraPlaintextContext)
++                .expect("mira compat retry");
++        })
++        .build_with_auto_env(&server)
++        .await?;
 +    test.codex
 +        .start_or_steer_turn(TurnInputRequest::user_input(vec![UserInput::Text {
 +            text: "check quota handling".into(),
@@ -22886,486 +22825,8 @@ index 0000000000..3442dcc62e
 +    );
 +    Ok(())
 +}
-diff --git a/codex-rs/core/tests/suite/retry_after.rs b/codex-rs/core/tests/suite/retry_after.rs
-index c2b1d6c9b8..56b9d07afc 100644
---- a/codex-rs/core/tests/suite/retry_after.rs
-+++ b/codex-rs/core/tests/suite/retry_after.rs
-@@ -342,6 +342,7 @@ async fn responses_http_uses_retry_after() -> Result<()> {
- }
- 
- /// A 429 with server advice retries in the sampling loop and completes without a terminal error.
-+/// Mira honors the advice plus bounded jitter, never below its 5 s rate-limit floor.
- #[tokio::test(flavor = "current_thread")]
- async fn responses_http_429_uses_retry_after() -> Result<()> {
-     skip_if_no_network!(Ok(()));
-@@ -352,7 +353,7 @@ async fn responses_http_429_uses_retry_after() -> Result<()> {
-         &server,
-         vec![
-             ResponseTemplate::new(429)
--                .insert_header("Retry-After", "1")
-+                .insert_header("Retry-After", "7")
-                 .set_body_json(json!({ "error": { "code": "rate_limit_exceeded" } })),
-             responses::sse_response(responses::sse(vec![
-                 responses::ev_response_created("recovered"),
-@@ -371,7 +372,7 @@ async fn responses_http_429_uses_retry_after() -> Result<()> {
- 
-     submit_user_input(&test, "retry the rate-limited request").await?;
-     let retry = telemetry.next_retry().await;
--    assert!(retry.delay <= Duration::from_secs(1));
-+    assert!((Duration::from_secs(7)..=Duration::from_secs(8)).contains(&retry.delay));
-     assert_eq!(
-         retry,
-         RetryTelemetryEvent {
-@@ -381,7 +382,7 @@ async fn responses_http_429_uses_retry_after() -> Result<()> {
-             operation: "sampling".into(),
-         }
-     );
--    assert!(wait_for_retry(&mut telemetry, &retry).await >= Duration::from_secs(1));
-+    assert!(wait_for_retry(&mut telemetry, &retry).await >= Duration::from_secs(7));
-     loop {
-         match wait_for_event(&test.codex, |_| true).await {
-             EventMsg::Error(error) => panic!("unexpected terminal error: {error:?}"),
-@@ -701,9 +702,9 @@ async fn compact_v2_stream_failure_uses_local_backoff_despite_retry_after() -> R
-                 responses::ev_completed("seed"),
-             ])),
-             responses::sse_response(responses::sse_failed(
--                "rate-limited",
--                "rate_limit_exceeded",
--                "Rate limit exceeded.",
-+                "stream-failed",
-+                "server_error",
-+                "Temporary stream failure.",
-             ))
-             .insert_header("Retry-After", "1"),
-             responses::sse_response(responses::sse(vec![
-@@ -761,7 +762,8 @@ async fn compact_v2_stream_failure_uses_local_backoff_despite_retry_after() -> R
-     Ok(())
- }
- 
--/// Headerless remote compaction stream rate limits exhaust retries before one terminal error.
-+/// Headerless remote compaction stream failures exhaust retries before one terminal error.
-+/// Mira retries temporary rate limits separately, so this uses a generic stream failure.
- #[tokio::test(flavor = "current_thread")]
- async fn compact_v2_stream_failure_without_retry_after_exhausts_stream_retries() -> Result<()> {
-     skip_if_no_network!(Ok(()));
-@@ -776,14 +778,14 @@ async fn compact_v2_stream_failure_without_retry_after_exhausts_stream_retries()
-                 responses::ev_completed("seed"),
-             ])),
-             responses::sse_response(responses::sse_failed(
--                "rate-limited",
--                "rate_limit_exceeded",
--                "Rate limit exceeded.",
-+                "stream-failed",
-+                "server_error",
-+                "Temporary stream failure.",
-             )),
-             responses::sse_response(responses::sse_failed(
--                "still-rate-limited",
--                "rate_limit_exceeded",
--                "Rate limit exceeded.",
-+                "still-failing",
-+                "server_error",
-+                "Temporary stream failure.",
-             )),
-         ],
-     )
-@@ -818,17 +820,14 @@ async fn compact_v2_stream_failure_without_retry_after_exhausts_stream_retries()
-         match wait_for_event(&test.codex, |_| true).await {
-             EventMsg::Error(error) => {
-                 error_events += 1;
--                assert_eq!(
--                    error.codex_error_info,
--                    Some(CodexErrorInfo::RateLimitExceeded)
--                );
--                assert!(error.message.contains("Rate limit exceeded."));
-+                assert_eq!(error.codex_error_info, Some(CodexErrorInfo::Other));
-+                assert!(error.message.contains("Temporary stream failure."));
-             }
-             EventMsg::StreamError(_) => stream_error_events += 1,
-             EventMsg::TurnComplete(event) => {
-                 assert_eq!(
-                     event.error.and_then(|error| error.codex_error_info),
--                    Some(CodexErrorInfo::RateLimitExceeded)
-+                    Some(CodexErrorInfo::Other)
-                 );
-                 break;
-             }
-@@ -856,8 +855,9 @@ async fn compact_v2_stream_failure_without_retry_after_exhausts_stream_retries()
- }
- 
- /// Remote compaction honors message-only advice within its budget, with headers taking precedence.
--#[test_case::test_case(Some("1"), "Try again in 4 seconds."; "nested_header")]
--#[test_case::test_case(None, "Try again in 1 second."; "plaintext")]
-+/// Mira adds bounded jitter and never waits less than 5 s for a rate limit.
-+#[test_case::test_case(Some("7"), "Try again in 4 seconds."; "nested_header")]
-+#[test_case::test_case(None, "Try again in 7 seconds."; "plaintext")]
- #[tokio::test(flavor = "current_thread")]
- async fn compact_v2_rate_limit_uses_server_advice(
-     error_header: Option<&str>,
-@@ -908,7 +908,7 @@ async fn compact_v2_rate_limit_uses_server_advice(
- 
-     test.codex.submit(Op::Compact).await?;
-     let retry = telemetry.next_retry().await;
--    assert!(retry.delay <= Duration::from_secs(1));
-+    assert!((Duration::from_secs(7)..=Duration::from_secs(8)).contains(&retry.delay));
-     assert_eq!(
-         retry,
-         RetryTelemetryEvent {
-@@ -918,7 +918,7 @@ async fn compact_v2_rate_limit_uses_server_advice(
-             operation: "remote_compaction_v2".into(),
-         }
-     );
--    assert!(wait_for_retry(&mut telemetry, &retry).await >= Duration::from_secs(1));
-+    assert!(wait_for_retry(&mut telemetry, &retry).await >= Duration::from_secs(7));
-     wait_for_turn_completion(&test).await;
- 
-     let requests = response_mock.requests();
-@@ -1048,6 +1048,7 @@ async fn compact_v2_overload_without_retry_after_exhausts_request_retries() -> R
- }
- 
- /// SSE failures currently retry with local backoff instead of the enclosing response header.
-+/// Mira retries temporary rate limits separately, so this uses a generic stream failure.
- #[tokio::test(flavor = "current_thread")]
- async fn sse_failure_uses_local_backoff_despite_retry_after() -> Result<()> {
-     skip_if_no_network!(Ok(()));
-@@ -1062,18 +1063,18 @@ async fn sse_failure_uses_local_backoff_despite_retry_after() -> Result<()> {
-                     "type": "error",
-                     "error": {
-                         "type": "tokens",
--                        "code": "rate_limit_exceeded",
--                        "message": "Rate limit exceeded."
-+                        "code": "server_error",
-+                        "message": "Temporary stream failure."
-                     }
-                 }),
-                 json!({
-                     "type": "response.failed",
-                     "response": {
--                        "id": "rate-limited",
-+                        "id": "stream-failed",
-                         "status": "failed",
-                         "error": {
--                            "code": "rate_limit_exceeded",
--                            "message": "Rate limit exceeded."
-+                            "code": "server_error",
-+                            "message": "Temporary stream failure."
-                         }
-                     }
-                 }),
-@@ -1094,7 +1095,7 @@ async fn sse_failure_uses_local_backoff_despite_retry_after() -> Result<()> {
-         .build_with_auto_env(&server)
-         .await?;
- 
--    submit_user_input(&test, "retry the rate-limited stream").await?;
-+    submit_user_input(&test, "retry the failed stream").await?;
-     let retry = telemetry.next_retry().await;
-     assert!((FIRST_RETRY_MIN_DELAY..FIRST_RETRY_MAX_DELAY).contains(&retry.delay));
-     assert_eq!(
-@@ -1117,11 +1118,10 @@ async fn sse_failure_uses_local_backoff_despite_retry_after() -> Result<()> {
-     Ok(())
- }
- 
--/// Headerless sampled stream rate limits exhaust retries before one terminal error.
--#[test_case::test_case("rate_limit_exceeded"; "rate_limit")]
--#[test_case::test_case("slow_down"; "slow_down")]
-+/// Headerless sampled stream failures exhaust retries before one terminal error.
-+/// Mira retries temporary rate limits and `slow_down` separately, without this budget.
- #[tokio::test(flavor = "current_thread")]
--async fn sse_failure_without_retry_after_exhausts_stream_retries(code: &str) -> Result<()> {
-+async fn sse_failure_without_retry_after_exhausts_stream_retries() -> Result<()> {
-     skip_if_no_network!(Ok(()));
- 
-     let mut telemetry = RetryTelemetryCapture::install();
-@@ -1130,14 +1130,14 @@ async fn sse_failure_without_retry_after_exhausts_stream_retries(code: &str) ->
-         &server,
-         vec![
-             responses::sse_response(responses::sse_failed(
--                "rate-limited",
--                code,
--                "Rate limit exceeded.",
-+                "stream-failed",
-+                "server_error",
-+                "Temporary stream failure.",
-             )),
-             responses::sse_response(responses::sse_failed(
--                "still-rate-limited",
--                code,
--                "Rate limit exceeded.",
-+                "still-failing",
-+                "server_error",
-+                "Temporary stream failure.",
-             )),
-         ],
-     )
-@@ -1150,7 +1150,7 @@ async fn sse_failure_without_retry_after_exhausts_stream_retries(code: &str) ->
-         .build_with_auto_env(&server)
-         .await?;
- 
--    submit_user_input(&test, "exhaust the headerless rate-limited stream").await?;
-+    submit_user_input(&test, "exhaust the headerless failed stream").await?;
-     let retry = telemetry.next_retry().await;
-     assert!(
-         (FIRST_RETRY_MIN_DELAY..FIRST_RETRY_MAX_DELAY).contains(&retry.delay),
-@@ -1173,17 +1173,14 @@ async fn sse_failure_without_retry_after_exhausts_stream_retries(code: &str) ->
-         match wait_for_event(&test.codex, |_| true).await {
-             EventMsg::Error(error) => {
-                 error_events += 1;
--                assert_eq!(
--                    error.codex_error_info,
--                    Some(CodexErrorInfo::RateLimitExceeded)
--                );
--                assert!(error.message.contains("Rate limit exceeded."));
-+                assert_eq!(error.codex_error_info, Some(CodexErrorInfo::Other));
-+                assert!(error.message.contains("Temporary stream failure."));
-             }
-             EventMsg::StreamError(_) => stream_error_events += 1,
-             EventMsg::TurnComplete(event) => {
-                 assert_eq!(
-                     event.error.and_then(|error| error.codex_error_info),
--                    Some(CodexErrorInfo::RateLimitExceeded)
-+                    Some(CodexErrorInfo::Other)
-                 );
-                 break;
-             }
-@@ -1203,17 +1200,19 @@ async fn sse_failure_without_retry_after_exhausts_stream_retries(code: &str) ->
- }
- 
- /// Both sources survive to the agent's retry loop, and valid headers always beat message advice.
--#[test_case::test_case("rate_limit_exceeded", Some("1"), "Rate limit exceeded. Try again in 4 seconds."; "azure_style_header")]
--#[test_case::test_case("rate_limit_exceeded", None, "Rate limit exceeded. Try again in 1 second."; "azure_style_plaintext")]
--#[test_case::test_case("slow_down", Some("1"), "Please try again in 4.000s."; "slow_down_fractional_header")]
--#[test_case::test_case("slow_down", None, "Please try again in 1.000s."; "slow_down_fractional_plaintext")]
--#[test_case::test_case("rate_limit_exceeded", Some("bad"), "Try again in 1 second."; "malformed_header")]
--#[test_case::test_case("server_is_overloaded", Some("1"), "This model is overloaded."; "overload_header")]
-+/// Mira waits at least 5 s plus bounded jitter for rate limits; overloads keep upstream timing.
-+#[test_case::test_case("rate_limit_exceeded", Some("7"), "Rate limit exceeded. Try again in 4 seconds.", 7; "azure_style_header")]
-+#[test_case::test_case("rate_limit_exceeded", None, "Rate limit exceeded. Try again in 7 seconds.", 7; "azure_style_plaintext")]
-+#[test_case::test_case("slow_down", Some("7"), "Please try again in 4.000s.", 7; "slow_down_fractional_header")]
-+#[test_case::test_case("slow_down", None, "Please try again in 7.000s.", 7; "slow_down_fractional_plaintext")]
-+#[test_case::test_case("rate_limit_exceeded", Some("bad"), "Try again in 7 seconds.", 7; "malformed_header")]
-+#[test_case::test_case("server_is_overloaded", Some("1"), "This model is overloaded.", 0; "overload_header")]
- #[tokio::test(flavor = "current_thread")]
- async fn sse_failure_uses_server_advice(
-     code: &str,
-     error_header: Option<&str>,
-     message: &str,
-+    advised_secs: u64,
- ) -> Result<()> {
-     skip_if_no_network!(Ok(()));
- 
-@@ -1248,7 +1247,10 @@ async fn sse_failure_uses_server_advice(
- 
-     submit_user_input(&test, "retry after the server's advice").await?;
-     let retry = telemetry.next_retry().await;
--    assert!(retry.delay <= Duration::from_secs(1));
-+    // Rate limits add up to 1 s of jitter; the overload case keeps upstream's <= 1 s delay.
-+    let advised = Duration::from_secs(advised_secs);
-+    let latest = Duration::from_secs(advised_secs + 1);
-+    assert!((advised..=latest).contains(&retry.delay), "{retry:?}");
-     assert_eq!(
-         retry,
-         RetryTelemetryEvent {
-@@ -1258,7 +1260,7 @@ async fn sse_failure_uses_server_advice(
-             operation: "sampling".into(),
-         }
-     );
--    assert!(wait_for_retry(&mut telemetry, &retry).await >= Duration::from_secs(1));
-+    assert!(wait_for_retry(&mut telemetry, &retry).await >= advised);
-     wait_for_turn_completion(&test).await;
- 
-     assert_eq!(response_mock.requests().len(), 2);
-@@ -1734,6 +1736,7 @@ async fn websocket_connection_limit_retries_with_local_backoff() -> Result<()> {
- }
- 
- /// WebSocket failed-event headers take precedence over plaintext during an allowed retry.
-+/// Mira adds bounded jitter and never waits less than 5 s for a rate limit.
- #[tokio::test(flavor = "current_thread")]
- async fn websocket_failed_event_uses_header_over_plaintext_retry_after() -> Result<()> {
-     skip_if_no_network!(Ok(()));
-@@ -1751,7 +1754,7 @@ async fn websocket_failed_event_uses_header_over_plaintext_retry_after() -> Resu
-                     "error": {
-                         "code": "rate_limit_exceeded",
-                         "message": "Rate limit exceeded. Try again in 4 seconds.",
--                        "headers": {"Retry-After": "1"}
-+                        "headers": {"Retry-After": "7"}
-                     }
-                 }
-             })],
-@@ -1777,7 +1780,7 @@ async fn websocket_failed_event_uses_header_over_plaintext_retry_after() -> Resu
-     submit_user_input(&test, "retry the rate-limited websocket stream").await?;
- 
-     let retry = telemetry.next_retry().await;
--    assert!(retry.delay <= Duration::from_secs(1));
-+    assert!((Duration::from_secs(7)..=Duration::from_secs(8)).contains(&retry.delay));
-     assert_eq!(
-         retry,
-         RetryTelemetryEvent {
-@@ -1787,7 +1790,7 @@ async fn websocket_failed_event_uses_header_over_plaintext_retry_after() -> Resu
-             operation: "sampling".into(),
-         }
-     );
--    assert!(wait_for_retry(&mut telemetry, &retry).await >= Duration::from_secs(1));
-+    assert!(wait_for_retry(&mut telemetry, &retry).await >= Duration::from_secs(7));
-     wait_for_turn_completion(&test).await;
- 
-     let connections = server.connections();
-@@ -1878,6 +1881,7 @@ async fn websocket_upgrade_rejection_uses_retry_after() -> Result<()> {
- }
- 
- /// Wrapped websocket rate limits honor nested advice.
-+/// Mira adds bounded jitter and never waits less than 5 s for a rate limit.
- #[tokio::test(flavor = "current_thread")]
- async fn websocket_error_uses_nested_retry_after() -> Result<()> {
-     skip_if_no_network!(Ok(()));
-@@ -1891,7 +1895,7 @@ async fn websocket_error_uses_nested_retry_after() -> Result<()> {
-             "type": "rate_limit_error",
-             "code": "rate_limit_exceeded",
-             "message": "Please wait.",
--            "headers": {"retry-after": 1}
-+            "headers": {"retry-after": 7}
-         }
-     });
-     let server = responses::start_websocket_server(vec![
-@@ -1923,7 +1927,7 @@ async fn websocket_error_uses_nested_retry_after() -> Result<()> {
-     assert_eq!(warmup.body_json()["generate"].as_bool(), Some(false));
-     submit_user_input(&test, "recover from the websocket error").await?;
-     let retry = telemetry.next_retry().await;
--    assert!(retry.delay <= Duration::from_secs(1));
-+    assert!((Duration::from_secs(7)..=Duration::from_secs(8)).contains(&retry.delay));
-     assert_eq!(
-         (
-             retry.attempt,
-@@ -1932,7 +1936,7 @@ async fn websocket_error_uses_nested_retry_after() -> Result<()> {
-         ),
-         (1, "stream", "sampling")
-     );
--    assert!(wait_for_retry(&mut telemetry, &retry).await >= Duration::from_secs(1));
-+    assert!(wait_for_retry(&mut telemetry, &retry).await >= Duration::from_secs(7));
-     wait_for_turn_completion(&test).await;
-     assert_eq!(
-         server
-@@ -1951,32 +1955,40 @@ async fn websocket_error_uses_nested_retry_after() -> Result<()> {
-     Ok(())
- }
- 
--/// Headerless websocket rate limits remain terminal.
-+/// Headerless wrapped websocket 429s use Mira's persistent rate-limit wait (5 s plus
-+/// bounded jitter) beyond the ordinary stream retry budget, instead of ending the turn.
- #[tokio::test(flavor = "current_thread")]
--async fn websocket_rate_limit_without_retry_after_is_terminal() -> Result<()> {
-+async fn websocket_rate_limit_without_retry_after_recovers_beyond_stream_retry_budget() -> Result<()>
-+{
-     skip_if_no_network!(Ok(()));
- 
-     let mut telemetry = RetryTelemetryCapture::install();
--    let server = responses::start_websocket_server(vec![vec![
-+    let server = responses::start_websocket_server(vec![
-         vec![
--            responses::ev_response_created("prewarm"),
--            responses::ev_completed("prewarm"),
-+            vec![
-+                responses::ev_response_created("prewarm"),
-+                responses::ev_completed("prewarm"),
-+            ],
-+            vec![json!({
-+                "type": "error",
-+                "status": 429,
-+                "error": {
-+                    "type": "rate_limit_error",
-+                    "code": "rate_limit_exceeded",
-+                    "message": "Rate limit exceeded."
-+                }
-+            })],
-         ],
--        vec![json!({
--            "type": "error",
--            "status": 429,
--            "error": {
--                "type": "rate_limit_error",
--                "code": "rate_limit_exceeded",
--                "message": "Rate limit exceeded."
--            }
--        })],
--    ]])
-+        vec![vec![
-+            responses::ev_response_created("recovered"),
-+            responses::ev_completed("recovered"),
-+        ]],
-+    ])
-     .await;
-     let test = test_codex()
-         .with_config(|config| {
-             config.model_provider.request_max_retries = Some(0);
--            config.model_provider.stream_max_retries = Some(1);
-+            config.model_provider.stream_max_retries = Some(0);
-         })
-         .build_with_websocket_server(&server)
-         .await?;
-@@ -1985,39 +1997,36 @@ async fn websocket_rate_limit_without_retry_after_is_terminal() -> Result<()> {
-         .wait_for_request(/*connection_index*/ 0, /*request_index*/ 0)
-         .await;
-     assert_eq!(warmup.body_json()["generate"].as_bool(), Some(false));
--    submit_user_input(&test, "surface the headerless websocket rate limit").await?;
--
--    let mut error_events = 0;
--    let mut stream_error_events = 0;
-+    submit_user_input(&test, "retry the headerless websocket rate limit").await?;
-+    let retry = telemetry.next_retry().await;
-+    assert!((Duration::from_secs(5)..=Duration::from_secs(6)).contains(&retry.delay));
-+    assert_eq!(
-+        (
-+            retry.attempt,
-+            retry.layer.as_str(),
-+            retry.operation.as_str()
-+        ),
-+        (1, "stream", "sampling")
-+    );
-+    wait_for_retry(&mut telemetry, &retry).await;
-     loop {
-         match wait_for_event(&test.codex, |_| true).await {
--            EventMsg::Error(error) => {
--                error_events += 1;
--                assert_eq!(
--                    error.codex_error_info,
--                    Some(CodexErrorInfo::ResponseTooManyFailedAttempts {
--                        http_status_code: Some(429),
--                    })
--                );
--            }
--            EventMsg::StreamError(_) => stream_error_events += 1,
--            EventMsg::TurnComplete(event) => {
--                assert_eq!(
--                    event.error.and_then(|error| error.codex_error_info),
--                    Some(CodexErrorInfo::ResponseTooManyFailedAttempts {
--                        http_status_code: Some(429),
--                    })
--                );
-+            EventMsg::Error(error) => panic!("unexpected terminal error: {error:?}"),
-+            EventMsg::TurnComplete(completed) => {
-+                assert_eq!(completed.error, None);
-                 break;
-             }
-             _ => {}
-         }
-     }
--
--    assert_eq!(error_events, 1);
--    assert_eq!(stream_error_events, 0);
--    let request_count: usize = server.connections().iter().map(Vec::len).sum();
--    assert_eq!(request_count, 2, "expected only prewarm and terminal error");
-+    assert_eq!(
-+        server
-+            .connections()
-+            .iter()
-+            .map(Vec::len)
-+            .collect::<Vec<_>>(),
-+        vec![2, 1]
-+    );
-     assert_eq!(
-         telemetry.events.try_recv(),
-         Err(mpsc::error::TryRecvError::Empty)
 diff --git a/codex-rs/core/tests/suite/settings_constraints.rs b/codex-rs/core/tests/suite/settings_constraints.rs
-index 5c8ba23d2e..6196d0759b 100644
+index 5c8ba23..6196d07 100644
 --- a/codex-rs/core/tests/suite/settings_constraints.rs
 +++ b/codex-rs/core/tests/suite/settings_constraints.rs
 @@ -366,6 +366,7 @@ async fn protected_model_settings_use_the_proposed_permissions(
@@ -23378,7 +22839,7 @@ index 5c8ba23d2e..6196d0759b 100644
              Some(PROTECTED_MODEL.to_string()),
 diff --git a/codex-rs/core/tests/suite/snapshots/all__suite__rate_limit_retry__http_429_wait.snap b/codex-rs/core/tests/suite/snapshots/all__suite__rate_limit_retry__http_429_wait.snap
 new file mode 100644
-index 0000000000..fbbb08fbaf
+index 0000000..fbbb08f
 --- /dev/null
 +++ b/codex-rs/core/tests/suite/snapshots/all__suite__rate_limit_retry__http_429_wait.snap
 @@ -0,0 +1,6 @@
@@ -23389,7 +22850,7 @@ index 0000000000..fbbb08fbaf
 +---
 +Rate limited; retrying in <delay>s (attempt 1). Stop to cancel
 diff --git a/codex-rs/core/tests/suite/stream_error_allows_next_turn.rs b/codex-rs/core/tests/suite/stream_error_allows_next_turn.rs
-index 033c291f6d..c050dc46f3 100644
+index 033c291..c050dc4 100644
 --- a/codex-rs/core/tests/suite/stream_error_allows_next_turn.rs
 +++ b/codex-rs/core/tests/suite/stream_error_allows_next_turn.rs
 @@ -89,6 +89,7 @@ async fn continue_after_stream_error() {
@@ -23401,7 +22862,7 @@ index 033c291f6d..c050dc46f3 100644
  
      let TestCodex { codex, .. } = test_codex()
 diff --git a/codex-rs/core/tests/suite/stream_no_completed.rs b/codex-rs/core/tests/suite/stream_no_completed.rs
-index 2bcef8928f..003798c05c 100644
+index 2bcef89..003798c 100644
 --- a/codex-rs/core/tests/suite/stream_no_completed.rs
 +++ b/codex-rs/core/tests/suite/stream_no_completed.rs
 @@ -75,6 +75,7 @@ async fn retries_on_early_close() {
@@ -23413,14 +22874,14 @@ index 2bcef8928f..003798c05c 100644
  
      let TestCodex { codex, .. } = test_codex()
 diff --git a/codex-rs/features/src/lib.rs b/codex-rs/features/src/lib.rs
-index 1620efc136..86e21a7617 100644
+index 1620efc..6471adf 100644
 --- a/codex-rs/features/src/lib.rs
 +++ b/codex-rs/features/src/lib.rs
 @@ -467,6 +467,8 @@ pub enum Feature {
      Goals,
      /// Add current context-window metadata to model-visible context.
      TokenBudget,
-+    /// Use portable plaintext agent messages and compaction summaries on every provider.
++    /// Opt in to portable plaintext agent messages, compaction summaries, and gateway compatibility retries.
 +    MiraPlaintextContext,
      /// Enables experimental context management.
      ContextManagement,
@@ -23433,13 +22894,13 @@ index 1620efc136..86e21a7617 100644
 +        id: Feature::MiraPlaintextContext,
 +        key: "mira_plaintext_context",
 +        stage: Stage::Stable,
-+        default_enabled: true,
++        default_enabled: false,
 +    },
      FeatureSpec {
          id: Feature::ContextManagement,
          key: "context_management",
 diff --git a/codex-rs/http-client/src/error.rs b/codex-rs/http-client/src/error.rs
-index 181a213b14..8341068f1a 100644
+index 181a213..8341068 100644
 --- a/codex-rs/http-client/src/error.rs
 +++ b/codex-rs/http-client/src/error.rs
 @@ -48,6 +48,20 @@ impl TransportError {
@@ -23464,7 +22925,7 @@ index 181a213b14..8341068f1a 100644
  pub enum StreamError {
      #[error("stream failed: {0}")]
 diff --git a/codex-rs/login/src/auth_env_telemetry.rs b/codex-rs/login/src/auth_env_telemetry.rs
-index fc40cf7fb6..1053ac05f1 100644
+index fc40cf7..1053ac0 100644
 --- a/codex-rs/login/src/auth_env_telemetry.rs
 +++ b/codex-rs/login/src/auth_env_telemetry.rs
 @@ -84,6 +84,7 @@ mod tests {
@@ -23476,7 +22937,7 @@ index fc40cf7fb6..1053ac05f1 100644
  
          let telemetry =
 diff --git a/codex-rs/model-provider-info/src/lib.rs b/codex-rs/model-provider-info/src/lib.rs
-index feeea5fea4..863c9b9158 100644
+index feeea5f..863c9b9 100644
 --- a/codex-rs/model-provider-info/src/lib.rs
 +++ b/codex-rs/model-provider-info/src/lib.rs
 @@ -228,6 +228,10 @@ pub struct ModelProviderInfo {
@@ -23523,7 +22984,7 @@ index feeea5fea4..863c9b9158 100644
  }
  
 diff --git a/codex-rs/model-provider-info/src/model_provider_info_tests.rs b/codex-rs/model-provider-info/src/model_provider_info_tests.rs
-index 68b48aadc5..acf1c7a852 100644
+index 68b48aa..acf1c7a 100644
 --- a/codex-rs/model-provider-info/src/model_provider_info_tests.rs
 +++ b/codex-rs/model-provider-info/src/model_provider_info_tests.rs
 @@ -101,6 +101,7 @@ base_url = "http://localhost:11434/v1"
@@ -23559,7 +23020,7 @@ index 68b48aadc5..acf1c7a852 100644
      );
  }
 diff --git a/codex-rs/model-provider/src/provider_tests.rs b/codex-rs/model-provider/src/provider_tests.rs
-index b94156104e..75fa566395 100644
+index b941561..75fa566 100644
 --- a/codex-rs/model-provider/src/provider_tests.rs
 +++ b/codex-rs/model-provider/src/provider_tests.rs
 @@ -86,6 +86,7 @@ fn provider_for(base_url: String) -> ModelProviderInfo {
@@ -23570,61 +23031,8 @@ index b94156104e..75fa566395 100644
      }
  }
  
-diff --git a/codex-rs/protocol/src/error.rs b/codex-rs/protocol/src/error.rs
-index 9884549607..2dd48931fb 100644
---- a/codex-rs/protocol/src/error.rs
-+++ b/codex-rs/protocol/src/error.rs
-@@ -479,6 +479,9 @@ impl CodexErr {
-             {
-                 RetryPolicy::Never
-             }
-+            CodexErrorDetails::RetryLimit(err) if err.status == StatusCode::TOO_MANY_REQUESTS => {
-+                RetryPolicy::Backoff
-+            }
-             CodexErrorDetails::TurnAborted
-             | CodexErrorDetails::SessionBudgetExceeded
-             | CodexErrorDetails::Interrupted
-@@ -583,6 +586,9 @@ impl CodexErr {
-             CodexErrorDetails::MisalignmentPolicyViolation { .. } => {
-                 CodexErrorInfo::MisalignmentPolicyViolation
-             }
-+            CodexErrorDetails::RetryLimit(err) if err.status == StatusCode::TOO_MANY_REQUESTS => {
-+                CodexErrorInfo::RateLimitExceeded
-+            }
-             CodexErrorDetails::RetryLimit(_) => CodexErrorInfo::ResponseTooManyFailedAttempts {
-                 http_status_code: self.http_status_code_value(),
-             },
-@@ -822,9 +828,14 @@ pub struct RetryLimitReachedError {
- 
- impl std::fmt::Display for RetryLimitReachedError {
-     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-+        let prefix = if self.status == StatusCode::TOO_MANY_REQUESTS {
-+            "rate limit reached, status"
-+        } else {
-+            "exceeded retry limit, last status"
-+        };
-         write!(
-             f,
--            "exceeded retry limit, last status: {}{}",
-+            "{prefix}: {}{}",
-             self.status,
-             self.request_id
-                 .as_ref()
-diff --git a/codex-rs/protocol/src/error_tests.rs b/codex-rs/protocol/src/error_tests.rs
-index 8fb8ae872d..12da750c1a 100644
---- a/codex-rs/protocol/src/error_tests.rs
-+++ b/codex-rs/protocol/src/error_tests.rs
-@@ -50,7 +50,7 @@ fn retryability_preserves_error_details_distinctions() {
-                 status: StatusCode::TOO_MANY_REQUESTS,
-                 request_id: None,
-             }),
--            false,
-+            true,
-         ),
-         (
-             CodexErr::UnexpectedStatus(UnexpectedResponseError {
 diff --git a/codex-rs/protocol/src/protocol.rs b/codex-rs/protocol/src/protocol.rs
-index 8d4b3fe8be..793f059cf0 100644
+index 8d4b3fe..793f059 100644
 --- a/codex-rs/protocol/src/protocol.rs
 +++ b/codex-rs/protocol/src/protocol.rs
 @@ -791,6 +791,13 @@ pub enum Op {
@@ -23677,7 +23085,7 @@ index 8d4b3fe8be..793f059cf0 100644
  pub struct TokenUsage {
      #[ts(type = "number")]
 diff --git a/codex-rs/state/src/extract.rs b/codex-rs/state/src/extract.rs
-index ba7348ce24..dd85957f7b 100644
+index ba7348c..dd85957 100644
 --- a/codex-rs/state/src/extract.rs
 +++ b/codex-rs/state/src/extract.rs
 @@ -734,6 +734,7 @@ mod tests {
@@ -23689,7 +23097,7 @@ index ba7348ce24..dd85957f7b 100644
                      model: "gpt-5.2-codex".to_string(),
                      model_provider_id: "updated-provider".to_string(),
 diff --git a/codex-rs/thread-manager-sample/src/main.rs b/codex-rs/thread-manager-sample/src/main.rs
-index 80bb021eae..a2abec9819 100644
+index 80bb021..a2abec9 100644
 --- a/codex-rs/thread-manager-sample/src/main.rs
 +++ b/codex-rs/thread-manager-sample/src/main.rs
 @@ -252,6 +252,7 @@ async fn new_config(
@@ -23709,7 +23117,7 @@ index 80bb021eae..a2abec9819 100644
      config
          .features
 diff --git a/codex-rs/thread-store/Cargo.toml b/codex-rs/thread-store/Cargo.toml
-index e885672752..9d0c416b05 100644
+index e885672..9d0c416 100644
 --- a/codex-rs/thread-store/Cargo.toml
 +++ b/codex-rs/thread-store/Cargo.toml
 @@ -28,6 +28,7 @@ codex-utils-path = { workspace = true }
@@ -23721,7 +23129,7 @@ index e885672752..9d0c416b05 100644
  serde_json = { workspace = true }
  sqlx = { workspace = true }
 diff --git a/codex-rs/thread-store/src/in_memory.rs b/codex-rs/thread-store/src/in_memory.rs
-index 6ed5b6a3b7..053afb8ef4 100644
+index 6ed5b6a..053afb8 100644
 --- a/codex-rs/thread-store/src/in_memory.rs
 +++ b/codex-rs/thread-store/src/in_memory.rs
 @@ -21,6 +21,8 @@ use codex_protocol::protocol::ThreadMemoryMode;
@@ -23842,7 +23250,7 @@ index 6ed5b6a3b7..053afb8ef4 100644
      pub fn for_id(id: impl Into<String>) -> Arc<Self> {
          let id = id.into();
 diff --git a/codex-rs/thread-store/src/lib.rs b/codex-rs/thread-store/src/lib.rs
-index 495e9b0cd5..ccac0ec38f 100644
+index 495e9b0..ccac0ec 100644
 --- a/codex-rs/thread-store/src/lib.rs
 +++ b/codex-rs/thread-store/src/lib.rs
 @@ -12,6 +12,7 @@ mod local_history_account;
@@ -23864,7 +23272,7 @@ index 495e9b0cd5..ccac0ec38f 100644
  pub use store::PersistContext;
  pub use store::ThreadStore;
 diff --git a/codex-rs/thread-store/src/live_thread.rs b/codex-rs/thread-store/src/live_thread.rs
-index a104a15ab5..7c709c18a6 100644
+index a104a15..7c709c1 100644
 --- a/codex-rs/thread-store/src/live_thread.rs
 +++ b/codex-rs/thread-store/src/live_thread.rs
 @@ -311,6 +311,22 @@ impl LiveThread {
@@ -23914,7 +23322,7 @@ index a104a15ab5..7c709c18a6 100644
          include_archived: bool,
 diff --git a/codex-rs/thread-store/src/remote_http.rs b/codex-rs/thread-store/src/remote_http.rs
 new file mode 100644
-index 0000000000..2361143a8b
+index 0000000..2361143
 --- /dev/null
 +++ b/codex-rs/thread-store/src/remote_http.rs
 @@ -0,0 +1,1199 @@
@@ -25119,7 +24527,7 @@ index 0000000000..2361143a8b
 +}
 diff --git a/codex-rs/thread-store/src/remote_http/agent_graph.rs b/codex-rs/thread-store/src/remote_http/agent_graph.rs
 new file mode 100644
-index 0000000000..4c4610e21b
+index 0000000..4c4610e
 --- /dev/null
 +++ b/codex-rs/thread-store/src/remote_http/agent_graph.rs
 @@ -0,0 +1,35 @@
@@ -25160,7 +24568,7 @@ index 0000000000..4c4610e21b
 +}
 diff --git a/codex-rs/thread-store/src/remote_http/cache.rs b/codex-rs/thread-store/src/remote_http/cache.rs
 new file mode 100644
-index 0000000000..53704b89b5
+index 0000000..53704b8
 --- /dev/null
 +++ b/codex-rs/thread-store/src/remote_http/cache.rs
 @@ -0,0 +1,82 @@
@@ -25248,7 +24656,7 @@ index 0000000000..53704b89b5
 +}
 diff --git a/codex-rs/thread-store/src/remote_http/concurrency_tests.rs b/codex-rs/thread-store/src/remote_http/concurrency_tests.rs
 new file mode 100644
-index 0000000000..a85558be6c
+index 0000000..a85558b
 --- /dev/null
 +++ b/codex-rs/thread-store/src/remote_http/concurrency_tests.rs
 @@ -0,0 +1,619 @@
@@ -25873,7 +25281,7 @@ index 0000000000..a85558be6c
 +}
 diff --git a/codex-rs/thread-store/src/remote_http/deletion_tests.rs b/codex-rs/thread-store/src/remote_http/deletion_tests.rs
 new file mode 100644
-index 0000000000..3631567f23
+index 0000000..3631567
 --- /dev/null
 +++ b/codex-rs/thread-store/src/remote_http/deletion_tests.rs
 @@ -0,0 +1,106 @@
@@ -25985,7 +25393,7 @@ index 0000000000..3631567f23
 +}
 diff --git a/codex-rs/thread-store/src/remote_http/input_recovery.rs b/codex-rs/thread-store/src/remote_http/input_recovery.rs
 new file mode 100644
-index 0000000000..b9636f7157
+index 0000000..b9636f7
 --- /dev/null
 +++ b/codex-rs/thread-store/src/remote_http/input_recovery.rs
 @@ -0,0 +1,64 @@
@@ -26055,7 +25463,7 @@ index 0000000000..b9636f7157
 +mod tests;
 diff --git a/codex-rs/thread-store/src/remote_http/input_recovery_tests.rs b/codex-rs/thread-store/src/remote_http/input_recovery_tests.rs
 new file mode 100644
-index 0000000000..1f158da070
+index 0000000..1f158da
 --- /dev/null
 +++ b/codex-rs/thread-store/src/remote_http/input_recovery_tests.rs
 @@ -0,0 +1,49 @@
@@ -26110,7 +25518,7 @@ index 0000000000..1f158da070
 +}
 diff --git a/codex-rs/thread-store/src/remote_http/platform_projection_tests.rs b/codex-rs/thread-store/src/remote_http/platform_projection_tests.rs
 new file mode 100644
-index 0000000000..7caaf246c4
+index 0000000..7caaf24
 --- /dev/null
 +++ b/codex-rs/thread-store/src/remote_http/platform_projection_tests.rs
 @@ -0,0 +1,98 @@
@@ -26214,7 +25622,7 @@ index 0000000000..7caaf246c4
 +}
 diff --git a/codex-rs/thread-store/src/remote_http/queue.rs b/codex-rs/thread-store/src/remote_http/queue.rs
 new file mode 100644
-index 0000000000..334696ce68
+index 0000000..334696c
 --- /dev/null
 +++ b/codex-rs/thread-store/src/remote_http/queue.rs
 @@ -0,0 +1,101 @@
@@ -26321,7 +25729,7 @@ index 0000000000..334696ce68
 +}
 diff --git a/codex-rs/thread-store/src/remote_http/retry.rs b/codex-rs/thread-store/src/remote_http/retry.rs
 new file mode 100644
-index 0000000000..5c174f3f87
+index 0000000..5c174f3
 --- /dev/null
 +++ b/codex-rs/thread-store/src/remote_http/retry.rs
 @@ -0,0 +1,89 @@
@@ -26416,7 +25824,7 @@ index 0000000000..5c174f3f87
 +pub(super) mod tests;
 diff --git a/codex-rs/thread-store/src/remote_http/retry_tests.rs b/codex-rs/thread-store/src/remote_http/retry_tests.rs
 new file mode 100644
-index 0000000000..7694640a42
+index 0000000..7694640
 --- /dev/null
 +++ b/codex-rs/thread-store/src/remote_http/retry_tests.rs
 @@ -0,0 +1,797 @@
@@ -27219,7 +26627,7 @@ index 0000000000..7694640a42
 +}
 diff --git a/codex-rs/thread-store/src/remote_http/spawn_edges.rs b/codex-rs/thread-store/src/remote_http/spawn_edges.rs
 new file mode 100644
-index 0000000000..37d6208b92
+index 0000000..37d6208
 --- /dev/null
 +++ b/codex-rs/thread-store/src/remote_http/spawn_edges.rs
 @@ -0,0 +1,84 @@
@@ -27309,7 +26717,7 @@ index 0000000000..37d6208b92
 +}
 diff --git a/codex-rs/thread-store/src/remote_http/uploads.rs b/codex-rs/thread-store/src/remote_http/uploads.rs
 new file mode 100644
-index 0000000000..2bca717789
+index 0000000..2bca717
 --- /dev/null
 +++ b/codex-rs/thread-store/src/remote_http/uploads.rs
 @@ -0,0 +1,146 @@
@@ -27461,7 +26869,7 @@ index 0000000000..2bca717789
 +}
 diff --git a/codex-rs/thread-store/src/remote_http/writer.rs b/codex-rs/thread-store/src/remote_http/writer.rs
 new file mode 100644
-index 0000000000..79cfd1eaf4
+index 0000000..79cfd1e
 --- /dev/null
 +++ b/codex-rs/thread-store/src/remote_http/writer.rs
 @@ -0,0 +1,409 @@
@@ -27875,7 +27283,7 @@ index 0000000000..79cfd1eaf4
 +    }
 +}
 diff --git a/codex-rs/thread-store/src/store.rs b/codex-rs/thread-store/src/store.rs
-index ac0089b166..e1dd708361 100644
+index ac0089b..e1dd708 100644
 --- a/codex-rs/thread-store/src/store.rs
 +++ b/codex-rs/thread-store/src/store.rs
 @@ -287,6 +287,20 @@ pub trait ThreadStore: Any + Send + Sync {
@@ -27900,7 +27308,7 @@ index ac0089b166..e1dd708361 100644
      ///
      /// Implementations that cannot perform a targeted read may return the full persisted history.
 diff --git a/codex-rs/thread-store/src/thread_metadata_sync.rs b/codex-rs/thread-store/src/thread_metadata_sync.rs
-index c972769cec..00852e9d4c 100644
+index c972769..00852e9 100644
 --- a/codex-rs/thread-store/src/thread_metadata_sync.rs
 +++ b/codex-rs/thread-store/src/thread_metadata_sync.rs
 @@ -748,6 +748,7 @@ mod tests {
@@ -27912,7 +27320,7 @@ index c972769cec..00852e9d4c 100644
                      model: "gpt-5.2-codex".to_string(),
                      model_provider_id: "updated-provider".to_string(),
 diff --git a/codex-rs/tui/src/app/app_server_event_targets.rs b/codex-rs/tui/src/app/app_server_event_targets.rs
-index cc5d3d8fe2..dfc1ad5474 100644
+index cc5d3d8..dfc1ad5 100644
 --- a/codex-rs/tui/src/app/app_server_event_targets.rs
 +++ b/codex-rs/tui/src/app/app_server_event_targets.rs
 @@ -48,6 +48,9 @@ pub(super) fn server_notification_thread_target(
@@ -27926,7 +27334,7 @@ index cc5d3d8fe2..dfc1ad5474 100644
              Some(notification.thread_id.as_str())
          }
 diff --git a/codex-rs/tui/src/chatwidget/protocol.rs b/codex-rs/tui/src/chatwidget/protocol.rs
-index 3f1ea5a7c3..840aeafd2a 100644
+index 3f1ea5a..840aeaf 100644
 --- a/codex-rs/tui/src/chatwidget/protocol.rs
 +++ b/codex-rs/tui/src/chatwidget/protocol.rs
 @@ -393,6 +393,7 @@ impl ChatWidget {
@@ -27938,7 +27346,7 @@ index 3f1ea5a7c3..840aeafd2a 100644
              | ServerNotification::ThreadStatusChanged(_)
              | ServerNotification::ThreadReadStateChanged(_)
 diff --git a/sdk/python/src/openai_codex/generated/notification_registry.py b/sdk/python/src/openai_codex/generated/notification_registry.py
-index e11b3604ef..0a01be57d3 100644
+index e11b360..0a01be5 100644
 --- a/sdk/python/src/openai_codex/generated/notification_registry.py
 +++ b/sdk/python/src/openai_codex/generated/notification_registry.py
 @@ -39,6 +39,7 @@ from .v2_all import McpServerEventStreamNotification
@@ -27966,7 +27374,7 @@ index e11b3604ef..0a01be57d3 100644
      "model/safetyBuffering/updated": ModelSafetyBufferingUpdatedNotification,
      "model/verification": ModelVerificationNotification,
 diff --git a/sdk/python/src/openai_codex/generated/v2_all.py b/sdk/python/src/openai_codex/generated/v2_all.py
-index cc2a104d2f..782f59383e 100644
+index cc2a104..782f593 100644
 --- a/sdk/python/src/openai_codex/generated/v2_all.py
 +++ b/sdk/python/src/openai_codex/generated/v2_all.py
 @@ -2889,6 +2889,15 @@ class MessagePhase(Enum):
