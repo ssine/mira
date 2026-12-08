@@ -1345,12 +1345,12 @@ func (w *agyWorker) run() error {
 	w.childDone = childDone
 	w.childMu.Unlock()
 
-	go func() {
-		defer close(outputDone)
-		w.consume(childOut)
-	}()
+	// Drain childOut completely before calling cmd.Wait, since Wait closes the
+	// stdout pipe as soon as the child exits and would race with consume().
 	go func() {
 		defer close(childDone)
+		w.consume(childOut)
+		close(outputDone)
 		_ = cmd.Wait()
 		w.childMu.Lock()
 		w.childExit = true
