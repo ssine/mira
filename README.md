@@ -6,6 +6,8 @@ Mira 把 Windows、WSL、Linux、NAS 和 Android 组织成一个由用户批准�
 顺序和热历史；可选的对象存储只保存不可变、按哈希校验的冷历史正文（见
 [冷历史](docs/cold-history.md)）。
 
+1.0.151 绑定独立 Codex 运行时 `0.170.0-mira.3`，让官方 OpenAI / ChatGPT 账号默认完全回归原版 Codex `0.170.0` 对外协议与行为（使用原版加密 `collaboration` 工具 schema、原版压缩策略与原版重试节拍，且不再注入 `agents.max_threads=1000`）；第三方自定义 API 供应商继续默认保留明文协作、明文摘要压缩与网关重试兼容，并可在账号设置弹窗中按账号单独开关“启用明文上下文与非官方兼容模式”。同时清理内部探针与代理连接的 `clientInfo` 污染（探针统一使用上游 `codex_app_server_daemon`，会话收敛为 `mira`），并将构建 `STABLE_GIT_COMMIT` 改为取自上游 Codex 提交。升级 Server 与执行 Node 后自动拉取 `0.170.0-mira.3` 生效；无数据库迁移。
+
 1.0.150 统一移除 Codex、Claude Code 与 Antigravity 会话中常驻的 `home_nodes` MCP / `dynamicTools` 注入，改由渐进式 `mira` CLI 指令驱动（保留 `/v1/dynamic-tools` 与 `/v1/agent-tools` 给 Web 能力调试器与旧节点兼容）；补强 CLI：`mira screen screenshot` 默认自动落临时文件并自动清理旧图、`tap/swipe/key/text` 支持 `--screenshot [--after-ms]`、`pty write` 与 `screen text` 支持 `--stdin`，并补全各子命令 `--help`；同时为 Antigravity 注入开场简短回应与克制的长任务关键节点同步提示。升级 Server 与执行 Node 后生效；无数据库迁移。
 
 1.0.149 在 Antigravity 额度历史中补上匀速用量参考虚线。Gemini 和 Claude/GPT 模型组分别按所选的 5 小时或 7 天窗口绘制，升级 Server 并刷新页面即可查看。
@@ -287,13 +289,13 @@ Supervisor 和 Web 已合并进同一个原生 Mira 镜像，运行时不需要 
 Linux（也适用于 WSL，支持 amd64/arm64）：
 
 ```sh
-curl -fsSL https://raw.githubusercontent.com/ssine/mira/main/scripts/install.sh | sh -s -- --role node --server https://mira.example.com --version 1.0.150
+curl -fsSL https://raw.githubusercontent.com/ssine/mira/main/scripts/install.sh | sh -s -- --role node --server https://mira.example.com --version 1.0.151
 ```
 
 Windows x64（在管理员 PowerShell 中运行）：
 
 ```powershell
-powershell.exe -NoProfile -ExecutionPolicy Bypass -Command "& ([scriptblock]::Create((irm 'https://raw.githubusercontent.com/ssine/mira/main/scripts/install.ps1'))) -Role node -Server 'https://mira.example.com' -Version '1.0.150'"
+powershell.exe -NoProfile -ExecutionPolicy Bypass -Command "& ([scriptblock]::Create((irm 'https://raw.githubusercontent.com/ssine/mira/main/scripts/install.ps1'))) -Role node -Server 'https://mira.example.com' -Version '1.0.151'"
 ```
 
 命令会下载并校验指定 Release、安装并启动 Node，然后向 Server 提交注册申请。显式版本可以避免查询
