@@ -56,6 +56,8 @@ type claudeSession struct {
 	ActiveTurn                     *string   `json:"activeTurn"`
 	Persistence                    string    `json:"persistence"`
 	HistoryAcknowledgementRequired bool      `json:"historyAcknowledgementRequired"`
+	ForkedFromSessionID            *string   `json:"forkedFromSessionId,omitempty"`
+	ForkedFromTurnID               *string   `json:"forkedFromTurnId,omitempty"`
 	CreatedAt                      time.Time `json:"createdAt"`
 	UpdatedAt                      time.Time `json:"updatedAt"`
 }
@@ -75,13 +77,13 @@ const claudeHistoryAcknowledgement = `CASE WHEN persistence='incomplete' THEN NO
    AND ack.request->>'continueAcknowledgedHistory'='true' ORDER BY ack.revision DESC LIMIT 1
 ),false) ELSE false END`
 
-const claudeSessionColumns = `session_id::text,node_id::text,cwd,title,model,effort,archived,revision,active_turn::text,persistence,created_at,updated_at,COALESCE(node_account_id::text,'')`
-const claudeSessionColumnsQualified = `s.session_id::text,s.node_id::text,s.cwd,s.title,s.model,s.effort,s.archived,s.revision,s.active_turn::text,s.persistence,s.created_at,s.updated_at,COALESCE(s.node_account_id::text,'')`
+const claudeSessionColumns = `session_id::text,node_id::text,cwd,title,model,effort,archived,revision,active_turn::text,persistence,created_at,updated_at,COALESCE(node_account_id::text,''),forked_from_session_id::text,forked_from_turn_id::text`
+const claudeSessionColumnsQualified = `s.session_id::text,s.node_id::text,s.cwd,s.title,s.model,s.effort,s.archived,s.revision,s.active_turn::text,s.persistence,s.created_at,s.updated_at,COALESCE(s.node_account_id::text,''),s.forked_from_session_id::text,s.forked_from_turn_id::text`
 const claudeColumns = claudeSessionColumns + `,` + claudeHistoryAcknowledgement
 
 func scanClaude(row pgx.Row) (claudeSession, error) {
 	var s claudeSession
-	err := row.Scan(&s.ID, &s.NodeID, &s.Cwd, &s.Title, &s.Model, &s.Effort, &s.Archived, &s.Revision, &s.ActiveTurn, &s.Persistence, &s.CreatedAt, &s.UpdatedAt, &s.AccountID, &s.HistoryAcknowledgementRequired)
+	err := row.Scan(&s.ID, &s.NodeID, &s.Cwd, &s.Title, &s.Model, &s.Effort, &s.Archived, &s.Revision, &s.ActiveTurn, &s.Persistence, &s.CreatedAt, &s.UpdatedAt, &s.AccountID, &s.ForkedFromSessionID, &s.ForkedFromTurnID, &s.HistoryAcknowledgementRequired)
 	if errors.Is(err, pgx.ErrNoRows) {
 		err = claudeError(404, "Claude session not found")
 	}
@@ -520,6 +522,9 @@ func (server *Server) routeClaude(ctx context.Context, w http.ResponseWriter, r 
 	}
 	if op == "turns" && r.Method == "POST" {
 		return true, server.claudeStartTurn(ctx, w, r, s)
+	}
+	if op == "fork" && r.Method == "POST" {
+		return true, server.claudeFork(ctx, w, r, s)
 	}
 	if op == "answer" && r.Method == "POST" {
 		if s.ActiveTurn == nil {

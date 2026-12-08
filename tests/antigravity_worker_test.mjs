@@ -295,6 +295,32 @@ input.on("line", (line) => {
   assert.equal(result?.result.usage.outputTokens, 560);
 });
 
+test("a quota query launches AGY with background updates disabled", { timeout: 15000 }, async t => {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), "mira-agy-quota-"));
+  t.after(() => fs.rm(dir, { recursive: true, force: true }));
+  const profile = path.join(dir, "profile"), binary = path.join(dir, "agy");
+  await fs.mkdir(profile);
+  await fs.writeFile(path.join(profile, "antigravity-oauth-token"), JSON.stringify({
+    token: { access_token: "fixture", expiry: new Date(Date.now() + 3600000).toISOString() },
+  }));
+  await fs.writeFile(binary, `#!${process.execPath}
+if (process.env.AGY_CLI_DISABLE_AUTO_UPDATE !== "true" || process.argv.slice(2).join(" ") !== "usage --json") process.exit(1);
+console.log(JSON.stringify({ status: "SUCCESS", command: { name: "usage", data: { groups: [] } } }));
+`, { mode: 0o700 });
+  const child = spawn(process.execPath, [worker.pathname], {
+    env: { ...process.env, AGY_CLI_DISABLE_AUTO_UPDATE: "false" },
+    stdio: ["pipe", "pipe", "inherit"],
+  });
+  t.after(() => child.kill());
+  const closed = once(child, "close");
+  let output = "";
+  child.stdout.setEncoding("utf8").on("data", chunk => { output += chunk; });
+  child.stdin.write(JSON.stringify({ action: "usage", dir, profile, binary, config: { authType: "google" } }) + "\n");
+  const [code] = await closed;
+  assert.equal(code, 0);
+  assert.deepEqual(JSON.parse(output), { kind: "usage", available: false, windows: [] });
+});
+
 test("Google quota keeps zero, unknowns and distinct model groups while discarding private fields", async () => {
   const { planUsage } = await import("../node/internal/antigravity/assets/usage.mjs");
   const { googlePlanQuota } = await import("../server/public/account-quota.js");
@@ -308,4 +334,284 @@ test("Google quota keeps zero, unknowns and distinct model groups while discardi
   assert.deepEqual(quota.windows.map(w => w.remaining), [0, 100, null]);
   assert.deepEqual(quota.windows.map(w => w.resetsAt), [Date.parse("2026-12-13T12:00:00Z"), null, null]);
   assert.equal(quota.remaining, 0);
+});
+
+test("AGY worker generates one-shot titles with a fast model and rejects tools", { timeout: 15000 }, async t => {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), "mira-agy-title-"));
+  t.after(() => fs.rm(dir, { recursive: true, force: true }));
+  const fixture = String.raw`
+import { readFileSync } from "node:fs";
+import { createInterface } from "node:readline";
+import path from "node:path";
+const sessionId = "00000000-0000-4000-8000-000000000001";
+const send = (v) => process.stdout.write(JSON.stringify({ jsonrpc: "2.0", ...v }) + "\n");
+const chosen = {};
+let promptId;
+createInterface({ input: process.stdin }).on("line", (line) => {
+  const m = JSON.parse(line);
+  if (m.method === "initialize") return send({ id: m.id, result: { protocolVersion: 1, agentInfo: { version: "1.5.25" } } });
+  if (m.method === "authenticate") return send({ id: m.id, result: {} });
+  if (m.method === "session/new") {
+    const settings = JSON.parse(readFileSync(path.join(process.env.HOME, ".gemini", "antigravity-cli", "settings.json"), "utf8"));
+    if (!Array.isArray(settings.permissions?.deny) || !settings.permissions.deny.includes("command(*)"))
+      throw Error("title settings missing deny rules");
+    return send({ id: m.id, result: {
+      sessionId,
+      configOptions: [
+        { id: "model", category: "model", currentValue: "gemini-4-neon", options: [
+          { value: "gemini-4-neon", name: "Gemini 4 Neon" },
+          { value: "gemini-3.6-flash", name: "Gemini 3.6 Flash" },
+        ] },
+        { id: "thought_level", category: "thought_level", currentValue: "high", options: [
+          { value: "low", name: "Low" },
+          { value: "high", name: "High" },
+        ] },
+      ],
+    } });
+  }
+  if (m.method === "session/set_config_option") {
+    chosen[m.params.configId] = m.params.value;
+    return send({ id: m.id, result: {} });
+  }
+  if (m.method === "session/prompt") {
+    promptId = m.id;
+    if (process.env.FIXTURE_TOOL === "1") {
+      return send({ method: "session/update", params: { sessionId, update: { sessionUpdate: "tool_call", toolCallId: "t1", title: "Run command" } } });
+    }
+    send({ method: "session/update", params: { sessionId, update: {
+      sessionUpdate: "agent_message_chunk",
+      content: { type: "text", text: JSON.stringify({ title: chosen.model + "/" + chosen.thought_level }) },
+    } } });
+    return send({ id: m.id, result: { stopReason: "end_turn" } });
+  }
+  if (m.method === "session/cancel") return send({ id: promptId, result: { stopReason: "cancelled" } });
+});
+`;
+  const binary = path.join(dir, "native-title.mjs");
+  await fs.writeFile(binary, "#!" + process.execPath + "\n" + fixture, { mode: 0o700 });
+  const runTitle = async (envExtra = {}, extraSpec = {}) => {
+    const work = await fs.mkdtemp(path.join(dir, "run-"));
+    const child = spawn(process.execPath, [worker.pathname], {
+      env: { ...process.env, ...envExtra },
+      stdio: ["pipe", "pipe", "pipe"],
+    });
+    const closed = once(child, "close");
+    t.after(async () => { if (child.exitCode === null) { child.kill(); await closed; } });
+    let out = "";
+    child.stdout.setEncoding("utf8").on("data", chunk => { out += chunk; });
+    child.stdin.write(JSON.stringify({
+      action: "title", dir: work, binary, prompt: "Generate title",
+      config: { authType: "api_key", apiKey: "fixture-only" }, ...extraSpec,
+    }) + "\n");
+    await closed;
+    return JSON.parse(out.trim());
+  };
+  const ok = await runTitle();
+  assert.deepEqual(ok, { kind: "title", text: JSON.stringify({ title: "gemini-3.6-flash/low" }) });
+  const rejected = await runTitle({ FIXTURE_TOOL: "1" });
+  assert.equal(rejected.kind, "title");
+  assert.match(rejected.error, /tool or approval/);
+});
+
+test("AGY worker captures new compaction checkpoints and projects token reduction and summary", { timeout: 15000 }, async t => {
+  const { antigravityTrace } = await import("../server/public/antigravity.js");
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), "mira-agy-compact-"));
+  t.after(() => fs.rm(dir, { recursive: true, force: true }));
+  const fixture = String.raw`
+import { mkdirSync } from "node:fs";
+import { DatabaseSync } from "node:sqlite";
+import { createInterface } from "node:readline";
+import path from "node:path";
+const sessionId = "00000000-0000-4000-8000-000000000001";
+const dbFile = path.join(process.env.HOME, ".gemini", "antigravity-cli", "conversations", sessionId + ".db");
+const varint = (n) => { const b = []; do { let x = n & 0x7f; n >>>= 7; if (n) x |= 0x80; b.push(x); } while (n); return Buffer.from(b); };
+const vfield = (num, n) => Buffer.concat([varint((num << 3) | 0), varint(n)]);
+const bfield = (num, bytes) => Buffer.concat([varint((num << 3) | 2), varint(bytes.length), bytes]);
+const makeUsageMeta = (input, output, cached) => bfield(9, Buffer.concat([vfield(2, input), vfield(3, output), vfield(5, cached)]));
+const makeCheckpointPayload = (checkpointIdx, summary) => bfield(30, Buffer.concat([
+  ...(checkpointIdx > 0 ? [vfield(1, checkpointIdx)] : []),
+  bfield(5, Buffer.from(summary, "utf8")),
+]));
+const send = (v) => process.stdout.write(JSON.stringify({ jsonrpc: "2.0", ...v }) + "\n");
+let db;
+createInterface({ input: process.stdin }).on("line", (line) => {
+  const m = JSON.parse(line);
+  if (m.method === "initialize") return send({ id: m.id, result: { protocolVersion: 1, agentInfo: { version: "1.5.25" } } });
+  if (m.method === "authenticate") return send({ id: m.id, result: {} });
+  if (m.method === "session/new") {
+    mkdirSync(path.dirname(dbFile), { recursive: true });
+    db = new DatabaseSync(dbFile);
+    db.exec("CREATE TABLE steps (idx INTEGER PRIMARY KEY, step_type INTEGER NOT NULL, status INTEGER NOT NULL, metadata BLOB, step_payload BLOB)");
+    // Seed an earlier checkpoint that predates this turn; prime() must skip it.
+    db.prepare("INSERT INTO steps VALUES(?,?,?,?,?)").run(1, 23, 3, makeUsageMeta(50000, 100, 0), makeCheckpointPayload(0, "Old turn summary"));
+    db.prepare("INSERT INTO steps VALUES(?,?,?,?,?)").run(2, 15, 3, makeUsageMeta(180000, 400, 20000), Buffer.alloc(0));
+    return send({ id: m.id, result: { sessionId } });
+  }
+  if (m.method === "session/prompt") {
+    // Auto compaction finishes and emits usage_update before post-compaction assistant text.
+    db.prepare("INSERT INTO steps VALUES(?,?,?,?,?)").run(3, 23, 3, makeUsageMeta(201000, 300, 0), makeCheckpointPayload(1, "Summary: kept OAuth findings."));
+    send({ method: "session/update", params: { sessionId, update: { sessionUpdate: "usage_update", used: 201300, size: 1048576 } } });
+    send({ method: "session/update", params: { sessionId, update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "Continuing after compaction." } } } });
+    send({ method: "session/update", params: { sessionId, update: { sessionUpdate: "usage_update", used: 14200, size: 1048576 } } });
+    db.close();
+    return send({ id: m.id, result: { stopReason: "end_turn", usage: { inputTokens: 14000, outputTokens: 200, totalTokens: 14200 } } });
+  }
+});
+`;
+  const binary = path.join(dir, "native-compact.mjs");
+  await fs.writeFile(binary, "#!" + process.execPath + "\n" + fixture, { mode: 0o700 });
+  const events = [];
+  let finish;
+  const server = http.createServer(async (req, res) => {
+    const chunks = [];
+    for await (const chunk of req) chunks.push(chunk);
+    const raw = Buffer.concat(chunks);
+    const suffix = req.url.split("/storage/turn/")[1];
+    let body = {};
+    if (suffix === "base") body = null;
+    if (suffix.startsWith("events/")) events.push(JSON.parse(raw));
+    if (suffix === "finish") finish = JSON.parse(raw);
+    res.writeHead(200, { "Content-Type": "application/json" });
+    res.end(JSON.stringify(body));
+  });
+  await new Promise(resolve => server.listen(0, "127.0.0.1", resolve));
+  t.after(() => new Promise(resolve => server.close(resolve)));
+  const child = spawn(process.execPath, [worker.pathname], { stdio: ["pipe", "pipe", "pipe"] });
+  const exit = once(child, "exit");
+  t.after(async () => { if (child.exitCode === null) { child.kill(); await exit; } });
+  let stderr = "";
+  child.stderr.on("data", data => { stderr += data; });
+  child.stdout.resume();
+  child.stdin.write(JSON.stringify({
+    action: "start", dir, cwd: dir, binary, turn: "turn",
+    endpoint: "http://127.0.0.1:" + server.address().port, credential: "fixture-only",
+    config: { authType: "api_key", apiKey: "fixture-only" }, text: "Continue work",
+  }) + "\n");
+  const [code] = await exit;
+  assert.equal(code, 0, stderr);
+  assert.equal(finish.error, undefined);
+  const compactions = events.filter(e => e.type === "compaction");
+  assert.equal(compactions.length, 1, "must skip pre-existing checkpoint and emit only new one");
+  assert.equal(compactions[0].stepIdx, 3);
+  assert.equal(compactions[0].trigger, "auto");
+  assert.equal(compactions[0].preTokens, 200400);
+  assert.equal(compactions[0].summary, "Summary: kept OAuth findings.");
+
+  const rows = [
+    { seq: 1, turnId: "t1", payload: { type: "user", text: "Continue work" }, createdAt: "2026-12-08T16:00:00Z" },
+    ...events.map((payload, idx) => ({ seq: idx + 2, turnId: "t1", payload, createdAt: "2026-12-08T16:00:05Z" })),
+  ];
+  const { trace } = antigravityTrace(rows);
+  assert.deepEqual(trace.map(item => item.kind), ["user", "compaction", "assistant"]);
+  assert.equal(trace[1].title, "上下文自动压缩");
+  assert.equal(trace[1].body, "较早的上下文已自动压缩（200,400 → 14,200 tokens）。");
+  assert.equal(trace[1].compactionSummary, "Summary: kept OAuth findings.");
+});
+
+test("worker forks restored checkpoint with ACP session/fork and prunes base files before saving", async (t) => {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), "mira-agy-fork-"));
+  t.after(() => fs.rm(dir, { recursive: true, force: true }));
+  const oldNativeId = "11111111-1111-4111-8111-111111111111";
+  const newNativeId = "22222222-2222-4222-8222-222222222222";
+  // Build a real packed checkpoint containing oldNativeId DB + annotation + brain artifact.
+  const seedRoot = path.join(dir, "seed");
+  await fs.mkdir(path.join(seedRoot, "conversations"), { recursive: true });
+  await fs.mkdir(path.join(seedRoot, "annotations"), { recursive: true });
+  await fs.mkdir(path.join(seedRoot, "brain", oldNativeId), { recursive: true });
+  const { DatabaseSync } = await import("node:sqlite");
+  const seedDb = new DatabaseSync(path.join(seedRoot, "conversations", `${oldNativeId}.db`));
+  seedDb.exec("CREATE TABLE steps (idx INTEGER PRIMARY KEY, step_type INTEGER NOT NULL, status INTEGER NOT NULL, metadata BLOB, step_payload BLOB)");
+  seedDb.close();
+  await fs.writeFile(path.join(seedRoot, "annotations", `${oldNativeId}.pbtxt`), "old-note");
+  await fs.writeFile(path.join(seedRoot, "brain", oldNativeId, "artifact.md"), "old-artifact");
+  const { saveCheckpoint } = await import(new URL("../node/internal/antigravity/assets/storage.mjs", import.meta.url));
+  const baseParts = [];
+  const baseMeta = await saveCheckpoint(
+    {
+      request: async (_part, _method, body) => {
+        baseParts.push(Buffer.from(body));
+        return { body: null };
+      },
+    },
+    seedRoot,
+    dir,
+    oldNativeId,
+    "1.5.25",
+    false,
+  );
+  baseMeta.fork = true;
+
+  const fixture = String.raw`
+import { copyFileSync, mkdirSync, writeFileSync } from "node:fs";
+import { createInterface } from "node:readline";
+import path from "node:path";
+const oldId = ${JSON.stringify(oldNativeId)};
+const newId = ${JSON.stringify(newNativeId)};
+const root = path.join(process.env.HOME, ".gemini", "antigravity-cli");
+const send = (v) => process.stdout.write(JSON.stringify({ jsonrpc: "2.0", ...v }) + "\n");
+createInterface({ input: process.stdin }).on("line", (line) => {
+  const m = JSON.parse(line);
+  if (m.method === "initialize") return send({ id: m.id, result: { protocolVersion: 1, agentInfo: { version: "1.5.25" } } });
+  if (m.method === "authenticate") return send({ id: m.id, result: {} });
+  if (m.method === "session/load") return send({ id: m.id, error: { code: -1, message: "must use session/fork, not session/load" } });
+  if (m.method === "session/fork") {
+    if (m.params?.sessionId !== oldId) return send({ id: m.id, error: { code: -1, message: "unexpected base sessionId" } });
+    copyFileSync(path.join(root, "conversations", oldId + ".db"), path.join(root, "conversations", newId + ".db"));
+    mkdirSync(path.join(root, "brain", newId), { recursive: true });
+    writeFileSync(path.join(root, "brain", newId, "fork.md"), "fork-artifact");
+    return send({ id: m.id, result: { sessionId: newId } });
+  }
+  if (m.method === "session/prompt") {
+    send({ method: "session/update", params: { sessionId: newId, update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "Fork reply" } } } });
+    return send({ id: m.id, result: { stopReason: "end_turn" } });
+  }
+});
+`;
+  const binary = path.join(dir, "native-fork.mjs");
+  await fs.writeFile(binary, "#!" + process.execPath + "\n" + fixture, { mode: 0o700 });
+  const uploadedParts = [];
+  let finish;
+  const server = http.createServer(async (req, res) => {
+    const chunks = [];
+    for await (const chunk of req) chunks.push(chunk);
+    const raw = Buffer.concat(chunks);
+    const suffix = req.url.split("/storage/turn/")[1];
+    if (suffix === "base") {
+      res.writeHead(200, { "Content-Type": "application/json" });
+      res.end(JSON.stringify(baseMeta));
+      return;
+    }
+    if (suffix.startsWith("base/")) {
+      res.writeHead(200, { "Content-Type": "application/octet-stream" });
+      res.end(baseParts[Number(suffix.split("/")[1])]);
+      return;
+    }
+    if (suffix.startsWith("parts/")) uploadedParts[Number(suffix.split("/")[1])] = raw;
+    if (suffix === "finish") finish = JSON.parse(raw);
+    res.writeHead(200, { "Content-Type": "application/json" });
+    res.end(JSON.stringify({ ok: true }));
+  });
+  await new Promise(resolve => server.listen(0, "127.0.0.1", resolve));
+  t.after(() => new Promise(resolve => server.close(resolve)));
+
+  const child = spawn(process.execPath, [worker.pathname], { stdio: ["pipe", "pipe", "pipe"] });
+  const exit = once(child, "exit");
+  t.after(async () => { if (child.exitCode === null) { child.kill(); await exit; } });
+  let stderr = "";
+  child.stderr.on("data", d => { stderr += d; });
+  child.stdout.resume();
+  child.stdin.write(JSON.stringify({
+    action: "start", dir, cwd: dir, binary, turn: "turn",
+    endpoint: "http://127.0.0.1:" + server.address().port, credential: "fixture-only",
+    config: { authType: "api_key", apiKey: "fixture-only" }, text: "Continue on fork",
+  }) + "\n");
+  const [code] = await exit;
+  assert.equal(code, 0, stderr);
+  assert.equal(finish.error, undefined);
+  assert.equal(finish.nativeId, newNativeId);
+  const packed = Buffer.concat(uploadedParts).toString("latin1");
+  assert.ok(packed.includes(`conversations/${newNativeId}.db`), "must include forked native DB");
+  assert.ok(!packed.includes(`conversations/${oldNativeId}.db`), "must prune pre-fork base DB");
+  assert.ok(!packed.includes(`annotations/${oldNativeId}.pbtxt`), "must prune pre-fork annotations");
+  assert.ok(!packed.includes(`brain/${oldNativeId}/`), "must prune pre-fork brain directory");
 });

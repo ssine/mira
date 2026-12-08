@@ -17,6 +17,30 @@ test("API errors in success-shaped results show the provider error text", () => 
  assert.notEqual(error.body,"success");
 });
 
+test("turn-end forkability marks completed/interrupted turns forkable and excludes failed turns", () => {
+  const claudeRows = [
+    { seq: 1, turnId: "t1", payload: { type: "assistant", message: { id: "m1", content: [{ type: "text", text: "Done 1" }] } } },
+    { seq: 2, turnId: "t1", payload: { type: "mira_completed" } },
+    { seq: 3, turnId: "t2", payload: { type: "assistant", message: { id: "m2", content: [{ type: "text", text: "Partial 2" }] } } },
+    { seq: 4, turnId: "t2", payload: { type: "mira_completed", failed: true } },
+    { seq: 5, turnId: "t3", payload: { type: "assistant", message: { id: "m3", content: [{ type: "text", text: "Stopped 3" }] } } },
+    { seq: 6, turnId: "t3", payload: { type: "mira_execution_stopped", message: "stopped" } },
+  ];
+  const ct = claudeTrace(claudeRows).trace.filter((i) => i.kind === "assistant");
+  assert.deepEqual(ct.map((i) => [i.turnId, i.turnForkable]), [["t1", true], ["t2", false], ["t3", false]]);
+
+  const agyRows = [
+    { seq: 1, turnId: "a1", createdAt: "2026-12-08T10:00:00Z", payload: { type: "acp", update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "OK 1" } } } },
+    { seq: 2, turnId: "a1", createdAt: "2026-12-08T10:00:05Z", payload: { type: "finished", status: "completed" } },
+    { seq: 3, turnId: "a2", createdAt: "2026-12-08T10:01:00Z", payload: { type: "acp", update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "Cut 2" } } } },
+    { seq: 4, turnId: "a2", createdAt: "2026-12-08T10:01:05Z", payload: { type: "finished", status: "interrupted" } },
+    { seq: 5, turnId: "a3", createdAt: "2026-12-08T10:02:00Z", payload: { type: "acp", update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "Bad 3" } } } },
+    { seq: 6, turnId: "a3", createdAt: "2026-12-08T10:02:05Z", payload: { type: "finished", status: "failed", error: "boom" } },
+  ];
+  const at = antigravityTrace(agyRows).trace.filter((i) => i.kind === "assistant");
+  assert.deepEqual(at.map((i) => [i.turnId, i.turnForkable]), [["a1", true], ["a2", true], ["a3", false]]);
+});
+
 test("history acknowledgement is conservative for older Servers and distinct from historical completeness", () => {
   assert.equal(claudeHistoryAcknowledgementRequired({ persistence: "incomplete" }), true);
   assert.equal(claudeHistoryAcknowledgementRequired({ persistence: "incomplete", historyAcknowledgementRequired: false }), false);

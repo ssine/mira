@@ -2,10 +2,12 @@ import { spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import {
   mkdir,
+  rm,
   writeFile,
 } from "node:fs/promises";
 import path from "node:path";
 import { createInterface } from "node:readline";
+import { createCompactionReader } from "./compaction.mjs";
 import { googleLogin } from "./google-login.mjs";
 import { createMediaReader, hasImageContent } from "./media.mjs";
 import { readPlanUsage } from "./usage.mjs";
@@ -23,7 +25,9 @@ const home = path.join(spec.dir, "home");
 const google = spec.config.authType === "google";
 let login;
 const native = path.join(home, ".gemini", "antigravity-cli");
-const cwd = spec.cwd || spec.dir;
+const cwd =
+  spec.action === "title" ? path.join(spec.dir, "empty") : spec.cwd || spec.dir;
+const titleMode = spec.action === "title";
 const answers = new Map(),
   steers = new Map(),
   extraPrompts = new Set();
@@ -33,6 +37,10 @@ let child,
   sessionId,
   activeModel = "",
   mediaReader,
+  compactionReader,
+  lastUsedTokens = 0,
+  manualCompactPending = 0,
+  titleText = "",
   recording = false,
   finished = false,
   stopping = false;
@@ -92,6 +100,20 @@ function event(v, id) {
   eventQueue.catch(abort);
   return eventQueue;
 }
+function emitCompactions(preTokensFallback) {
+  if (!compactionReader || !recording) return;
+  for (const c of compactionReader.poll()) {
+    const preTokens = preTokensFallback > 0 ? preTokensFallback : c.inputTokens;
+    const trigger = manualCompactPending > 0 ? (manualCompactPending--, "manual") : "auto";
+    void event({
+      type: "compaction",
+      stepIdx: c.stepIdx,
+      trigger,
+      ...(preTokens > 0 ? { preTokens } : {}),
+      ...(c.summary ? { summary: c.summary } : {}),
+    }).catch(abort);
+  }
+}
 function receive(m) {
   if (!m.method) {
     const p = pending.get(m.id);
@@ -102,9 +124,53 @@ function receive(m) {
     return;
   }
   if (m.method === "session/update") {
+    const update = m.params?.update;
+    if (titleMode) {
+      if (recording && m.params?.sessionId === sessionId) {
+        if (
+          update?.sessionUpdate === "agent_message_chunk" &&
+          update.content?.type === "text"
+        ) {
+          titleText += update.content.text;
+          if (titleText.length > 8192) {
+            if (sessionId) send({ method: "session/cancel", params: { sessionId } });
+            abort(new Error("Generated title is too long"));
+          }
+        } else if (update?.sessionUpdate === "tool_call") {
+          if (sessionId) send({ method: "session/cancel", params: { sessionId } });
+          abort(new Error("Title generation does not allow tool or approval requests"));
+        }
+      }
+      return;
+    }
+    if (
+      !recording &&
+      m.params?.sessionId === sessionId &&
+      update?.sessionUpdate === "usage_update" &&
+      Number.isSafeInteger(update.used) &&
+      update.used > 0
+    ) {
+      lastUsedTokens = update.used;
+      return;
+    }
     if (recording && m.params?.sessionId === sessionId) {
       let params = m.params;
-      const update = params.update;
+      if (update?.sessionUpdate === "usage_update") {
+        const priorUsed = lastUsedTokens;
+        void event({ type: "acp", ...params }).catch(abort);
+        emitCompactions(priorUsed);
+        if (Number.isSafeInteger(update.used) && update.used > 0)
+          lastUsedTokens = update.used;
+        return;
+      }
+      if (
+        update?.sessionUpdate === "agent_message_chunk" ||
+        update?.sessionUpdate === "agent_thought_chunk" ||
+        update?.sessionUpdate === "tool_call" ||
+        update?.sessionUpdate === "tool_call_update"
+      ) {
+        emitCompactions(lastUsedTokens);
+      }
       if (update?.sessionUpdate === "config_option_update") {
         const opts = update.configOptions || [];
         const modelOpt = opts.find(
@@ -134,6 +200,17 @@ function receive(m) {
     return;
   }
   if (m.id == null) return;
+  if (titleMode && (m.method === "session/request_permission" || m.method === "elicitation/create")) {
+    reply(
+      m.id,
+      m.method === "session/request_permission"
+        ? { outcome: { outcome: "cancelled" } }
+        : { action: "cancel" },
+    );
+    if (sessionId) send({ method: "session/cancel", params: { sessionId } });
+    abort(new Error("Title generation does not allow tool or approval requests"));
+    return;
+  }
   if (recording && m.method === "session/request_permission") {
     const options = m.params?.options || [];
     const option = options.find((o) => o.kind === "allow_once") ||
@@ -195,9 +272,11 @@ function attachmentText(b) {
   return [b.text, ...paths].filter(Boolean).join("\n");
 }
 function prompt(b) {
+  const text = attachmentText(b);
+  if (/^\/compact(?:\s|$)/i.test(text.trim())) manualCompactPending++;
   return rpc(
     "session/prompt",
-    { sessionId, prompt: [{ type: "text", text: attachmentText(b) }] },
+    { sessionId, prompt: [{ type: "text", text }] },
     0,
   );
 }
@@ -327,11 +406,49 @@ async function stopChild() {
   }
 }
 const scalars = (opt) => (opt?.options || []).flatMap((o) => o.options || [o]);
+function pickTitleModel(session, modelOpt, requested) {
+  const values = (
+    modelOpt ? scalars(modelOpt).map((o) => o.value) : (session.models?.availableModels || []).map((m) => m.modelId)
+  ).filter((v) => typeof v === "string" && v);
+  if (requested) {
+    if (!values.length || values.includes(requested)) return requested;
+    const stripped = requested.replace(/-(low|medium|high|xhigh|max)$/i, "");
+    if (values.includes(stripped)) return stripped;
+    return requested;
+  }
+  const preferred = [
+    (v) => /flash-lite/i.test(v),
+    (v) => /^gemini-2\.5-flash$/i.test(v),
+    (v) => /^gemini-3\.6-flash/i.test(v),
+    (v) => /^gemini-3\.7-flash/i.test(v),
+    (v) => /^gemini-3\.8-flash/i.test(v),
+    (v) => /flash/i.test(v),
+  ];
+  for (const match of preferred) {
+    const found = values.find(match);
+    if (found) return found;
+  }
+  return "";
+}
 async function run() {
   await mkdir(native, { recursive: true, mode: 0o700 });
+  if (titleMode) await mkdir(cwd, { recursive: true, mode: 0o700 });
   if (google) login = googleLogin(spec.profile, native);
   const settings = { trustedWorkspaces: [cwd] };
   if (spec.config.authType === "api_key") settings.modelProvider = "gemini";
+  if (titleMode) {
+    settings.permissions = {
+      deny: [
+        "command(*)",
+        "read_file(*)",
+        "write_file(*)",
+        "read_url(*)",
+        "execute_url(*)",
+        "download_url(*)",
+        "mcp(*)",
+      ],
+    };
+  }
   await writeFile(
     path.join(native, "settings.json"),
     JSON.stringify(settings),
@@ -339,7 +456,9 @@ async function run() {
   );
   await writeFile(
     path.join(home, ".gemini", "GEMINI.md"),
-    spec.instructions || "",
+    titleMode
+      ? "You write short conversation titles. Reply with ONLY the requested JSON object and nothing else. Do not call any tools or read any files.\n"
+      : spec.instructions || "",
     { mode: 0o600 },
   );
   const env = { ...process.env };
@@ -351,6 +470,8 @@ async function run() {
     )
       delete env[k];
   Object.assign(env, {
+    // `agy usage` can update the shared binary. AGY requires the literal "true".
+    AGY_CLI_DISABLE_AUTO_UPDATE: "true",
     AGY_CLI_FORCE_FILE_TOKEN_STORAGE: "1",
     HOME: home,
     USERPROFILE: home,
@@ -410,10 +531,13 @@ async function run() {
     await rpc("authenticate", { methodId: "gemini-api-key" });
   const params = { cwd, mcpServers: [] };
   const session = base
-    ? await rpc("session/load", { ...params, sessionId: base })
+    ? await rpc(base.fork ? "session/fork" : "session/load", {
+        ...params,
+        sessionId: base.nativeId,
+      })
     : await rpc("session/new", params);
-  sessionId = session.sessionId || base;
-  if (!sessionId || (base && sessionId !== base))
+  sessionId = session.sessionId || (base?.fork ? "" : base?.nativeId);
+  if (!sessionId || (base && !base.fork && sessionId !== base.nativeId))
     throw new Error("Unexpected native Antigravity session ID");
   const opts = session.configOptions || [];
   const modelOpt = opts.find((o) => o.category === "model" || o.id === "model");
@@ -421,6 +545,37 @@ async function run() {
     (o) =>
       o.category === "thought_level" || /effort|thinking|thought/i.test(o.id),
   );
+  if (titleMode) {
+    const chosen = pickTitleModel(session, modelOpt, spec.model || "");
+    const current = session.models?.currentModelId || modelOpt?.currentValue || "";
+    if (chosen && chosen !== current) {
+      const setModel = modelOpt
+        ? rpc("session/set_config_option", { sessionId, configId: modelOpt.id, value: chosen })
+        : rpc("session/set_model", { sessionId, modelId: chosen });
+      if (spec.model) await setModel;
+      else await setModel.catch(() => {});
+    }
+    if (effortOpt && scalars(effortOpt).some((x) => x.value === "low")) {
+      await rpc("session/set_config_option", {
+        sessionId,
+        configId: effortOpt.id,
+        value: "low",
+      }).catch(() => {});
+    }
+    recording = true;
+    await rpc(
+      "session/prompt",
+      { sessionId, prompt: [{ type: "text", text: spec.prompt }] },
+      0,
+    );
+    finished = true;
+    await stopChild();
+    await outputDone;
+    if (failed) throw failed;
+    login?.sync();
+    emit({ kind: "title", text: titleText.slice(0, 8192) });
+    return;
+  }
   if (!store) {
     const models = (session.models?.availableModels || scalars(modelOpt)).map(
       (m) => ({
@@ -459,10 +614,14 @@ async function run() {
       value: spec.effort,
     });
   mediaReader = createMediaReader(native, sessionId);
+  compactionReader = createCompactionReader(native, sessionId);
+  const primed = compactionReader.prime();
+  if (primed.lastTokens > 0 && !lastUsedTokens) lastUsedTokens = primed.lastTokens;
   recording = true;
   if (stopping) throw new Error("Turn cancelled before sampling");
   primaryPrompt = await prompt(spec);
   while (extraPrompts.size) await Promise.all([...extraPrompts]);
+  emitCompactions(lastUsedTokens);
   finished = true;
   await eventQueue;
   if (failed) throw failed;
@@ -476,6 +635,20 @@ async function run() {
   await eventQueue;
   if (failed) throw failed;
   login?.sync();
+  if (base?.fork && base.nativeId && base.nativeId !== sessionId) {
+    for (const rel of [
+      `conversations/${base.nativeId}.db`,
+      `conversations/${base.nativeId}.db-wal`,
+      `conversations/${base.nativeId}.db-shm`,
+      `annotations/${base.nativeId}.pbtxt`,
+      `brain/${base.nativeId}`,
+    ]) {
+      await rm(path.join(native, ...rel.split("/")), {
+        recursive: true,
+        force: true,
+      });
+    }
+  }
   const checkpoint = await saveCheckpoint(
     store,
     native,
@@ -498,6 +671,7 @@ try {
     .replace(/(Bearer\s+|AIza)[^\s"]+/gi, "[redacted]")
     .slice(0, 600);
   if (store) await store.finish({ error: msg }).catch(() => {});
+  else if (titleMode) emit({ kind: "title", error: msg });
   else emit({ kind: "description", error: msg });
 } finally {
   finished = true;

@@ -111,6 +111,7 @@ func (runtimeValue *capabilityRuntime) advertisedCapabilities(context.Context) m
 		"appServer": true, "shell": true, "files": true, "processes": true, "pty": true,
 		"antigravityUsageV1":         antigravity.Supported(),
 		"antigravityRuntimeV1":       antigravity.Supported(),
+		"antigravityTitleV1":         antigravity.Supported(),
 		"claudeRuntimeV1":            true,
 		"claudeSessionCacheV1":       true,
 		"claudeSessionCacheStatusV1": true,

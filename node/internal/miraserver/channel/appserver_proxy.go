@@ -735,7 +735,15 @@ func (channel *Channel) forwardProxyClientMessage(ctx context.Context, proxy *pr
 			params["capabilities"] = capabilities
 		}
 		capabilities["experimentalApi"] = true
-		normalizeProxyClientInfo(params)
+		proxy.mu.Lock()
+		target := proxy.target
+		proxy.mu.Unlock()
+		if normalizeProxyClientInfo(params, codexClientVersion(target)) {
+			// Mira Web renders one-time managed command checkpoints. The current
+			// approval policy is "never", so this keeps the initialize payload
+			// identical to the official TUI; a future approval policy also needs UI.
+			capabilities["requiredHumanApproval"] = true
+		}
 	}
 	if method == "thread/start" || method == "thread/resume" || method == "thread/fork" {
 		proxy.mu.Lock()
@@ -758,7 +766,9 @@ func (channel *Channel) forwardProxyClientMessage(ctx context.Context, proxy *pr
 		if params["approvalPolicy"] == nil {
 			params["approvalPolicy"] = "never"
 		}
-		if params["sandbox"] == nil {
+		// Managed permission profiles replace the legacy sandbox override. The
+		// official temporary title thread sends permissions without sandbox.
+		if params["sandbox"] == nil && params["permissions"] == nil {
 			params["sandbox"] = "danger-full-access"
 		}
 		dynamicTools, isArray := params["dynamicTools"].([]any)
@@ -946,32 +956,44 @@ func isTurnStartMethod(method string) bool {
 	return method == "turn/start" || method == "mira/thread/recover"
 }
 
+// codexClientVersion returns the upstream Codex version reported by the running
+// app-server, without the "codex-cli" prefix of its --version output.
+func codexClientVersion(node *nodes.Node) string {
+	if node == nil {
+		return "0.170.0"
+	}
+	version := strings.TrimSpace(stringValue(node.ReportedAppServer["codexVersion"]))
+	version = strings.TrimSpace(strings.TrimPrefix(version, "codex-cli"))
+	if version == "" {
+		return "0.170.0"
+	}
+	return version
+}
+
 // normalizeProxyClientInfo keeps read-only helper sockets from mutating Codex's
-// process-global originator/User-Agent and maps Mira's session-owning clients
-// onto one consistent identity.
-func normalizeProxyClientInfo(params map[string]any) {
+// process-global originator/User-Agent and presents Mira's session-owning
+// clients as the official TUI so OpenAI sees the same client identity.
+func normalizeProxyClientInfo(params map[string]any, version string) bool {
 	info, ok := params["clientInfo"].(map[string]any)
 	if !ok || info == nil {
-		return
+		return false
 	}
 	name, _ := info["name"].(string)
-	version, _ := info["version"].(string)
-	if version == "" {
-		version = "1"
-	}
 	switch name {
 	case "mira_web_account", "mira_web_models", "mira_web_interrupt":
 		params["clientInfo"] = map[string]any{
 			"name":    "codex_app_server_daemon",
-			"version": version,
+			"version": "1",
 		}
 	case "mira_web", "mira_web_fork", "mira_web_title", "mira_input_recovery":
 		params["clientInfo"] = map[string]any{
-			"name":    "mira",
-			"title":   "Mira",
+			"name":    "codex-tui",
 			"version": version,
 		}
+	default:
+		return false
 	}
+	return true
 }
 
 // LauncherInstructions returns the same Mira CLI block and Node Developer

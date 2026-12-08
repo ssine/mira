@@ -82,6 +82,7 @@ func accountEnv(home string, proxy map[string]string) []string {
 	for k, v := range proxy {
 		env[k] = v
 	}
+	env[disableAutoUpdate] = "true"
 	for k, v := range map[string]string{"AGY_CLI_FORCE_FILE_TOKEN_STORAGE": "1", "HOME": home, "USERPROFILE": home, "APPDATA": filepath.Join(home, "config"), "LOCALAPPDATA": filepath.Join(home, "local"), "XDG_CONFIG_HOME": filepath.Join(home, "config"), "XDG_DATA_HOME": filepath.Join(home, "data"), "XDG_CACHE_HOME": filepath.Join(home, "cache")} {
 		env[k] = v
 	}

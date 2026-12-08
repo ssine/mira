@@ -3,8 +3,17 @@ package antigravity
 import (
 	"context"
 	"os"
+	"slices"
 	"testing"
 )
+
+func TestLoginDisablesNativeAutoUpdate(t *testing.T) {
+	t.Setenv("AGY_CLI_DISABLE_AUTO_UPDATE", "false")
+	env := accountEnv(t.TempDir(), nil)
+	if !slices.Contains(env, "AGY_CLI_DISABLE_AUTO_UPDATE=true") || slices.Contains(env, "AGY_CLI_DISABLE_AUTO_UPDATE=false") {
+		t.Fatal("login must disable the native updater")
+	}
+}
 
 func TestReconcileFencesLateStartAcrossRuntimeRestart(t *testing.T) {
 	const turn = "12345678-1234-4123-8123-123456789abc"

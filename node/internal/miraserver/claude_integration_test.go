@@ -1561,3 +1561,171 @@ func TestClaudeColdHistoryRoutes(t *testing.T) {
 		t.Fatalf("entries without a bucket: %d %.80s", status, raw)
 	}
 }
+
+func TestClaudeTurnFork(t *testing.T) {
+	f := newClaudeFixture(t)
+	ctx := context.Background()
+	exec := func(sql string, args ...any) {
+		t.Helper()
+		if _, err := f.server.pool.Exec(ctx, sql, args...); err != nil {
+			t.Fatal(err)
+		}
+	}
+	acctID := uuidClaude()
+	srcID, reqCreate := uuidClaude(), uuidClaude()
+	turn1, turn2 := uuidClaude(), uuidClaude()
+	u1, a1, u2, a2 := uuidClaude(), uuidClaude(), uuidClaude(), uuidClaude()
+	now := time.Now().UTC().Truncate(time.Second)
+
+	exec(`INSERT INTO mira_claude_accounts(node_account_id,node_id,name,enabled,configured) VALUES($1,$2,'ForkAcct',true,true)`, acctID, f.nodeID)
+	exec(`INSERT INTO mira_claude_sessions(session_id,request_id,node_id,cwd,title,model,node_account_id,revision,persistence)
+ VALUES($1,$2,$3,'/work','Claude Origin','claude-sonnet-4-6',$4,2,'saved')`, srcID, reqCreate, f.nodeID, acctID)
+	exec(`INSERT INTO mira_claude_transcripts(session_id,subpath,thread_id,source_kind,next_seq) VALUES($1,'',$1,'claude_session',7)`, srcID)
+	// Also add a subagent transcript on the source session; ordinary forks must NOT clone it.
+	subThreadID := uuidClaude()
+	exec(`INSERT INTO mira_claude_transcripts(session_id,subpath,thread_id,source_kind,next_seq) VALUES($1,'subagents/agent-1.jsonl',$2,'claude_subagent',2)`, srcID, subThreadID)
+	exec(`INSERT INTO mira_claude_entries(session_id,subpath,seq,entry_uuid,payload) VALUES($1,'subagents/agent-1.jsonl',1,$2,'{"type":"assistant"}'::json)`, srcID, uuidClaude())
+
+	entries := []struct {
+		seq  int
+		uuid any
+		raw  string
+	}{
+		{1, u1, fmt.Sprintf(`{"type":"user","uuid":"%s","sessionId":"%s","message":{"role":"user","content":"Remember 42"}}`, u1, srcID)},
+		{2, a1, fmt.Sprintf(`{"type":"assistant","uuid":"%s","parentUuid":"%s","sessionId":"%s","message":{"role":"assistant","content":[{"type":"text","text":"Noted 42"}]}}`, a1, u1, srcID)},
+		{3, nil, fmt.Sprintf(`{"type":"cost-state","sessionId":"%s","totalCostUSD":0.10}`, srcID)},
+		{4, u2, fmt.Sprintf(`{"type":"user","uuid":"%s","parentUuid":"%s","sessionId":"%s","message":{"role":"user","content":"Remember 99"}}`, u2, a1, srcID)},
+		{5, a2, fmt.Sprintf(`{"type":"assistant","uuid":"%s","parentUuid":"%s","sessionId":"%s","message":{"role":"assistant","content":[{"type":"text","text":"Noted 99"}]}}`, a2, u2, srcID)},
+		{6, nil, fmt.Sprintf(`{"type":"cost-state","sessionId":"%s","totalCostUSD":0.25}`, srcID)},
+	}
+	for _, e := range entries {
+		exec(`INSERT INTO mira_claude_entries(session_id,subpath,seq,entry_uuid,payload) VALUES($1,'',$2,$3,$4::json)`, srcID, e.seq, e.uuid, e.raw)
+	}
+
+	exec(`INSERT INTO mira_claude_turns(turn_id,session_id,node_id,revision,request,status,created_at,completed_at,node_account_id,account_name)
+ VALUES($1,$2,$3,1,'{}','completed',$4,$4,$5,'ForkAcct')`, turn1, srcID, f.nodeID, now.Add(-2*time.Minute), acctID)
+	exec(`INSERT INTO mira_claude_turns(turn_id,session_id,node_id,revision,request,status,created_at,completed_at,node_account_id,account_name)
+ VALUES($1,$2,$3,2,'{}','completed',$4,$4,$5,'ForkAcct')`, turn2, srcID, f.nodeID, now.Add(-1*time.Minute), acctID)
+
+	addEvent := func(turnID, eventType, payload string) {
+		exec(`INSERT INTO mira_claude_events(event_id,session_id,turn_id,event_type,payload) VALUES($1,$2,$3,$4,$5::json)`, uuidClaude(), srcID, turnID, eventType, payload)
+	}
+	addEvent(turn1, "mira_user", `{"type":"mira_user","text":"Remember 42"}`)
+	addEvent(turn1, "assistant", fmt.Sprintf(`{"type":"assistant","uuid":"%s","parent_tool_use_id":null,"message":{"role":"assistant","content":[{"type":"text","text":"Noted 42"}]}}`, a1))
+	addEvent(turn1, "result", `{"type":"result","total_cost_usd":0.10,"modelUsage":{"claude-sonnet-4-6":{"inputTokens":1000,"outputTokens":100,"cacheReadInputTokens":0,"cacheCreationInputTokens":0}}}`)
+	addEvent(turn1, "mira_completed", `{"type":"mira_completed"}`)
+
+	addEvent(turn2, "mira_user", `{"type":"mira_user","text":"Remember 99"}`)
+	addEvent(turn2, "assistant", fmt.Sprintf(`{"type":"assistant","uuid":"%s","parent_tool_use_id":null,"message":{"role":"assistant","content":[{"type":"text","text":"Noted 99"}]}}`, a2))
+	addEvent(turn2, "result", `{"type":"result","total_cost_usd":0.25,"modelUsage":{"claude-sonnet-4-6":{"inputTokens":2500,"outputTokens":250,"cacheReadInputTokens":0,"cacheCreationInputTokens":0}}}`)
+	addEvent(turn2, "mira_completed", `{"type":"mira_completed"}`)
+
+	// Reject incomplete session.
+	incID := uuidClaude()
+	exec(`INSERT INTO mira_claude_sessions(session_id,request_id,node_id,cwd,title,persistence) VALUES($1,$2,$3,'/work','Broken','incomplete')`, incID, uuidClaude(), f.nodeID)
+	if st, raw := f.request("POST", "/v1/claude/sessions/"+incID+"/fork", map[string]any{"requestId": uuidClaude()}, nil); st != 409 {
+		t.Fatalf("incomplete session should conflict: %d %s", st, raw)
+	}
+
+	// Fork at Turn 1; check idempotency and parameter conflict.
+	reqID := uuidClaude()
+	res := f.call("POST", "/v1/claude/sessions/"+srcID+"/fork", map[string]any{"requestId": reqID, "lastTurnId": turn1})
+	forkID := res["sessionId"].(string)
+	if !claudeUUID(forkID) || forkID == srcID {
+		t.Fatalf("unexpected fork sessionId: %q", forkID)
+	}
+	replay := f.call("POST", "/v1/claude/sessions/"+srcID+"/fork", map[string]any{"requestId": reqID, "lastTurnId": turn1})
+	if replay["sessionId"] != forkID {
+		t.Fatalf("idempotent replay mismatch: %v vs %s", replay, forkID)
+	}
+	if st, raw := f.request("POST", "/v1/claude/sessions/"+srcID+"/fork", map[string]any{"requestId": reqID, "lastTurnId": turn2}, nil); st != 409 {
+		t.Fatalf("conflict expected on changed lastTurnId: %d %s", st, raw)
+	}
+
+	conv := f.call("GET", "/v1/claude/conversations/"+forkID, nil)
+	if conv["title"] != "Claude Origin (1)" || conv["persistence"] != "saved" ||
+		conv["forkedFromSessionId"] != srcID || conv["forkedFromTurnId"] != turn1 {
+		t.Fatalf("unexpected fork conversation summary: %+v", conv)
+	}
+	if conv["subagentCount"].(float64) != 0 {
+		t.Fatalf("fork should not clone subagent transcripts: %+v", conv["subagentCount"])
+	}
+	if conv["readState"].(map[string]any)["unread"] != false {
+		t.Fatalf("fork should start read: %+v", conv["readState"])
+	}
+	costEst := conv["costEstimate"].(map[string]any)
+	usageSummary := conv["tokenUsageSummary"].(map[string]any)
+	if costEst["amount"] != nil || costEst["scope"] != "fork" || usageSummary["scope"] != "fork" {
+		t.Fatalf("inherited turn must not count in fork spend: cost=%+v usage=%+v", costEst, usageSummary)
+	}
+
+	// Verify native transcript entries: only Turn 1 (u1, a1), rewritten sessionId, NO cost-state!
+	rows, err := f.server.pool.Query(ctx, `SELECT seq,entry_uuid,payload FROM mira_claude_entries WHERE session_id=$1 AND subpath='' ORDER BY seq`, forkID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rows.Close()
+	gotUUIDs := []string{}
+	for rows.Next() {
+		var seq int64
+		var entryUUID *string
+		var raw []byte
+		if err := rows.Scan(&seq, &entryUUID, &raw); err != nil {
+			t.Fatal(err)
+		}
+		var doc map[string]any
+		if err := json.Unmarshal(raw, &doc); err != nil {
+			t.Fatal(err)
+		}
+		if doc["type"] == "cost-state" {
+			t.Fatalf("cost-state entry must be stripped on fork: %s", raw)
+		}
+		if doc["sessionId"] != forkID {
+			t.Fatalf("entry sessionId not rewritten to %s: %s", forkID, raw)
+		}
+		if entryUUID != nil {
+			gotUUIDs = append(gotUUIDs, *entryUUID)
+		}
+	}
+	rows.Close()
+	if len(gotUUIDs) != 2 || gotUUIDs[0] != u1 || gotUUIDs[1] != a1 {
+		t.Fatalf("expected entries [%s %s], got %v", u1, a1, gotUUIDs)
+	}
+
+	// Verify account cost-history did NOT double-count the inherited turn ($0.25 from src only).
+	acctHistory := f.call("GET", "/v1/claude/accounts/cost-history?name=ForkAcct&range=24h&timezone=UTC", nil)
+	beforeAmt := acctHistory["estimate"].(map[string]any)["amount"].(float64)
+	if beforeAmt < 0.249 || beforeAmt > 0.251 {
+		t.Fatalf("expected account cost 0.25 before post-fork turn, got %v", beforeAmt)
+	}
+
+	// Simulate a new post-fork Turn 3 (revision=2, inherited=false) with fresh SDK cost $0.07.
+	postTurn := uuidClaude()
+	exec(`INSERT INTO mira_claude_turns(turn_id,session_id,node_id,revision,request,status,created_at,completed_at,node_account_id,account_name)
+ VALUES($1,$2,$3,2,'{}','completed',$4,$4,$5,'ForkAcct')`, postTurn, forkID, f.nodeID, now, acctID)
+	exec(`INSERT INTO mira_claude_events(event_id,session_id,turn_id,event_type,payload)
+ VALUES($1,$2,$3,'result','{"type":"result","total_cost_usd":0.07,"modelUsage":{"claude-sonnet-4-6":{"inputTokens":700,"outputTokens":70,"cacheReadInputTokens":0,"cacheCreationInputTokens":0}}}'::json)`, uuidClaude(), forkID, postTurn)
+
+	convAfter := f.call("GET", "/v1/claude/conversations/"+forkID, nil)
+	afterCost := convAfter["costEstimate"].(map[string]any)
+	if afterCost["status"] != "complete" || afterCost["scope"] != "fork" || afterCost["amount"].(float64) < 0.069 || afterCost["amount"].(float64) > 0.071 {
+		t.Fatalf("expected post-fork cost 0.07 complete fork scope, got %+v", afterCost)
+	}
+	acctAfter := f.call("GET", "/v1/claude/accounts/cost-history?name=ForkAcct&range=24h&timezone=UTC", nil)
+	totalAmt := acctAfter["estimate"].(map[string]any)["amount"].(float64)
+	if totalAmt < 0.319 || totalAmt > 0.321 {
+		t.Fatalf("expected combined account cost 0.32, got %v", totalAmt)
+	}
+
+	// Whole-conversation fork (omitting lastTurnId) keeps Turn 1 + Turn 2 entries (4 entries, cost-state stripped) and titles "Claude Origin (2)".
+	whole := f.call("POST", "/v1/claude/sessions/"+srcID+"/fork", map[string]any{"requestId": uuidClaude()})
+	wholeID := whole["sessionId"].(string)
+	wholeConv := f.call("GET", "/v1/claude/conversations/"+wholeID, nil)
+	if wholeConv["title"] != "Claude Origin (2)" || wholeConv["forkedFromTurnId"] != turn2 {
+		t.Fatalf("unexpected whole Claude fork: %+v", wholeConv)
+	}
+	var entryCount int
+	if err := f.server.pool.QueryRow(ctx, `SELECT count(*) FROM mira_claude_entries WHERE session_id=$1 AND subpath=''`, wholeID).Scan(&entryCount); err != nil || entryCount != 4 {
+		t.Fatalf("expected 4 entries (cost-state stripped), got %d (err=%v)", entryCount, err)
+	}
+}

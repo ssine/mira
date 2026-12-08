@@ -402,3 +402,251 @@ func TestAntigravitySteerCompletenessAndPagination(t *testing.T) {
 		t.Fatalf("expected pagination to reach final assistant message, got %+v", collected[len(collected)-1])
 	}
 }
+
+func TestAntigravityTitleAndCompaction(t *testing.T) {
+	f := newClaudeFixture(t)
+	ctx := context.Background()
+	f.server.views = views.New(f.server.pool)
+	id, acct, turn1 := uuidClaude(), uuidClaude(), uuidClaude()
+	exec := func(sql string, args ...any) {
+		t.Helper()
+		if _, e := f.server.pool.Exec(ctx, sql, args...); e != nil {
+			t.Fatal(e)
+		}
+	}
+	exec("INSERT INTO mira_agy_accounts(node_account_id,node_id,name,auth_type,configured) VALUES($1,$2,'Test','api_key',true)", acct, f.nodeID)
+	exec("INSERT INTO mira_agy_sessions(id,creation_digest,node_id,account_id,cwd,title,model) VALUES($1,'',$2,$3,'/test','Initial prompt','gemini-4-neon-xhigh')", id, f.nodeID, acct)
+	base := time.Date(2026, 12, 8, 12, 0, 0, 0, time.UTC)
+	exec("INSERT INTO mira_agy_turns(id,session_id,node_id,account_id,runtime_id,request_digest,status,created_at) VALUES($1,$2,$3,$4,'fixture','','completed',$5)", turn1, id, f.nodeID, acct, base)
+
+	// 1. Title endpoint enforces antigravityTitleV1 capability and prompt bounds.
+	if status, raw := f.request("POST", "/v1/antigravity/runtimes/"+f.nodeID+"/title", map[string]any{"nodeAccountId": acct, "prompt": "x"}, nil); status != 409 {
+		t.Fatalf("title without antigravityTitleV1: %d %s", status, raw)
+	}
+	exec(`UPDATE codex_nodes SET capabilities=capabilities||'{"antigravityRuntimeV1":true,"antigravityTitleV1":true}' WHERE node_id=$1`, f.nodeID)
+	if status, raw := f.request("POST", "/v1/antigravity/runtimes/"+f.nodeID+"/title", map[string]any{"nodeAccountId": acct, "prompt": ""}, nil); status != 400 {
+		t.Fatalf("empty title prompt: %d %s", status, raw)
+	}
+	if status, raw := f.request("POST", "/v1/antigravity/runtimes/"+f.nodeID+"/title", map[string]any{"nodeAccountId": acct, "prompt": strings.Repeat("a", 65*1024)}, nil); status != 400 {
+		t.Fatalf("oversized title prompt: %d %s", status, raw)
+	}
+
+	// 2. PATCH title enforces expectedTitle CAS so concurrent manual renames win.
+	if status, raw := f.request("PATCH", "/v1/antigravity/sessions/"+id, map[string]any{"title": "Stale generated", "expectedTitle": "Different"}, nil); status != 409 {
+		t.Fatalf("stale expectedTitle should conflict: %d %s", status, raw)
+	}
+	updated := f.call("PATCH", "/v1/antigravity/sessions/"+id, map[string]any{"title": "精准标题", "expectedTitle": "Initial prompt"})
+	if updated["title"] != "精准标题" {
+		t.Fatalf("expected updated title, got %v", updated["title"])
+	}
+
+	// 3. Compaction events appear in CLI conversation read with pre->post tokens and summary.
+	seq := 0
+	addEv := func(at time.Time, payload string) int {
+		seq++
+		exec("INSERT INTO mira_agy_events(session_id,seq,turn_id,event_id,payload,digest,created_at) VALUES($1,$2,$3,$4,$5::json,'',$6)", id, seq, turn1, uuidClaude(), payload, at)
+		exec("UPDATE mira_agy_sessions SET next_seq=$2 WHERE id=$1", id, seq+1)
+		return seq
+	}
+	s1 := addEv(base, `{"type":"user","text":"Continue work"}`)
+	exec("INSERT INTO mira_conversation_messages(engine,store_id,thread_id,generation,item_seq,role,body,recorded_at) VALUES('antigravity','',$1,1,$2,'user','Continue work',$3)", id, s1, base)
+	addEv(base.Add(2*time.Second), `{"type":"compaction","stepIdx":3,"trigger":"auto","preTokens":180400,"summary":"摘要：已完成步骤 A"}`)
+	s3 := addEv(base.Add(3*time.Second), `{"type":"acp","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"Resumed cleanly."}}}`)
+	exec("INSERT INTO mira_conversation_messages(engine,store_id,thread_id,generation,item_seq,role,body,recorded_at) VALUES('antigravity','',$1,1,$2,'assistant','Resumed cleanly.',$3)", id, s3, base.Add(3*time.Second))
+	addEv(base.Add(4*time.Second), `{"type":"acp","update":{"sessionUpdate":"usage_update","used":12500,"size":1048576}}`)
+
+	messages := f.call("GET", "/v1/conversations/"+id+"/messages?tools=1", nil)
+	items := messages["items"].([]any)
+	if len(items) != 3 {
+		t.Fatalf("expected 3 items (user, compaction, assistant), got %d: %+v", len(items), items)
+	}
+	comp := items[1].(map[string]any)
+	if comp["kind"] != "compaction" || comp["text"] != "较早的上下文已自动压缩（180,400 → 12,500 tokens）。" || comp["summary"] != "摘要：已完成步骤 A" {
+		t.Fatalf("unexpected compaction item: %+v", comp)
+	}
+}
+
+func TestAntigravityTurnFork(t *testing.T) {
+	f := newClaudeFixture(t)
+	ctx := context.Background()
+	f.server.views = views.New(f.server.pool)
+	srcID, acct := uuidClaude(), uuidClaude()
+	turn1, turn2, turn3 := uuidClaude(), uuidClaude(), uuidClaude()
+	native1, native2 := uuidClaude(), uuidClaude()
+	exec := func(sql string, args ...any) {
+		t.Helper()
+		if _, e := f.server.pool.Exec(ctx, sql, args...); e != nil {
+			t.Fatal(e)
+		}
+	}
+	exec("INSERT INTO mira_agy_accounts(node_account_id,node_id,name,auth_type,configured) VALUES($1,$2,'ForkTest','google',true)", acct, f.nodeID)
+	exec("INSERT INTO mira_agy_sessions(id,creation_digest,node_id,account_id,cwd,title,model) VALUES($1,'',$2,$3,'/test','Origin','gemini-4-neon-xhigh')", srcID, f.nodeID, acct)
+	base := time.Date(2026, 12, 8, 12, 0, 0, 0, time.UTC)
+
+	seedCheckpoint := func(turnID, nativeID string, payload []byte) {
+		h := sha256.Sum256(payload)
+		partHash := hex.EncodeToString(h[:])
+		manifest := sha256.Sum256([]byte(partHash + "\n"))
+		exec("INSERT INTO mira_agy_chunks(session_id,hash,body) VALUES($1,$2,$3) ON CONFLICT DO NOTHING", srcID, partHash, payload)
+		exec("INSERT INTO mira_agy_parts(turn_id,ordinal,session_id,hash,size) VALUES($1,0,$2,$3,$4)", turnID, srcID, partHash, len(payload))
+		exec("UPDATE mira_agy_turns SET native_id=$2,runtime_version='1.5.25',chunk_count=1,byte_count=$3,manifest_hash=$4 WHERE id=$1", turnID, nativeID, len(payload), hex.EncodeToString(manifest[:]))
+	}
+	exec("INSERT INTO mira_agy_turns(id,session_id,node_id,account_id,runtime_id,request_digest,base_turn,status,created_at) VALUES($1,$2,$3,$4,'rt','',NULL,'completed',$5)", turn1, srcID, f.nodeID, acct, base)
+	seedCheckpoint(turn1, native1, []byte("checkpoint-turn-1"))
+	exec("INSERT INTO mira_agy_turns(id,session_id,node_id,account_id,runtime_id,request_digest,base_turn,status,created_at) VALUES($1,$2,$3,$4,'rt','',$5,'completed',$6)", turn2, srcID, f.nodeID, acct, turn1, base.Add(30*time.Second))
+	seedCheckpoint(turn2, native2, []byte("checkpoint-turn-2"))
+	exec("INSERT INTO mira_agy_turns(id,session_id,node_id,account_id,runtime_id,request_digest,base_turn,status,created_at) VALUES($1,$2,$3,$4,'rt','',$5,'failed',$6)", turn3, srcID, f.nodeID, acct, turn2, base.Add(60*time.Second))
+	exec("UPDATE mira_agy_sessions SET saved_turn=$2 WHERE id=$1", srcID, turn2)
+
+	seq := 0
+	addEv := func(turnID string, at time.Time, payload string) int {
+		seq++
+		exec("INSERT INTO mira_agy_events(session_id,seq,turn_id,event_id,payload,digest,created_at) VALUES($1,$2,$3,$4,$5::json,'',$6)", srcID, seq, turnID, uuidClaude(), payload, at)
+		exec("UPDATE mira_agy_sessions SET next_seq=$2 WHERE id=$1", srcID, seq+1)
+		return seq
+	}
+	s1 := addEv(turn1, base, `{"type":"user","text":"Remember 42","model":"gemini-4-neon-xhigh"}`)
+	exec("INSERT INTO mira_conversation_messages(engine,store_id,thread_id,generation,item_seq,role,body,recorded_at) VALUES('antigravity','',$1,1,$2,'user','Remember 42',$3)", srcID, s1, base)
+	s2 := addEv(turn1, base.Add(2*time.Second), `{"type":"acp","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"Noted 42."}}}`)
+	exec("INSERT INTO mira_conversation_messages(engine,store_id,thread_id,generation,item_seq,role,body,recorded_at) VALUES('antigravity','',$1,1,$2,'assistant','Noted 42.',$3)", srcID, s2, base.Add(2*time.Second))
+	addEv(turn1, base.Add(3*time.Second), `{"type":"result","model":"gemini-4-neon-xhigh","result":{"stopReason":"end_turn","usage":{"inputTokens":10000,"outputTokens":1000}}}`)
+	addEv(turn1, base.Add(4*time.Second), `{"type":"finished","status":"completed"}`)
+
+	s5 := addEv(turn2, base.Add(30*time.Second), `{"type":"user","text":"Remember 99","model":"gemini-4-neon-xhigh"}`)
+	exec("INSERT INTO mira_conversation_messages(engine,store_id,thread_id,generation,item_seq,role,body,recorded_at) VALUES('antigravity','',$1,1,$2,'user','Remember 99',$3)", srcID, s5, base.Add(30*time.Second))
+	s6 := addEv(turn2, base.Add(32*time.Second), `{"type":"acp","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"Noted 99."}}}`)
+	exec("INSERT INTO mira_conversation_messages(engine,store_id,thread_id,generation,item_seq,role,body,recorded_at) VALUES('antigravity','',$1,1,$2,'assistant','Noted 99.',$3)", srcID, s6, base.Add(32*time.Second))
+	addEv(turn2, base.Add(33*time.Second), `{"type":"result","model":"gemini-4-neon-xhigh","result":{"stopReason":"end_turn","usage":{"inputTokens":20000,"outputTokens":2000}}}`)
+	addEv(turn2, base.Add(34*time.Second), `{"type":"finished","status":"completed"}`)
+
+	addEv(turn3, base.Add(60*time.Second), `{"type":"user","text":"Broken"}`)
+	addEv(turn3, base.Add(61*time.Second), `{"type":"finished","status":"failed","error":"boom"}`)
+
+	// Validation errors: bad requestId, missing turn, failed turn.
+	if st, raw := f.request("POST", "/v1/antigravity/sessions/"+srcID+"/fork", map[string]any{"requestId": "not-uuid"}, nil); st != 400 {
+		t.Fatalf("bad requestId: %d %s", st, raw)
+	}
+	if st, raw := f.request("POST", "/v1/antigravity/sessions/"+srcID+"/fork", map[string]any{"requestId": uuidClaude(), "lastTurnId": uuidClaude()}, nil); st != 404 {
+		t.Fatalf("missing turn: %d %s", st, raw)
+	}
+	if st, raw := f.request("POST", "/v1/antigravity/sessions/"+srcID+"/fork", map[string]any{"requestId": uuidClaude(), "lastTurnId": turn3}, nil); st != 409 {
+		t.Fatalf("failed turn should be rejected: %d %s", st, raw)
+	}
+
+	// Fork at Turn 1; check idempotency and conflict on changed parameters.
+	reqID := uuidClaude()
+	forkRes := f.call("POST", "/v1/antigravity/sessions/"+srcID+"/fork", map[string]any{"requestId": reqID, "lastTurnId": turn1})
+	forkID := forkRes["sessionId"].(string)
+	if forkID != reqID {
+		t.Fatalf("expected fork sessionId=%s, got %s", reqID, forkID)
+	}
+	replay := f.call("POST", "/v1/antigravity/sessions/"+srcID+"/fork", map[string]any{"requestId": reqID, "lastTurnId": turn1})
+	if replay["sessionId"] != forkID {
+		t.Fatalf("idempotent replay returned %v", replay)
+	}
+	if st, raw := f.request("POST", "/v1/antigravity/sessions/"+srcID+"/fork", map[string]any{"requestId": reqID, "lastTurnId": turn2}, nil); st != 409 {
+		t.Fatalf("conflicting replay should fail: %d %s", st, raw)
+	}
+
+	summary := f.call("GET", "/v1/antigravity/sessions/"+forkID, nil)
+	if summary["title"] != "Origin (1)" || summary["forkedFromSessionId"] != srcID || summary["forkedFromTurnId"] != turn1 {
+		t.Fatalf("unexpected fork summary: %+v", summary)
+	}
+	if summary["readState"].(map[string]any)["unread"] != false {
+		t.Fatalf("fresh fork should start read: %+v", summary["readState"])
+	}
+	costEst := summary["costEstimate"].(map[string]any)
+	usageSummary := summary["tokenUsageSummary"].(map[string]any)
+	if costEst["amount"] != nil || costEst["scope"] != "fork" || usageSummary["scope"] != "fork" {
+		t.Fatalf("inherited turn must not count toward fork cost: cost=%+v usage=%+v", costEst, usageSummary)
+	}
+
+	// Cloned events & search messages must contain ONLY Turn 1.
+	evResp := f.call("GET", "/v1/antigravity/sessions/"+forkID+"/events?before=0", nil)
+	evData := evResp["data"].([]any)
+	if len(evData) != 4 {
+		t.Fatalf("expected 4 events from turn 1 only, got %d", len(evData))
+	}
+	cliMsgs := f.call("GET", "/v1/conversations/"+forkID+"/messages", nil)
+	cliItems := cliMsgs["items"].([]any)
+	if len(cliItems) != 2 || cliItems[1].(map[string]any)["text"] != "Noted 42." {
+		t.Fatalf("expected only turn 1 prose messages, got %+v", cliItems)
+	}
+
+	// Simulate first post-fork turn: GET base must report fork=true and Turn 1's checkpoint bytes.
+	var savedTurnID string
+	if err := f.server.pool.QueryRow(ctx, "SELECT saved_turn::text FROM mira_agy_sessions WHERE id=$1", forkID).Scan(&savedTurnID); err != nil {
+		t.Fatal(err)
+	}
+	postTurn1 := uuidClaude()
+	exec("INSERT INTO mira_agy_turns(id,session_id,node_id,account_id,runtime_id,request_digest,base_turn,created_at) VALUES($1,$2,$3,$4,'rt','',$5,$6)", postTurn1, forkID, f.nodeID, acct, savedTurnID, base.Add(90*time.Second))
+	exec("UPDATE mira_agy_sessions SET active_turn=$2 WHERE id=$1", forkID, postTurn1)
+
+	nodeHeaders := map[string]string{"Authorization": "Bearer " + f.token}
+	st, rawBase := f.request("GET", "/v1/antigravity/storage/"+postTurn1+"/base", nil, nodeHeaders)
+	if st != 200 {
+		t.Fatalf("GET base failed: %d %s", st, rawBase)
+	}
+	var baseMeta agyCheckpoint
+	if err := json.Unmarshal(rawBase, &baseMeta); err != nil || !baseMeta.Fork || baseMeta.NativeID != native1 {
+		t.Fatalf("expected fork=true nativeId=%s, got %+v (err=%v)", native1, baseMeta, err)
+	}
+	st, partBytes := f.request("GET", "/v1/antigravity/storage/"+postTurn1+"/base/0", nil, nodeHeaders)
+	if st != 200 || string(partBytes) != "checkpoint-turn-1" {
+		t.Fatalf("expected Turn 1 checkpoint bytes, got %d %q", st, string(partBytes))
+	}
+
+	// Complete postTurn1 with new usage and checkpoint; verify cost counts ONLY postTurn1 and next turn has fork=false.
+	postNative := uuidClaude()
+	postChunk := []byte("checkpoint-post-fork")
+	ph := sha256.Sum256(postChunk)
+	partHashHex := hex.EncodeToString(ph[:])
+	postManifest := sha256.Sum256([]byte(partHashHex + "\n"))
+	if st, raw := f.request("POST", "/v1/antigravity/storage/"+postTurn1+"/events/"+uuidClaude(), map[string]any{
+		"type": "result", "model": "gemini-4-neon-xhigh",
+		"result": map[string]any{"stopReason": "end_turn", "usage": map[string]any{"inputTokens": 5000, "outputTokens": 500}},
+	}, nodeHeaders); st != 200 {
+		t.Fatalf("post-fork result event: %d %s", st, raw)
+	}
+	if st, raw := f.request("PUT", "/v1/antigravity/storage/"+postTurn1+"/parts/0", string(postChunk), nodeHeaders); st != 200 {
+		t.Fatalf("put part: %d %s", st, raw)
+	}
+	if st, raw := f.request("POST", "/v1/antigravity/storage/"+postTurn1+"/finish", agyCheckpoint{
+		NativeID: postNative, Version: "1.5.25", Count: 1, Bytes: int64(len(postChunk)), Hash: hex.EncodeToString(postManifest[:]),
+	}, nodeHeaders); st != 200 {
+		t.Fatalf("finish postTurn1: %d %s", st, raw)
+	}
+
+	costsResp := f.call("GET", "/v1/antigravity/sessions/"+forkID+"/costs", nil)
+	turnEstimates := costsResp["turnCostEstimates"].(map[string]any)
+	if _, hasInherited := turnEstimates[savedTurnID]; hasInherited {
+		t.Fatalf("inherited turn should be omitted from turnCostEstimates: %+v", turnEstimates)
+	}
+	if _, hasPost := turnEstimates[postTurn1]; !hasPost {
+		t.Fatalf("post-fork turn missing from turnCostEstimates: %+v", turnEstimates)
+	}
+	// gemini-4-neon: 5000*3000 + 500*15000 = 22_500_000 nanodollars = $0.0225
+	gotAmount := costsResp["costEstimate"].(map[string]any)["amount"].(float64)
+	if gotAmount < 0.0224 || gotAmount > 0.0226 {
+		t.Fatalf("expected post-fork session cost 0.0225, got %v", gotAmount)
+	}
+
+	postTurn2 := uuidClaude()
+	exec("INSERT INTO mira_agy_turns(id,session_id,node_id,account_id,runtime_id,request_digest,base_turn,created_at) VALUES($1,$2,$3,$4,'rt','',$5,$6)", postTurn2, forkID, f.nodeID, acct, postTurn1, base.Add(120*time.Second))
+	exec("UPDATE mira_agy_sessions SET active_turn=$2 WHERE id=$1", forkID, postTurn2)
+	st, rawBase2 := f.request("GET", "/v1/antigravity/storage/"+postTurn2+"/base", nil, nodeHeaders)
+	if st != 200 {
+		t.Fatalf("GET base2: %d %s", st, rawBase2)
+	}
+	var baseMeta2 agyCheckpoint
+	if err := json.Unmarshal(rawBase2, &baseMeta2); err != nil || baseMeta2.Fork || baseMeta2.NativeID != postNative {
+		t.Fatalf("second post-fork turn must have fork=false nativeId=%s, got %+v", postNative, baseMeta2)
+	}
+
+	// Whole-conversation fork (omitting lastTurnId) clones through saved_turn (Turn 2) with title "Origin (2)".
+	wholeFork := f.call("POST", "/v1/antigravity/sessions/"+srcID+"/fork", map[string]any{"requestId": uuidClaude()})
+	wholeSummary := f.call("GET", "/v1/antigravity/sessions/"+wholeFork["sessionId"].(string), nil)
+	if wholeSummary["title"] != "Origin (2)" || wholeSummary["forkedFromTurnId"] != turn2 {
+		t.Fatalf("unexpected whole fork summary: %+v", wholeSummary)
+	}
+}

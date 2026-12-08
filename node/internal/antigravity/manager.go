@@ -37,6 +37,7 @@ type process struct {
 	account string
 	in      io.WriteCloser
 	short   bool
+	timeout time.Duration
 	mu      sync.Mutex
 	wait    map[string]chan map[string]any
 	done    chan struct{}
@@ -247,8 +248,14 @@ func (m *Manager) Call(ctx context.Context, b map[string]any) (any, error) {
 	if (a.AuthType == "google" && !a.LoggedIn) || (a.AuthType == "api_key" && a.APIKey == "") {
 		return nil, errors.New("Antigravity account is not configured")
 	}
-	if action != "start" && action != "describe" && action != "usage" {
+	if action != "start" && action != "describe" && action != "usage" && action != "title" {
 		return nil, errors.New("Unknown Antigravity action")
+	}
+	if action == "title" {
+		prompt, model := str(b, "prompt"), str(b, "model")
+		if prompt == "" || len(prompt) > 64*1024 || len(model) > 256 {
+			return nil, errors.New("A title prompt of at most 64 KiB is required")
+		}
 	}
 	if action == "usage" && a.AuthType != "google" {
 		return nil, errors.New("Plan usage requires a Google subscription login")
@@ -263,7 +270,7 @@ func (m *Manager) Call(ctx context.Context, b map[string]any) (any, error) {
 	} else {
 		id = action + "-" + rand.Text()
 	}
-	if len(m.running) >= 8 || action == "usage" && len(m.running) >= 7 {
+	if len(m.running) >= 8 || (action == "usage" || action == "title") && len(m.running) >= 7 {
 		return nil, errors.New("Antigravity process limit reached")
 	}
 	if s := m.logins[acct]; s != nil && s.pending() {
@@ -277,7 +284,11 @@ func (m *Manager) Call(ctx context.Context, b map[string]any) (any, error) {
 			return nil, errors.New("Antigravity turn is already fenced or cannot be recorded")
 		}
 	}
-	p := &process{short: action != "start", account: acct, done: make(chan struct{}), wait: map[string]chan map[string]any{}}
+	waitTimeout, workerTimeout := 35*time.Second, 40*time.Second
+	if action == "title" {
+		waitTimeout, workerTimeout = 80*time.Second, 85*time.Second
+	}
+	p := &process{short: action != "start", timeout: workerTimeout, account: acct, done: make(chan struct{}), wait: map[string]chan map[string]any{}}
 	result := make(chan map[string]any, 1)
 	m.running[id] = p
 	m.wg.Add(1)
@@ -298,11 +309,13 @@ func (m *Manager) Call(ctx context.Context, b map[string]any) (any, error) {
 		if action == "usage" {
 			delete(v, "kind")
 			v["loginId"] = a.LoginID
+		} else if action == "title" {
+			delete(v, "kind")
 		}
 		return v, nil
 	case <-ctx.Done():
 		return nil, ctx.Err()
-	case <-time.After(35 * time.Second):
+	case <-time.After(waitTimeout):
 		return nil, errors.New("Antigravity account read timed out")
 	}
 }
@@ -361,7 +374,11 @@ func (m *Manager) run(id string, p *process, b map[string]any, a account, result
 	workerCtx := m.ctx
 	if p.short {
 		var cancel context.CancelFunc
-		workerCtx, cancel = context.WithTimeout(m.ctx, 40*time.Second)
+		limit := p.timeout
+		if limit <= 0 {
+			limit = 40 * time.Second
+		}
+		workerCtx, cancel = context.WithTimeout(m.ctx, limit)
 		defer cancel()
 	}
 	cmd := exec.Command(nodeBinary(), m.worker)
@@ -424,7 +441,7 @@ func (m *Manager) run(id string, p *process, b map[string]any, a account, result
 		if json.Unmarshal(scanner.Bytes(), &v) != nil {
 			continue
 		}
-		if p.short && (str(v, "kind") == "description" || str(v, "kind") == "usage") {
+		if p.short && (str(v, "kind") == "description" || str(v, "kind") == "usage" || str(v, "kind") == "title") {
 			select {
 			case result <- v:
 			default:

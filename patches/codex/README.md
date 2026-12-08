@@ -6,7 +6,7 @@ App Server processes can use the remote PostgreSQL-backed ThreadStore adapter.
 - Upstream: <https://github.com/openai/codex>
 - Base tag: `rust-v0.170.0` (pinned in repository-root `CODEX_VERSION`)
 - Base commit: `29eb79e9866b` (annotated tag object: `72f97c309fb0`)
-- Patch source commit: `e3edfdc143c1`
+- Patch source commit: `29821318129c`
 
 Apply it to a clean checkout:
 
@@ -24,6 +24,12 @@ Linux amd64 and Windows amd64. The resulting `mira-codex-package` includes the e
 as an independent Codex runtime, downloaded by the Node on demand. The Node probes the remote ThreadStore configuration before advertising a build
 as compatible. Updating `CODEX_VERSION` therefore requires rebasing this patch and passing both
 release matrix builds, not just changing the version file.
+
+Runtime `0.170.0-mira.4` appends the actual retry delay to the user-facing
+`Reconnecting...` stream error so Mira Web can show the real reason and count
+down a server-directed backoff. Retry telemetry and the sleep now share one
+clock sample. The request payload, model, conversation and retry policy are
+unchanged.
 
 Runtime `0.170.0-mira.3` restores official upstream Codex behavior by default
 on OpenAI accounts: `features.mira_plaintext_context` defaults to `false`, so

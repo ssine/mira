@@ -517,6 +517,18 @@ func (manager *appServerManager) startLocked(ctx context.Context, desired desire
 	}
 	command := backgroundCommand(exec.Command(codex.Path, arguments...))
 	command.WaitDelay = 3 * time.Second
+	// The managed app-server normally has no terminal, while the official TUI
+	// runs with one. Its terminal token is part of the User-Agent.
+	hasTerm := false
+	for _, value := range environment {
+		if strings.HasPrefix(value, "TERM=") {
+			hasTerm = true
+			break
+		}
+	}
+	if !hasTerm {
+		environment = append(environment, "TERM=xterm-256color")
+	}
 	command.Env = environment
 	if manager.nodeToken != "" {
 		// The patched ThreadStore reads this environment variable when

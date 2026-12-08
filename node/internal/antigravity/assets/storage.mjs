@@ -231,7 +231,7 @@ export async function restoreCheckpoint(store, root, version) {
       manifest.digest("hex") !== meta.hash
     )
       throw new Error("Antigravity checkpoint failed verification");
-    return meta.nativeId;
+    return { nativeId: meta.nativeId, fork: Boolean(meta.fork) };
   } finally {
     await dest?.close();
   }

@@ -112,7 +112,7 @@ function turnOutputRate(result, spans) {
 
 export function claudeTrace(rows, { child = false, activeTurn = null, source = null } = {}) {
   const items = new Map(), questions = new Map(), streams = new Map(), steers = new Map(), endedTurns = new Set(),
-    resumedTurns = new Set();
+    failedTurns = new Set(), resumedTurns = new Set();
   // Compaction is reported as status -> boundary -> a synthetic user message holding the summary.
   const compacting = new Map(), summaries = new Map();
   // Items made of partial output, and each turn's replies: scanning every item
@@ -237,9 +237,10 @@ export function claudeTrace(rows, { child = false, activeTurn = null, source = n
     // A late answer continues in a fresh Claude process; the stale process'
     // stopped response is not an error.
     else if (e.type === "mira_interrupt_requested") { interrupted = true; endedTurns.add(turnId); }
-    else if (e.type === "mira_completed") endedTurns.add(turnId);
+    else if (e.type === "mira_completed") { endedTurns.add(turnId); if (e.failed) failedTurns.add(turnId); }
     else if (e.type === "mira_execution_stopped") {
       endedTurns.add(turnId);
+      failedTurns.add(turnId);
       put(key, "error", "执行已停止", e.message, turnId);
     }
     else if (e.type === "mira_error") put(key, "error", "运行错误", e.message, turnId);
@@ -291,6 +292,11 @@ export function claudeTrace(rows, { child = false, activeTurn = null, source = n
     questions.delete(id);
     const item = items.get(`question:${id}`);
     Object.assign(item, { title: "问题已结束", questionState: "cancelled", body: `${item.body}\n\n本轮已结束，此问题不再等待回答。` });
+  }
+  for (const turnId of endedTurns) {
+    if (turnId === activeTurn) continue;
+    const last = (replies.get(turnId) ?? []).map(k => items.get(k)).findLast(item => item?.turnId === turnId && item.kind === "assistant" && item.body);
+    if (last) last.turnForkable = !failedTurns.has(turnId);
   }
   return { trace: [...items.values()], questions, steps };
 }

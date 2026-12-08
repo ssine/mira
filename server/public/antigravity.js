@@ -147,6 +147,23 @@ function toolContent(parts) {
     .join("\n");
 }
 
+function formatCompaction({ trigger, preTokens, postTokens }) {
+  const manual = trigger === "manual";
+  const fmt = (n) => (Number.isSafeInteger(n) && n > 0 ? n.toLocaleString("en-US") : null);
+  const before = fmt(preTokens);
+  const after = fmt(postTokens);
+  const tokens =
+    before && after
+      ? `（${before} → ${after} tokens）`
+      : before
+        ? `（压缩前 ${before} tokens）`
+        : "";
+  return {
+    title: manual ? "上下文压缩" : "上下文自动压缩",
+    body: `${manual ? "较早的上下文已压缩" : "较早的上下文已自动压缩"}${tokens}。`,
+  };
+}
+
 export function antigravityTrace(rows, { activeTurn, source } = {}) {
   const trace = [],
     questions = new Map(),
@@ -154,7 +171,8 @@ export function antigravityTrace(rows, { activeTurn, source } = {}) {
     forms = new Map(),
     turns = new Map();
   let segment,
-    steps = null;
+    steps = null,
+    pendingCompaction = null;
   const turnState = (turnId) => {
     if (!turnId) return null;
     let state = turns.get(turnId);
@@ -236,6 +254,69 @@ export function antigravityTrace(rows, { activeTurn, source } = {}) {
     if (update.sessionUpdate === "plan") {
       const parsed = normalizeSteps(update.entries);
       if (parsed) steps = { turnId, seq, items: parsed };
+      continue;
+    }
+    if (update.sessionUpdate === "usage_update") {
+      if (
+        pendingCompaction &&
+        Number.isSafeInteger(update.used) &&
+        update.used > 0
+      ) {
+        const formatted = formatCompaction({
+          trigger: pendingCompaction.trigger,
+          preTokens: pendingCompaction.preTokens,
+          postTokens: update.used,
+        });
+        pendingCompaction.item.title = formatted.title;
+        pendingCompaction.item.body = formatted.body;
+        pendingCompaction = null;
+      }
+      continue;
+    }
+    if (payload.type === "compaction") {
+      segment = null;
+      const trigger = payload.trigger === "manual" ? "manual" : "auto";
+      const preTokens = Number.isSafeInteger(payload.preTokens) ? payload.preTokens : 0;
+      const postTokens = Number.isSafeInteger(payload.postTokens) ? payload.postTokens : 0;
+      const { title, body } = formatCompaction({ trigger, preTokens, postTokens });
+      const item = add("compaction", title, body);
+      item.compactionSummary = typeof payload.summary === "string" ? payload.summary : "";
+      item.timingScope = "recorded";
+      pendingCompaction = postTokens > 0 ? null : { item, trigger, preTokens };
+      continue;
+    }
+    if (update.sessionUpdate === "compaction_update") {
+      segment = null;
+      const trigger = update.trigger === "manual" ? "manual" : "auto";
+      const preTokens = Number.isSafeInteger(update.preTokens) ? update.preTokens : 0;
+      const postTokens = Number.isSafeInteger(update.postTokens) ? update.postTokens : 0;
+      const { title, body } = formatCompaction({ trigger, preTokens, postTokens });
+      if (update.status === "started" || update.status === "in_progress") {
+        const item = add("compaction", title, "正在压缩较早的上下文…");
+        item.compactionSummary = "";
+        pendingCompaction = { item, trigger, preTokens, inProgress: true };
+      } else if (pendingCompaction?.inProgress) {
+        pendingCompaction.item.title = title;
+        pendingCompaction.item.body = body;
+        if (typeof update.summary === "string" && update.summary) {
+          pendingCompaction.item.compactionSummary = update.summary;
+        }
+        pendingCompaction.inProgress = false;
+        pendingCompaction = postTokens > 0 ? null : { ...pendingCompaction, trigger, preTokens };
+      } else {
+        const item = add("compaction", title, body);
+        item.compactionSummary = typeof update.summary === "string" ? update.summary : "";
+        item.timingScope = "recorded";
+        pendingCompaction = postTokens > 0 ? null : { item, trigger, preTokens };
+      }
+      continue;
+    }
+    if (update.sessionUpdate === "compaction_summary_chunk" && pendingCompaction) {
+      const chunk = update.content?.type === "text" ? update.content.text : update.text;
+      if (typeof chunk === "string" && chunk) {
+        pendingCompaction.item.compactionSummary =
+          (pendingCompaction.item.compactionSummary || "") + chunk;
+      }
       continue;
     }
     if (payload.type === "user") {
@@ -397,9 +478,12 @@ export function antigravityTrace(rows, { activeTurn, source } = {}) {
         }
       }
     } else if (payload.type === "finished") {
-      if (turn && Number.isFinite(at) && (!Number.isFinite(turn.finishedMs) || at >= turn.finishedMs)) {
-        turn.finishedMs = at;
-        turn.finishedAt = createdAt;
+      if (turn) {
+        turn.status = payload.status || (payload.error ? "failed" : "completed");
+        if (Number.isFinite(at) && (!Number.isFinite(turn.finishedMs) || at >= turn.finishedMs)) {
+          turn.finishedMs = at;
+          turn.finishedAt = createdAt;
+        }
       }
       if (payload.error || payload.status === "interrupted") {
         segment = null;
@@ -421,6 +505,7 @@ export function antigravityTrace(rows, { activeTurn, source } = {}) {
     );
     if (!last) continue;
     last.turnCompletedAt = endAt;
+    last.turnForkable = turn.status !== "failed";
     if (turn.hasUser && Number.isFinite(turn.startMs) && Number.isFinite(endMs) && endMs >= turn.startMs) {
       last.turnElapsedMs = endMs - turn.startMs;
       const expectedResults = 1 + Math.max(turn.steerUsers, turn.steerAcks);

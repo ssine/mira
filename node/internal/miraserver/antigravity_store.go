@@ -37,6 +37,7 @@ type agyCheckpoint struct {
 	Hash        string `json:"hash"`
 	Error       string `json:"error,omitempty"`
 	Interrupted bool   `json:"interrupted,omitempty"`
+	Fork        bool   `json:"fork,omitempty"`
 }
 
 func (s *Server) agyStorage(ctx context.Context, w http.ResponseWriter, r *http.Request, node string, parts []string) error {
@@ -96,7 +97,7 @@ func (s *Server) agyStorage(ctx context.Context, w http.ResponseWriter, r *http.
 				return writeJSON(w, 200, nil)
 			}
 			var c agyCheckpoint
-			err = tx.QueryRow(ctx, `SELECT native_id::text,runtime_version,chunk_count,byte_count,manifest_hash FROM mira_agy_turns WHERE id=$1`, base).Scan(&c.NativeID, &c.Version, &c.Count, &c.Bytes, &c.Hash)
+			err = tx.QueryRow(ctx, `SELECT native_id::text,runtime_version,chunk_count,byte_count,manifest_hash,inherited FROM mira_agy_turns WHERE id=$1`, base).Scan(&c.NativeID, &c.Version, &c.Count, &c.Bytes, &c.Hash, &c.Fork)
 			if err != nil {
 				return err
 			}

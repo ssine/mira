@@ -26,6 +26,8 @@ import (
 
 const Version = "1.5.25"
 
+const disableAutoUpdate = "AGY_CLI_DISABLE_AUTO_UPDATE"
+
 //go:embed releases.json assets/*.mjs
 var files embed.FS
 
@@ -98,6 +100,7 @@ func (m *Manager) install(ctx context.Context) (string, string, error) {
 		}
 	}
 	check := exec.CommandContext(ctx, binary, "--version")
+	check.Env = append(check.Environ(), disableAutoUpdate+"=true")
 	procgroup.Configure(check)
 	out, e := check.Output()
 	if e != nil || strings.TrimSpace(string(out)) != Version {

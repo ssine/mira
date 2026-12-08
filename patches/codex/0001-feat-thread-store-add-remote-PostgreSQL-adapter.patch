@@ -1,4 +1,4 @@
-From e3edfdc143c18d5801ae02bc575f65b913b997e7 Mon Sep 17 00:00:00 2001
+From 29821318129c3193b364d99d8154bdd9d24fe738 Mon Sep 17 00:00:00 2001
 From: ssine <liu.siyao@qq.com>
 Date: Tue, 13 Oct 2026 18:24:39 +0800
 Subject: [PATCH] feat(thread-store): add Mira persistence and input
@@ -66,7 +66,7 @@ Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
  codex-rs/core/src/image_compaction.rs         |  157 +++
  codex-rs/core/src/image_compaction_tests.rs   |  117 ++
  codex-rs/core/src/lib.rs                      |    2 +
- codex-rs/core/src/responses_retry.rs          |  105 +-
+ codex-rs/core/src/responses_retry.rs          |  120 +-
  codex-rs/core/src/responses_retry_tests.rs    |   65 +
  codex-rs/core/src/session/async_compaction.rs |    9 +-
  codex-rs/core/src/session/handlers.rs         |   15 +
@@ -93,6 +93,7 @@ Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
  codex-rs/core/tests/responses_headers.rs      |    3 +
  codex-rs/core/tests/suite/client.rs           |    4 +
  .../core/tests/suite/client_websockets.rs     |    1 +
+ codex-rs/core/tests/suite/compact.rs          |   14 +-
  codex-rs/core/tests/suite/guardian_history.rs |    3 +
  .../core/tests/suite/mira_image_compaction.rs |  298 ++++
  .../tests/suite/mira_reasoning_recovery.rs    |  239 ++++
@@ -101,10 +102,12 @@ Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
  .../tests/suite/plaintext_agent_messages.rs   |  228 ++++
  .../core/tests/suite/plaintext_compaction.rs  |   97 ++
  codex-rs/core/tests/suite/rate_limit_retry.rs |  278 ++++
+ codex-rs/core/tests/suite/retry_after.rs      |   21 +-
  .../core/tests/suite/settings_constraints.rs  |    1 +
  ...uite__rate_limit_retry__http_429_wait.snap |    6 +
  .../suite/stream_error_allows_next_turn.rs    |    1 +
- .../core/tests/suite/stream_no_completed.rs   |    1 +
+ .../core/tests/suite/stream_no_completed.rs   |    7 +-
+ .../core/tests/suite/websocket_fallback.rs    |    8 +-
  codex-rs/features/src/lib.rs                  |    8 +
  codex-rs/http-client/src/error.rs             |   14 +
  codex-rs/login/src/auth_env_telemetry.rs      |    1 +
@@ -138,7 +141,7 @@ Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
  codex-rs/tui/src/chatwidget/protocol.rs       |    1 +
  .../generated/notification_registry.py        |    3 +
  .../src/openai_codex/generated/v2_all.py      |   41 +
- 132 files changed, 9075 insertions(+), 379 deletions(-)
+ 135 files changed, 9120 insertions(+), 398 deletions(-)
  create mode 100644 codex-rs/app-server-protocol/schema/json/v2/MiraThreadForkProgressNotification.json
  create mode 100644 codex-rs/app-server-protocol/schema/typescript/v2/MiraThreadForkProgressNotification.ts
  create mode 100644 codex-rs/app-server-protocol/schema/typescript/v2/MiraThreadResidencyCandidate.ts
@@ -19633,7 +19636,7 @@ index 12d65a0..6a10bd3 100644
  pub use codex_network_proxy::EnvironmentNetworkPolicy;
  pub use codex_network_proxy::NetworkDomainPermission;
 diff --git a/codex-rs/core/src/responses_retry.rs b/codex-rs/core/src/responses_retry.rs
-index d795969..afa58d0 100644
+index d795969..639481e 100644
 --- a/codex-rs/core/src/responses_retry.rs
 +++ b/codex-rs/core/src/responses_retry.rs
 @@ -1,7 +1,11 @@
@@ -19779,7 +19782,40 @@ index d795969..afa58d0 100644
  
      if turn_context
          .config
-@@ -198,13 +288,14 @@ fn log_retry(
+@@ -145,6 +235,12 @@ pub(crate) async fn handle_response_stream_error(
+ 
+     if retry_state.retries < max_retries {
+         retry_state.retries = retry_count;
++
++        // Use one clock sample so local backoff telemetry and the user-facing
++        // countdown retain the selected delay.
++        let now = Instant::now();
++        let retry_at = retry_after.map(RetryAfter::deadline).unwrap_or(now + delay);
++        let delay = retry_at.saturating_duration_since(now);
+         log_retry(request, turn_context, &err, retry_count, max_retries, delay);
+ 
+         // In release builds, hide the first websocket retry notification to reduce noisy
+@@ -157,15 +253,14 @@ pub(crate) async fn handle_response_stream_error(
+             // happening instead of staring at a seemingly frozen screen.
+             sess.notify_stream_error(
+                 turn_context,
+-                format!("Reconnecting... {retry_count}/{max_retries}"),
++                format!(
++                    "Reconnecting... {retry_count}/{max_retries} in {}s",
++                    delay.as_secs().max(1)
++                ),
+                 err,
+             )
+             .await;
+         }
+-        // Use one clock sample so local backoff telemetry retains the selected delay.
+-        let now = Instant::now();
+-        let retry_at = retry_after.map(RetryAfter::deadline).unwrap_or(now + delay);
+-        let delay = retry_at.saturating_duration_since(now);
+         codex_client::record_retry!(retry_count, delay, operation);
+         tokio::time::sleep_until(retry_at).await;
+         return Ok(());
+@@ -198,13 +293,14 @@ fn log_retry(
                  "stream disconnected - retrying sampling request ({retries}/{max_retries} in {delay:?})...",
              );
          }
@@ -21532,6 +21568,31 @@ index ae69634..f694e00 100755
      }
  }
  
+diff --git a/codex-rs/core/tests/suite/compact.rs b/codex-rs/core/tests/suite/compact.rs
+index 4b78fd2..de7acb2 100644
+--- a/codex-rs/core/tests/suite/compact.rs
++++ b/codex-rs/core/tests/suite/compact.rs
+@@ -3678,12 +3678,14 @@ async fn manual_remote_compact_advice_respects_retry_limit(max_retries: u64) {
+         }
+     }
+     assert_eq!(errors, vec![Some(CodexErrorInfo::ServerOverloaded)]);
+-    assert_eq!(
+-        reconnect_messages,
+-        (1..=max_retries)
+-            .map(|retry| format!("Reconnecting... {retry}/{max_retries}"))
+-            .collect::<Vec<_>>()
+-    );
++    assert_eq!(reconnect_messages.len(), max_retries as usize);
++    for (index, message) in reconnect_messages.iter().enumerate() {
++        let expected = format!("Reconnecting... {}/{} in ", index + 1, max_retries);
++        assert!(
++            message.starts_with(&expected),
++            "expected {expected:?}, got {message:?}"
++        );
++    }
+     let models = request_log
+         .requests()
+         .iter()
 diff --git a/codex-rs/core/tests/suite/guardian_history.rs b/codex-rs/core/tests/suite/guardian_history.rs
 index cf86b06..adb3ca8 100644
 --- a/codex-rs/core/tests/suite/guardian_history.rs
@@ -22825,6 +22886,40 @@ index 0000000..60270f1
 +    );
 +    Ok(())
 +}
+diff --git a/codex-rs/core/tests/suite/retry_after.rs b/codex-rs/core/tests/suite/retry_after.rs
+index c2b1d6c..ce2774d 100644
+--- a/codex-rs/core/tests/suite/retry_after.rs
++++ b/codex-rs/core/tests/suite/retry_after.rs
+@@ -563,14 +563,23 @@ async fn responses_http_overload_respects_retry_limits(
+     .expect("overload retries should finish the turn within 10 seconds");
+ 
+     assert_eq!(error_events, 1);
+-    let expected_messages = if retry_after.is_some() {
+-        (1..=stream_max_retries)
+-            .map(|retry| format!("Reconnecting... {retry}/{stream_max_retries}"))
+-            .collect::<Vec<_>>()
++    let expected_count = if retry_after.is_some() {
++        stream_max_retries as usize
+     } else {
+-        Vec::new()
++        0
+     };
+-    assert_eq!(reconnect_messages, expected_messages);
++    assert_eq!(reconnect_messages.len(), expected_count);
++    for (index, message) in reconnect_messages.iter().enumerate() {
++        let expected = format!(
++            "Reconnecting... {}/{} in ",
++            index + 1,
++            stream_max_retries
++        );
++        assert!(
++            message.starts_with(&expected),
++            "expected {expected:?}, got {message:?}"
++        );
++    }
+     let request_count = server
+         .received_requests()
+         .await
 diff --git a/codex-rs/core/tests/suite/settings_constraints.rs b/codex-rs/core/tests/suite/settings_constraints.rs
 index 5c8ba23..6196d07 100644
 --- a/codex-rs/core/tests/suite/settings_constraints.rs
@@ -22862,7 +22957,7 @@ index 033c291..c050dc4 100644
  
      let TestCodex { codex, .. } = test_codex()
 diff --git a/codex-rs/core/tests/suite/stream_no_completed.rs b/codex-rs/core/tests/suite/stream_no_completed.rs
-index 2bcef89..003798c 100644
+index 2bcef89..be132cc 100644
 --- a/codex-rs/core/tests/suite/stream_no_completed.rs
 +++ b/codex-rs/core/tests/suite/stream_no_completed.rs
 @@ -75,6 +75,7 @@ async fn retries_on_early_close() {
@@ -22873,6 +22968,38 @@ index 2bcef89..003798c 100644
      };
  
      let TestCodex { codex, .. } = test_codex()
+@@ -158,7 +159,11 @@ async fn connection_failure_pauses_retry_budget_until_provider_is_reachable() ->
+     else {
+         unreachable!("predicate guarantees a stream error event");
+     };
+-    assert_eq!(stream_error.message, "Reconnecting... 1/1");
++    assert!(
++        stream_error.message.starts_with("Reconnecting... 1/1 in "),
++        "unexpected stream error message: {}",
++        stream_error.message
++    );
+ 
+     let EventMsg::TurnComplete(completed) =
+         wait_for_event(&codex, |event| matches!(event, EventMsg::TurnComplete(_))).await
+diff --git a/codex-rs/core/tests/suite/websocket_fallback.rs b/codex-rs/core/tests/suite/websocket_fallback.rs
+index 2958ef0..0369e98 100644
+--- a/codex-rs/core/tests/suite/websocket_fallback.rs
++++ b/codex-rs/core/tests/suite/websocket_fallback.rs
+@@ -249,7 +249,13 @@ async fn websocket_fallback_hides_first_websocket_retry_stream_error() -> Result
+     } else {
+         vec!["Reconnecting... 2/2"]
+     };
+-    assert_eq!(stream_error_messages, expected_stream_errors);
++    assert_eq!(stream_error_messages.len(), expected_stream_errors.len());
++    for (message, expected) in stream_error_messages.iter().zip(expected_stream_errors) {
++        assert!(
++            message.starts_with(&format!("{expected} in ")),
++            "expected {expected:?}, got {message:?}"
++        );
++    }
+     assert_eq!(response_mock.requests().len(), 1);
+ 
+     Ok(())
 diff --git a/codex-rs/features/src/lib.rs b/codex-rs/features/src/lib.rs
 index 1620efc..6471adf 100644
 --- a/codex-rs/features/src/lib.rs

@@ -182,7 +182,10 @@ func (channel *Channel) ContinueRecoveredThread(ctx context.Context, store, thre
 			return nil, errors.New("自动恢复未收到确认，请检查对话后继续")
 		}
 	}
-	if _, err = call("initialize", map[string]any{"clientInfo": map[string]any{"name": "mira", "title": "Mira", "version": "1"}, "capabilities": map[string]any{"experimentalApi": true}}); err != nil {
+	if _, err = call("initialize", map[string]any{
+		"clientInfo":   map[string]any{"name": "codex-tui", "version": codexClientVersion(target)},
+		"capabilities": map[string]any{"experimentalApi": true, "requiredHumanApproval": true},
+	}); err != nil {
 		return err
 	}
 	if err = channel.forwardProxyClientMessage(ctx, client, []byte(`{"method":"initialized"}`)); err != nil {

@@ -256,6 +256,7 @@ func agyActiveMillis(start, end int64, intervals [][2]int64) int64 {
 type agyTurnMeta struct {
 	id          string
 	status      string
+	inherited   bool
 	startedAt   time.Time
 	resultAt    time.Time
 	finishedAt  time.Time
@@ -305,13 +306,13 @@ type agyMetrics struct {
 
 func (s *Server) agyComputeMetrics(ctx context.Context, sessionID, sessionModel string) (*agyMetrics, error) {
 	m := &agyMetrics{turns: map[string]*agyTurnMeta{}}
-	rows, err := s.pool.Query(ctx, `SELECT id::text,status,created_at FROM mira_agy_turns WHERE session_id=$1 ORDER BY created_at,id`, sessionID)
+	rows, err := s.pool.Query(ctx, `SELECT id::text,status,created_at,inherited FROM mira_agy_turns WHERE session_id=$1 ORDER BY created_at,id`, sessionID)
 	if err != nil {
 		return nil, err
 	}
 	for rows.Next() {
 		turn := &agyTurnMeta{}
-		if err = rows.Scan(&turn.id, &turn.status, &turn.startedAt); err != nil {
+		if err = rows.Scan(&turn.id, &turn.status, &turn.startedAt, &turn.inherited); err != nil {
 			rows.Close()
 			return nil, err
 		}
@@ -396,7 +397,9 @@ func (s *Server) agyComputeMetrics(ctx context.Context, sessionID, sessionModel 
 				usage = doc.Result.Usage
 			}
 			turn.totals.applyUsage(usage, model)
-			m.sessionTotals.applyUsage(usage, model)
+			if !turn.inherited {
+				m.sessionTotals.applyUsage(usage, model)
+			}
 		case "finished":
 			if !turn.hasFinish || createdAt.After(turn.finishedAt) {
 				turn.finishedAt = createdAt
@@ -421,35 +424,44 @@ func (s *Server) agyComputeMetrics(ctx context.Context, sessionID, sessionModel 
 			turn.totals.unpriced += missing
 			turn.totals.usagePartial = true
 			turn.totals.reasons = agyAppendUnique(turn.totals.reasons, "missing_request_usage")
-			m.sessionTotals.unpriced += missing
-			m.sessionTotals.usagePartial = true
-			m.sessionTotals.reasons = agyAppendUnique(m.sessionTotals.reasons, "missing_request_usage")
+			if !turn.inherited {
+				m.sessionTotals.unpriced += missing
+				m.sessionTotals.usagePartial = true
+				m.sessionTotals.reasons = agyAppendUnique(m.sessionTotals.reasons, "missing_request_usage")
+			}
 		}
 	}
 	return m, nil
 }
 
-func (s *Server) agyUsageFields(ctx context.Context, sessionID, sessionModel string) (map[string]any, error) {
+func (s *Server) agyUsageFields(ctx context.Context, sessionID, sessionModel string, forked bool) (map[string]any, error) {
 	m, err := s.agyComputeMetrics(ctx, sessionID, sessionModel)
 	if err != nil {
 		return nil, err
 	}
 	total := m.sessionTotals.tokenUsageMap()
+	est := m.sessionTotals.estimateMap()
+	scope := "antigravity_session"
+	if forked {
+		scope = "fork"
+		est["scope"] = "fork"
+	}
 	return map[string]any{
-		"costEstimate": m.sessionTotals.estimateMap(),
+		"costEstimate": est,
 		"tokenUsage":   total,
 		"tokenUsageSummary": map[string]any{
 			"total":             total,
 			"self":              total,
 			"includesSubagents": false,
-			"scope":             "antigravity_session",
+			"scope":             scope,
 		},
 	}, nil
 }
 
 func (s *Server) agyCosts(ctx context.Context, w http.ResponseWriter, r *http.Request, id string) error {
 	var sessionModel string
-	err := s.pool.QueryRow(ctx, `SELECT model FROM mira_agy_sessions WHERE id=$1`, id).Scan(&sessionModel)
+	var forked bool
+	err := s.pool.QueryRow(ctx, `SELECT model,forked_from_session_id IS NOT NULL FROM mira_agy_sessions WHERE id=$1`, id).Scan(&sessionModel, &forked)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return claudeError(404, "Antigravity session not found")
 	}
@@ -568,20 +580,28 @@ func (s *Server) agyCosts(ctx context.Context, w http.ResponseWriter, r *http.Re
 				}
 			}
 		}
-		estimates[tid] = est
+		if !turn.inherited {
+			estimates[tid] = est
+		}
 	}
 	total := m.sessionTotals.tokenUsageMap()
+	sessionEst := m.sessionTotals.estimateMap()
+	scope := "antigravity_session"
+	if forked {
+		scope = "fork"
+		sessionEst["scope"] = "fork"
+	}
 	return writeJSON(w, 200, map[string]any{
 		"generation":        1,
 		"turnCostEstimates": estimates,
 		"turnTimings":       timings,
-		"costEstimate":      m.sessionTotals.estimateMap(),
+		"costEstimate":      sessionEst,
 		"tokenUsage":        total,
 		"tokenUsageSummary": map[string]any{
 			"total":             total,
 			"self":              total,
 			"includesSubagents": false,
-			"scope":             "antigravity_session",
+			"scope":             scope,
 		},
 	})
 }

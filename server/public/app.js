@@ -5,7 +5,7 @@ import { MiraSocket, configureMiraTransport } from "./mira-socket.js";
 import { FileReader, FileWorkspace, fileActions, renderFileActions, runFileAction } from "/file-preview.js";
 import { FileLinks, defaultFileAction } from "/file-links.js";
 import { ClaudeRuntime, claudeHistoryAcknowledgementRequired, claudeTrace } from "/claude.js";
-import { summarizeSteps } from "/antigravity.js";
+import { antigravityTrace, summarizeSteps } from "/antigravity.js";
 import { conversationPageReader } from "/conversation-pages.js";
 import { FitAddon } from "/vendor/xterm-addon-fit.js";
 import { Terminal } from "/vendor/xterm.js";
@@ -610,7 +610,7 @@ function traceCard(key) {
 
 // The fields a Claude transcript card shows.
 function sameClaudeItem(left, right) {
-  return Boolean(left) && ["kind", "title", "body", "status", "turnId", "compactionSummary", "steerState", "questionId", "questionState", "completedAt", "turnElapsedMs", "turnCompletedAt"]
+  return Boolean(left) && ["kind", "title", "body", "status", "turnId", "compactionSummary", "steerState", "questionId", "questionState", "completedAt", "turnElapsedMs", "turnCompletedAt", "turnForkable"]
     .every(field => left[field] === right[field]) && left.image?.url === right.image?.url && left.image?.href === right.image?.href &&
     ["activity", "turnCostEstimate", "turnOutputRate"].every(field => left[field] === right[field] || JSON.stringify(left[field]) === JSON.stringify(right[field]));
 }
@@ -807,7 +807,7 @@ async function sendClaudeMessage(text, attachments, progress) {
     agent.draftProject = null; agent.projectOpen.set(projectForThread(thread).key, true);
     refreshAccountChoices(nodeAccountId); renderAgentThreads();
     updateReplyProgress(progress, { threadId: thread.threadId });
-    if (text.trim() && runtime.engine === "claude") agent.untitledNewThreadIds.add(thread.threadId);
+    if (text.trim() && isNativeEngine(runtime.engine)) agent.untitledNewThreadIds.add(thread.threadId);
   }
   const thread = currentAgentThread();
   let body = runtime.turnRequests.get(thread.sessionId);
@@ -933,6 +933,7 @@ function readableErrorMessage(value, depth = 0) {
   }
   if (typeof value !== "object" || Array.isArray(value)) return "";
   return readableErrorMessage(value.error, depth + 1) ||
+    readableErrorMessage(value.additionalDetails, depth + 1) ||
     readableErrorMessage(value.message, depth + 1) ||
     readableErrorMessage(value.detail, depth + 1);
 }
@@ -947,6 +948,23 @@ function renderReplyProgress() {
 function formatElapsed(ms) {
   const seconds = Math.max(0, Math.floor(ms / 1000));
   return seconds < 60 ? `${seconds} 秒` : `${Math.floor(seconds / 60)} 分 ${seconds % 60} 秒`;
+}
+
+function clearRetryCountdown(card) {
+  if (card?._retryTimer) {
+    clearInterval(card._retryTimer);
+    card._retryTimer = null;
+  }
+}
+
+function renderRetryCountdown(card, reason, retryAt) {
+  const render = () => {
+    const remaining = Math.max(0, Math.ceil((retryAt - Date.now()) / 1000));
+    setTraceBody(card, `原因：${reason}\n${remaining > 0 ? `将在 ${remaining} 秒后自动重试` : "正在重新连接…"}`, "system");
+  };
+  clearRetryCountdown(card);
+  render();
+  card._retryTimer = setInterval(render, 1000);
 }
 
 // Routine run phases use the composer edge and input placeholder, without an
@@ -3314,6 +3332,7 @@ function syncConversationSendUi() {
   $("#claudeContinue").disabled = running || child;
   $(".conversation-recovery-settings").classList.toggle("hidden", native);
   renderConversationModel();
+  for (const button of $("#conversationTrace").querySelectorAll(".trace-fork")) button.disabled = busy;
   for (const button of $("#conversationAttachments").querySelectorAll("button")) button.disabled = !("uploadCancel" in button.dataset) && (busy || composerDraftLoading);
   for (const button of $("#agentThreadList").querySelectorAll("button[data-thread-id]")) button.disabled = busy;
   for (const button of $("#agentThreadList").querySelectorAll("button[data-project-new]")) button.disabled = busy || !button.dataset.projectNode;
@@ -3748,6 +3767,27 @@ function createTraceCopyButton(card) {
   return button;
 }
 
+function createTraceForkButton(card) {
+  let template = createTraceForkButton.template;
+  if (!template) {
+    template = createTraceForkButton.template = element("button", "trace-fork");
+    template.type = "button";
+    template.hidden = true;
+    template.title = "从此轮结束位置分支新对话（仅分支对话上下文，不会回滚本地文件）";
+    template.setAttribute("aria-label", "从此轮结束位置分支新对话");
+    template.innerHTML = '<svg viewBox="0 0 16 16" aria-hidden="true"><circle cx="4.5" cy="3.75" r="1.5"></circle><circle cx="11.5" cy="3.75" r="1.5"></circle><circle cx="4.5" cy="12.25" r="1.5"></circle><path d="M4.5 5.25v5.5M11.5 5.25c0 2.5-1.5 3.25-4.5 3.25H4.5"></path></svg>';
+  }
+  const button = template.cloneNode(true);
+  button.addEventListener("click", (event) => {
+    event?.preventDefault();
+    event?.stopPropagation();
+    const turnId = card.dataset.turnId;
+    if (!turnId || !agent.threadId || button.disabled) return;
+    void forkConversation(agent.threadId, { lastTurnId: turnId });
+  });
+  return button;
+}
+
 function setTraceMetadata(card, options = {}) {
   const footer = card.querySelector(".trace-footer");
   if (!footer) return;
@@ -3755,6 +3795,7 @@ function setTraceMetadata(card, options = {}) {
   if (Object.hasOwn(options, "elapsedMs")) card._miraElapsedMs = options.elapsedMs;
   if (Object.hasOwn(options, "timingScope")) card._miraTimingScope = options.timingScope;
   if (Object.hasOwn(options, "elapsedApproximate")) card._miraElapsedApproximate = options.elapsedApproximate;
+  if (Object.hasOwn(options, "turnForkable")) card._miraTurnForkable = options.turnForkable;
   for (const field of ["turnCompletedAt", "turnElapsedMs", "turnElapsedApproximate", "turnCostEstimate", "turnOutputRate"]) {
     if (options[field] != null) card[`_mira${field[0].toUpperCase()}${field.slice(1)}`] = options[field];
   }
@@ -3775,12 +3816,17 @@ function setFooterText(node, text, title) {
 function refreshTurnFooters(turnIds = null) {
   const selected = turnIds == null ? null : turnIds instanceof Set ? turnIds : new Set([turnIds]);
   const turns = new Map();
+  const thread = currentAgentThread();
+  const activeTurnId = agent.activeTurns.get(agent.threadId);
+  const forkBusy = Boolean(agent.sendPromise || agent.forkPromise || agent.threadActionPromise);
   for (const card of $("#conversationTrace").querySelectorAll(".trace-card.assistant")) {
     const id = card.dataset.turnId;
     if (selected && !selected.has(id)) continue;
     setTraceMetadata(card);
     if (!id || !card.querySelector(".trace-body")._miraSource) {
       for (const part of ["elapsed", "rate", "cost"]) setFooterText(card.querySelector(`.trace-${part}`), "");
+      const fork = card.querySelector(".trace-fork");
+      if (fork) fork.hidden = true;
       continue;
     }
     if (!turns.has(id)) turns.set(id, []);
@@ -3790,6 +3836,8 @@ function refreshTurnFooters(turnIds = null) {
     const last = cards.at(-1);
     for (const card of cards) if (card !== last) {
       for (const part of ["elapsed", "rate", "cost"]) setFooterText(card.querySelector(`.trace-${part}`), "");
+      const fork = card.querySelector(".trace-fork");
+      if (fork) fork.hidden = true;
     }
     const stored = cards.findLast((card) => Number.isFinite(card._miraTurnElapsedMs));
     const legacy = cards.findLast((card) => card._miraTimingScope === "turn" && Number.isFinite(card._miraElapsedMs));
@@ -3800,6 +3848,7 @@ function refreshTurnFooters(turnIds = null) {
     const costEstimate = cards.findLast((card) => card._miraTurnCostEstimate)?._miraTurnCostEstimate;
     // Claude derives the rate from loaded events; Codex receives it with the cost.
     const outputRate = cards.findLast((card) => card._miraTurnOutputRate)?._miraTurnOutputRate ?? costEstimate?.outputRate;
+    const forkable = cards.findLast((card) => card._miraTurnForkable !== undefined)?._miraTurnForkable;
     // Retain the aggregate through a disconnect or a refresh before storage catches up.
     setTraceMetadata(last, { turnCompletedAt: completedAt, turnElapsedMs: elapsedMs,
       turnElapsedApproximate: approximate, ...(costEstimate ? { turnCostEstimate: costEstimate } : {}) });
@@ -3821,6 +3870,12 @@ function refreshTurnFooters(turnIds = null) {
     const clock = last.querySelector(".trace-completed");
     if (clock.hidden && traceClock(completedAt)) {
       setFooterText(clock, traceClock(completedAt), "本轮结束时间（历史未记录单条消息时间）");
+    }
+    const fork = last.querySelector(".trace-fork");
+    if (fork) {
+      const canFork = Boolean(agent.threadId && id && (finished || forkable === true) && forkable !== false && !thread?.subpath && activeTurnId !== id);
+      fork.hidden = !canFork;
+      fork.disabled = forkBusy;
     }
   }
 }
@@ -4185,7 +4240,7 @@ function upsertTrace(key, kind, title, body = undefined, status = "", options = 
       card.append(details);
     } else if (kind === "assistant") {
       const footer = element("footer", "trace-footer");
-      footer.append(element("span", "trace-completed"), element("span", "trace-elapsed"), element("span", "trace-rate"), element("span", "trace-cost"), copy);
+      footer.append(element("span", "trace-completed"), element("span", "trace-elapsed"), element("span", "trace-rate"), element("span", "trace-cost"), copy, createTraceForkButton(card));
       for (const value of [...footer.children].slice(0, 4)) value.hidden = true;
       card.append(element("div", "trace-body"), footer);
     } else if (["compaction", "recovery"].includes(kind)) {
@@ -4847,6 +4902,7 @@ function transcriptTraceOptions(item) {
     transcriptKey: item.key, sourceContext: { cwd: "", ...item.sourceContext, sourceThreadId: agent.threadId, sourceTurnId: item.turnId }, toolDetail: item.toolDetail, compactionSummary: item.compactionSummary ?? "",
     completedAt: item.completedAt, elapsedMs: item.elapsedMs, timingScope: item.timingScope,
     elapsedApproximate: item.elapsedApproximate,
+    ...(item.turnForkable !== undefined ? { turnForkable: item.turnForkable } : {}),
     ...(Number.isFinite(item.turnElapsedMs) || item.turnCompletedAt || item.turnCostEstimate || item.turnOutputRate ? {
       turnCompletedAt: item.turnCompletedAt, turnElapsedMs: item.turnElapsedMs,
       turnElapsedApproximate: item.turnElapsedApproximate, turnCostEstimate: item.turnCostEstimate,
@@ -5563,7 +5619,10 @@ function handleAgentNotification(message) {
       method === "item/completed" || /Delta$|\/delta$/.test(method) && (params.delta || params.message))) {
     const turnId = params.turn?.id ?? params.turnId ?? agent.activeTurns.get(agent.threadId);
     for (const card of $("#conversationTrace").querySelectorAll('[data-transient-retry="true"]')) {
-      if (!card.dataset.turnId || card.dataset.turnId === turnId) card.remove();
+      if (!card.dataset.turnId || card.dataset.turnId === turnId) {
+        clearRetryCountdown(card);
+        card.remove();
+      }
     }
   }
   if (method === "mira/account/contextIncompatible") {
@@ -5670,9 +5729,17 @@ function handleAgentNotification(message) {
       if (threadId === agent.threadId) {
         const turnId = params.turnId ?? agent.activeTurns.get(threadId);
         if (agent.turnTimings.get(turnId)?.completedAt) return;
-        const card = upsertTrace(`retry-${turnId ?? "current"}`, "system", "正在重试",
-          readableErrorMessage(params.error ?? params.message) || "连接暂时中断，Codex 正在重试。", "", { turnId });
+        const error = params.error ?? {};
+        const reason = readableErrorMessage(error) || readableErrorMessage(params.message) || "连接暂时中断，Codex 正在重试。";
+        const retry = `${error.message ?? ""}\n${error.additionalDetails ?? ""}`.match(/(?:in|after)\s+(\d+(?:\.\d+)?)\s*s/i);
+        const retryAt = retry ? Date.now() + Math.ceil(Number(retry[1])) * 1000 : 0;
+        const card = upsertTrace(`retry-${turnId ?? "current"}`, "system", "正在重试", reason, "", { turnId });
         card.dataset.transientRetry = "true";
+        if (retryAt) renderRetryCountdown(card, reason, retryAt);
+        else {
+          clearRetryCountdown(card);
+          setTraceBody(card, `${reason}\n等待服务端指示…`, "system");
+        }
       }
       return; // A recoverable transport warning is not a failed turn.
     }
@@ -6502,10 +6569,10 @@ function installThreadListMenu() {
 function openThreadMenu(threadId, anchor, point = null) {
   if (!threadId) return;
   agent.menuThreadId = threadId;
+  const thread = agent.threads.find(t => t.threadId === threadId);
   const native = isNativeEngine(engineOf(threadId));
-  for (const id of ["threadFork", "threadDelete"]) $("#"+id).classList.toggle("hidden", native);
-  for (const id of ["threadArchive", "threadRename", "threadRegenerateTitle"]) $("#"+id).classList.toggle("hidden", !!agent.threads.find(t => t.threadId === threadId)?.subpath);
-  if (engineOf(threadId) === "antigravity") $("#threadRegenerateTitle").classList.add("hidden");
+  $("#threadDelete").classList.toggle("hidden", native);
+  for (const id of ["threadFork", "threadArchive", "threadRename", "threadRegenerateTitle"]) $("#"+id).classList.toggle("hidden", !!thread?.subpath);
   syncTitleMenu();
   const menu = $("#threadOptionsMenu");
   $("#threadOpenWindow").href = `/?thread=${encodeURIComponent(threadId)}`;
@@ -6599,7 +6666,7 @@ function syncTitleMenu() {
 async function regenerateThreadTitle(threadId, { automatic = false, firstMessage = "" } = {}) {
   if (!threadId || agent.titleJobs.has(threadId)) return;
   const job = { controller: new AbortController(), saving: false };
-  const deadline = setTimeout(() => job.controller.abort(new Error("生成标题超时，原标题已保留，请重试。")), 90_000);
+  const deadline = setTimeout(() => job.controller.abort(new Error("生成标题超时，原标题已保留，请重试。")), 35_000);
   agent.titleJobs.set(threadId, job);
   renderAgentThreads();
   syncTitleMenu();
@@ -6615,8 +6682,8 @@ async function regenerateThreadTitle(threadId, { automatic = false, firstMessage
       await new Promise(resolve => setTimeout(resolve, 300));
       signal.throwIfAborted();
     }
-    if (source.engine === "claude") {
-      await regenerateClaudeTitle(threadId, source, job, { automatic, firstMessage });
+    if (isNativeEngine(source.engine)) {
+      await regenerateNativeTitle(threadId, source, job, { automatic, firstMessage });
       return;
     }
     if (automatic && source.name) return;
@@ -6637,7 +6704,7 @@ async function regenerateThreadTitle(threadId, { automatic = false, firstMessage
         cursor = transcript.nextCursor;
       } while (cursor && messages.length < 8);
     }
-    const prompt = titlePrompt(messages);
+    const prompt = titlePrompt(messages, { automatic });
     const title = await generateThreadTitle({ node, cwd: source.cwd, prompt, signal });
     signal.throwIfAborted();
     job.saving = true;
@@ -6662,41 +6729,66 @@ async function regenerateThreadTitle(threadId, { automatic = false, firstMessage
   }
 }
 
-// Claude titles use a one-shot, tool-free native request on the conversation's
-// Node and account. The saved title is compared, so a rename made meanwhile wins.
-async function regenerateClaudeTitle(threadId, source, job, { automatic, firstMessage }) {
+// Native (Claude and Antigravity) titles use a one-shot, tool-free request on
+// the conversation's Node and account. The saved title is compared, so a rename
+// made meanwhile wins.
+async function regenerateNativeTitle(threadId, source, job, { automatic, firstMessage }) {
   const signal = job.controller.signal;
+  const engine = source.engine;
   let messages = automatic ? [{ kind: "user", body: firstMessage }] : [];
   if (!automatic) {
     let rows = [], before = 0;
+    const project = engine === "antigravity" ? antigravityTrace : claudeTrace;
     for (let page = 0; page < 6 && messages.length < 8; page++) {
-      const query = new URLSearchParams({ view: "transcript", scope: "root", before: String(before) });
-      const result = await api(`/v1/claude/sessions/${encodeURIComponent(source.sessionId)}/events?${query}`, { signal });
+      const query = engine === "antigravity"
+        ? new URLSearchParams({ before: String(before) })
+        : new URLSearchParams({ view: "transcript", scope: "root", before: String(before) });
+      const result = await api(`/v1/${engine}/sessions/${encodeURIComponent(source.sessionId)}/events?${query}`, { signal });
       rows = [...result.data, ...rows];
-      messages = titleMessages(claudeTrace(rows).trace);
+      messages = titleMessages(project(rows).trace);
       if (result.more === false || !result.earliest) break;
       before = result.earliest;
     }
   }
   const prompt = titlePrompt(messages);
   const nodeId = source.runtimeNodeId || source.sourceNodeId;
-  const request = model => api(`/v1/claude/runtimes/${nodeId}/title`, { method: "POST", signal,
+  if (!automatic) {
+    await nativeRuntime(engine).prepare(nodeId);
+    signal.throwIfAborted();
+  }
+  const request = model => api(`/v1/${engine}/runtimes/${nodeId}/title`, { method: "POST", signal,
     body: JSON.stringify({ nodeAccountId: source.nodeAccountId || "", prompt, model }) });
-  // A small model first; accounts or gateways without it use the conversation's model.
+  // A small/fast model first; accounts or gateways without it use the conversation's model.
   let result;
-  try { result = await request("haiku"); }
-  catch (error) { signal.throwIfAborted(); result = await request(source.model || ""); }
+  if (engine === "antigravity") {
+    try { result = await request(""); }
+    catch (error) {
+      signal.throwIfAborted();
+      if (!source.model || error.status === 409) throw error;
+      result = await request(source.model);
+    }
+  } else {
+    try { result = await request("haiku"); }
+    catch (error) { signal.throwIfAborted(); result = await request(source.model || ""); }
+  }
   const title = parseGeneratedTitle(String(result.text || "").replace(/^\s*```(?:json)?\s*|\s*```\s*$/g, "").trim());
   signal.throwIfAborted();
   job.saving = true;
   syncTitleMenu();
-  await api(`/v1/claude/sessions/${encodeURIComponent(source.sessionId)}`, { method: "PATCH",
+  await api(`/v1/${engine}/sessions/${encodeURIComponent(source.sessionId)}`, { method: "PATCH",
     body: JSON.stringify({ title, expectedTitle: source.title ?? "" }) });
   const summary = await readConversation(threadId);
   acceptClaudeSummary(summary);
   if (agent.threadId === threadId) setConversationTitle(summary.title);
   threadMetadataChannel?.postMessage({ threadId });
   if (!automatic) toast("标题已更新");
+}
+
+function codexSupportsTurnFork(version) {
+  const match = String(version || "").match(/(\d+)\.(\d+)\.(\d+)/);
+  if (!match) return true;
+  const [major, minor] = [Number(match[1]), Number(match[2])];
+  return major > 0 || minor >= 170;
 }
 
 async function forkWithNode(node, params, onProgress = () => {}) {
@@ -6712,6 +6804,9 @@ async function forkWithNode(node, params, onProgress = () => {}) {
       if (!node) throw new Error("所选账号已不可用");
       if (node.status !== "online") throw new Error("运行机器已离线，请连接后重试。");
     }
+  }
+  if (params.lastTurnId && node.reportedAppServer?.codexVersion && !codexSupportsTurnFork(node.reportedAppServer.codexVersion)) {
+    throw new Error(`该节点的 Codex 版本（${node.reportedAppServer.codexVersion}）暂不支持从指定轮次分支，请升级到 0.170.0 及以上版本，或使用对话菜单中的整段分支。`);
   }
   // A separate connection keeps the current conversation and its live stream intact.
   const scheme = location.protocol === "https:" ? "wss:" : "ws:";
@@ -6752,15 +6847,19 @@ async function forkWithNode(node, params, onProgress = () => {}) {
   } finally { socket.close(); }
 }
 
-async function forkThreadFromMenu() {
-  if (agent.sendPromise || agent.forkPromise || agent.threadActionPromise) return;
+function forkThreadFromMenu() {
   const sourceId = agent.menuThreadId;
-  const epoch = agent.selectionEpoch;
   $("#threadOptionsMenu").hidePopover();
+  return forkConversation(sourceId);
+}
+
+async function forkConversation(sourceId, { lastTurnId = null } = {}) {
+  if (!sourceId || agent.sendPromise || agent.forkPromise || agent.threadActionPromise) return;
+  const epoch = agent.selectionEpoch;
   setConversationNotice();
   const progressBox = $("#forkProgress"), progressText = $("#forkProgressText"), progressBar = $("#forkProgressBar"), cancelButton = $("#forkProgressCancel");
   progressBox.classList.remove("hidden"); progressBar.removeAttribute("value");
-  progressText.textContent = "正在读取原会话、准备分支…";
+  progressText.textContent = lastTurnId ? "正在从此轮结束位置创建分支…" : "正在读取原会话、准备分支…";
   cancelButton.hidden = true;
   let latestProgress = null, cancelled = false, cancelling = false;
   const updateProgress = (progress) => {
@@ -6788,16 +6887,50 @@ async function forkThreadFromMenu() {
     finally { cancelling = false; cancelButton.disabled = false; }
   };
   const operation = (async () => {
-    const source = await api(`/v1/codex/threads/${encodeURIComponent(sourceId)}?storeId=personal`);
+    let engine = agent.threads.find(t => t.threadId === sourceId)?.engine;
+    let source = null;
+    if (!engine) {
+      source = await readConversation(sourceId);
+      engine = source.engine || "codex";
+    }
+    if (isNativeEngine(engine)) {
+      const requestKey = JSON.stringify([engine, sourceId, lastTurnId || ""]);
+      let request = agent.forkRequests.get(requestKey);
+      if (!request) {
+        request = { requestId: crypto.randomUUID(), ...(lastTurnId ? { lastTurnId } : {}) };
+        agent.forkRequests.set(requestKey, request);
+      }
+      let result;
+      try {
+        result = await api(`/v1/${engine}/sessions/${encodeURIComponent(sourceId)}/fork`, {
+          method: "POST", body: JSON.stringify(request),
+        });
+      } catch (error) {
+        if (error.status >= 400 && error.status < 500) agent.forkRequests.delete(requestKey);
+        throw error;
+      }
+      agent.forkRequests.delete(requestKey);
+      progressText.textContent = "分支已创建，正在打开…";
+      await loadAgentThreads();
+      if (agent.selectionEpoch === epoch && document.body.dataset.view === "agentView") await resumeAgentThread(result.sessionId);
+      else toast("分支已创建，可在项目下打开。");
+      return;
+    }
+    source ??= await api(`/v1/codex/threads/${encodeURIComponent(sourceId)}?storeId=personal`);
     const nodeId = source.runtimeNodeId || source.sourceNodeId;
     if (!nodeId) throw new Error("请先为该对话选择运行机器，再创建分支。");
     const node = accountNode(await api(`/v1/nodes/${nodeId}`), source.nodeAccountId ?? "");
     if (!node || node.capabilities?.appServer !== true) throw new Error("该机器不能运行 Codex，请先选择兼容的运行机器。");
-    let request = agent.forkRequests.get(sourceId);
+    if (lastTurnId && node.reportedAppServer?.status === "running" && node.reportedAppServer?.codexVersion && !codexSupportsTurnFork(node.reportedAppServer.codexVersion)) {
+      throw new Error(`该节点的 Codex 版本（${node.reportedAppServer.codexVersion}）暂不支持从指定轮次分支，请升级到 0.170.0 及以上版本，或使用对话菜单中的整段分支。`);
+    }
+    const requestKey = lastTurnId ? JSON.stringify(["codex", sourceId, lastTurnId]) : sourceId;
+    let request = agent.forkRequests.get(requestKey);
     if (!request) {
       request = { threadId: sourceId, excludeTurns: true, deferGoalContinuation: true, miraRequestId: crypto.randomUUID(),
-        approvalPolicy: "never", sandbox: "danger-full-access", ...(source.cwd ? { cwd: source.cwd } : {}) };
-      agent.forkRequests.set(sourceId, request);
+        approvalPolicy: "never", sandbox: "danger-full-access", threadSource: "user", ...(source.cwd ? { cwd: source.cwd } : {}),
+        ...(lastTurnId ? { lastTurnId } : {}) };
+      agent.forkRequests.set(requestKey, request);
     }
     let result;
     try { result = await forkWithNode(node, request, updateProgress); }
@@ -6806,7 +6939,7 @@ async function forkThreadFromMenu() {
         const path = `/v1/codex/threads/${encodeURIComponent(latestProgress.threadId)}?storeId=personal`;
         const partial = await api(path);
         await api(path, { method: "DELETE", body: JSON.stringify({ generation: partial.generation, itemCount: partial.itemCount, operationId: crypto.randomUUID() }) });
-        agent.forkRequests.delete(sourceId);
+        agent.forkRequests.delete(requestKey);
         throw new Error("分支复制已取消。");
       }
       throw error;
@@ -6823,7 +6956,7 @@ async function forkThreadFromMenu() {
       method: "POST", body: titleRequest,
     });
     agent.forkTitleRequests.delete(request.miraRequestId);
-    agent.forkRequests.delete(sourceId);
+    agent.forkRequests.delete(requestKey);
     await loadAgentThreads();
     const created = agent.threads.find((thread) => thread.threadId === result.thread.id);
     if (created && !created.runtimeNodeId) created.runtimeNodeId = nodeId;
@@ -7931,6 +8064,7 @@ async function sendAgentMessage(text, attachments = [], progress = null) {
     let params = {
       approvalPolicy: "never",
       sandbox: "danger-full-access",
+      threadSource: "user",
       ...(requestedModel ? { model: requestedModel } : {}),
       ...(requestedTier !== undefined ? { serviceTier: requestedTier } : {}),
       ...(requestedEffort ? { config: { model_reasoning_effort: requestedEffort } } : {}),
@@ -8007,6 +8141,7 @@ async function sendAgentMessage(text, attachments = [], progress = null) {
       threadId: turnThreadId,
       input: prepared.inputs,
       approvalPolicy: "never",
+      turnTrigger: "user",
       ...(requestedModel ? { model: requestedModel } : {}),
       ...(requestedTier !== undefined ? { serviceTier: requestedTier } : {}),
       ...(requestedEffort ? { effort: requestedEffort } : {}),

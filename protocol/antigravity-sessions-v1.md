@@ -8,9 +8,15 @@ Mira Server 的 PostgreSQL 保存 Antigravity 托管会话的有序事件和原�
 
 桌面 Node 上报 `antigravityRuntimeV1`。首次准备时，Node 下载固定的 Google Antigravity CLI 1.5.25，校验发行文件 SHA-512，并检查运行时版本。执行机需要支持 `node:sqlite` 在线备份的 Node.js 22.16 或更高版本。可用 `MIRA_NODE_AGY_NODE` 指向 Node.js，用 `MIRA_NODE_AGY_BINARY` 指向已安装的同版 AGY 绝对路径。账号可选择 Google 托管出口配置档。[官方认证说明](https://antigravity.google/docs/install/?tab=cli)
 
+Mira 启动 AGY 时设置 `AGY_CLI_DISABLE_AUTO_UPDATE=true`。这样查询额度的 `agy usage --json` 也会跳过后台更新，托管版本随 Mira 发布升级。
+
 Mira 为登录及执行设置 `AGY_CLI_FORCE_FILE_TOKEN_STORAGE=1`。每个 Google 账号保留自己的 `antigravity-oauth-token`。登录成功后，Node 只从临时目录取走该文件。每个会话、模型探测和额度查询各用独立的原生目录，支持同时使用同一账号。短时文件锁保护账号令牌的比较与原子替换。worker 在运行期间同步原生刷新结果，结束时再次核对，旧副本不能覆盖已轮换的刷新令牌。已过期令牌的启动刷新通过账号专属锁协调。退出账号删除本地托管令牌。
 
-共用对话页使用 ACP 协商的模型选项，可发送附件、查看工具活动与编辑、回答问题、在运行中追加输入或中断，再从另一浏览器打开。工具默认获准执行。Node 收到 ACP `session/request_permission` 时选择 `allow_once`，或使用可用的 `allow_always`，将原始请求和自动答复保存为 `permission` 事件后回复原生进程。`elicitation/create` 继续显示问答表单，等待用户输入。历史权限问答仍可回放。项目规则由原生 AGY 加载，Mira 的 Node 指令及 CLI 路径写入本轮私有 `GEMINI.md`。stdio MCP 适配器使用本轮的回环地址和临时凭据调用共享设备工具，Mira Node 身份留在父 worker。命令行可以使用 `mira conversation search <关键词> --engine antigravity` 和 `mira conversation read <会话 ID>`。[Google ACP 文档](https://antigravity.google/docs/ide/extensions/acp/)
+共用对话页使用 ACP 协商的模型选项，可发送附件、查看工具活动与编辑、回答问题、在运行中追加输入或中断，再从另一浏览器打开。工具默认获准执行。Node 收到 ACP `session/request_permission` 时选择 `allow_once`，或使用可用的 `allow_always`，将原始请求和自动答复保存为 `permission` 事件后回复原生进程。`elicitation/create` 继续显示问答表单，等待用户输入。历史权限问答仍可回放。项目规则由原生 AGY 加载，Mira 的 Node 指令及 CLI 路径写入本轮私有 `GEMINI.md`。stdio MCP 适配器使用本轮的回环地址和临时凭据调用共享设备工具，Mira Node 身份留在父 worker。命令行可以使用 `mira conversation search <关键词> --engine antigravity` 和 `mira conversation read <会话 ID>`。
+
+- **标题**：上报 `antigravityTitleV1` 的 Node 接受管理员 `POST /v1/antigravity/runtimes/{nodeId}/title` `{nodeAccountId,prompt,model?}`（`prompt` 不超过 64 KiB），在空临时目录内禁用全部工具权限运行一次无状态 ACP 请求，优先选用可用 Flash 模型与低思考档，返回 `{text}`。新建会话发出首条消息时自动生成标题，菜单支持重新生成；`PATCH /v1/antigravity/sessions/{id}` 支持 `expectedTitle` 并发比对（冲突返回 409），避免覆盖用户同时进行的手动重命名。
+- **上下文压缩**：`agy 1.5.25` 触发自动压缩或手动 `/compact` 时会将检查点写入会话 SQLite `steps`（`step_type = 23`）。worker 在恢复后跳过历史步骤索引，于运行期间和轮次结束时捕获本轮新增检查点并持久化 `compaction` 事件（含触发方式、压缩前 token 及摘要），Web 与 CLI 读取投影结合后续 `usage_update` 展示压缩前后 token 及可折叠摘要。[Google ACP 文档](https://antigravity.google/docs/ide/extensions/acp/)
+- **分支（整段或任意轮次结束位置）**：管理员 `POST /v1/antigravity/sessions/{id}/fork` `{requestId,lastTurnId?}`（按 `requestId` 幂等，参数不一致返回 409）从 `lastTurnId`（缺省取 `saved_turn`）沿 `base_turn` 因果链克隆已完成/已中断轮次的快照分块、事件和消息索引到独立新会话，并标记克隆轮次 `inherited = true`、记录 `forked_from_session_id`/`forked_from_turn_id` 且自动编号标题。后续首轮请求 `GET /v1/antigravity/storage/{turn}/base` 会得到 `fork: true`，worker 恢复快照后调用 ACP `session/fork` 生成独立原生会话 ID，并在打包新快照前清理旧 `base.nativeId` 文件。继承轮次不计入分支会话的总费用与用量统计（`scope: "fork"`）。
 
 ## 存储与恢复
 

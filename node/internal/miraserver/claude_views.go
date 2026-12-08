@@ -191,7 +191,12 @@ func (server *Server) claudeUsage(ctx context.Context, s claudeSession, live *cl
 	if live != nil {
 		estimate = claudeLiveEstimate(amount, partial)
 	}
-	return map[string]any{"costEstimate": estimate, "tokenUsage": total, "tokenUsageSummary": map[string]any{"total": total, "self": self, "includesSubagents": true, "scope": "claude_session"}}, err
+	scope := "claude_session"
+	if s.ForkedFromSessionID != nil {
+		scope = "fork"
+		estimate["scope"] = "fork"
+	}
+	return map[string]any{"costEstimate": estimate, "tokenUsage": total, "tokenUsageSummary": map[string]any{"total": total, "self": self, "includesSubagents": true, "scope": scope}}, err
 }
 
 // claudeLatestProse is the newest main-transcript assistant event with prose,
@@ -229,6 +234,12 @@ func (server *Server) claudeSummary(ctx context.Context, s claudeSession) (map[s
 	result["createdAt"] = s.CreatedAt
 	result["persistence"] = s.Persistence
 	result["historyAcknowledgementRequired"] = s.HistoryAcknowledgementRequired
+	if s.ForkedFromSessionID != nil {
+		result["forkedFromSessionId"] = s.ForkedFromSessionID
+	}
+	if s.ForkedFromTurnID != nil {
+		result["forkedFromTurnId"] = s.ForkedFromTurnID
+	}
 	result["listRoot"] = true
 	var count, seq, latest, read int64
 	var lastTurn *string
@@ -281,7 +292,7 @@ func (server *Server) claudeChild(ctx context.Context, id string) (map[string]an
 	var s claudeSession
 	err := server.pool.QueryRow(ctx, `SELECT t.session_id::text,t.subpath,t.started_at,t.updated_at,`+claudeSessionColumnsQualified+`
  FROM mira_claude_transcripts t JOIN mira_claude_sessions s USING(session_id) WHERE t.thread_id=$1 AND t.subpath<>''`, id).Scan(
-		&sessionID, &subpath, &started, &updated, &s.ID, &s.NodeID, &s.Cwd, &s.Title, &s.Model, &s.Effort, &s.Archived, &s.Revision, &s.ActiveTurn, &s.Persistence, &s.CreatedAt, &s.UpdatedAt, &s.AccountID)
+		&sessionID, &subpath, &started, &updated, &s.ID, &s.NodeID, &s.Cwd, &s.Title, &s.Model, &s.Effort, &s.Archived, &s.Revision, &s.ActiveTurn, &s.Persistence, &s.CreatedAt, &s.UpdatedAt, &s.AccountID, &s.ForkedFromSessionID, &s.ForkedFromTurnID)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, claudeError(404, "Claude conversation not found")
 	}

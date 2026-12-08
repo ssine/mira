@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"strings"
 	"time"
 
@@ -34,6 +35,23 @@ func (s *Service) readAntigravityItems(ctx context.Context, id string, after int
 	batchSize := limit + 1
 	cursor := after
 	items := []conversationItem{}
+	type compactionRef struct {
+		index     int
+		trigger   string
+		preTokens int64
+		seq       int64
+	}
+	var pendingPost []compactionRef
+	hydrateCompactions := func() {
+		for _, ref := range pendingPost {
+			if ref.index < len(items) {
+				if post := s.antigravityNextUsedTokens(ctx, id, ref.seq); post > 0 {
+					items[ref.index].Text = antigravityCompactionText(ref.trigger, ref.preTokens, post)
+				}
+			}
+		}
+		pendingPost = nil
+	}
 	// Match on raw JSON text and unmarshal in Go so escaped NUL (\u0000) in tool
 	// payloads never triggers PostgreSQL SQLSTATE 22P05 during ->/->> access.
 	// Loop across SQL batches whenever Go skips a false-positive regex match so
@@ -45,6 +63,7 @@ func (s *Service) readAntigravityItems(ctx context.Context, id string, after int
  UNION ALL SELECT seq,'raw','',created_at,payload::text
  FROM mira_agy_events WHERE session_id=$1::text::uuid AND seq>$2
   AND (payload::text ~ '"sessionUpdate"[[:space:]]*:[[:space:]]*"(tool_call|tool_call_update)"'
+    OR payload::text ~ '"type"[[:space:]]*:[[:space:]]*"compaction"'
     OR payload::text ~ '"type"[[:space:]]*:[[:space:]]*"finished"' AND payload::text ~ '"error"[[:space:]]*:[[:space:]]*"[^"]')
  ) z(seq,role,body,created_at,raw_payload) ORDER BY seq, (role = 'raw') LIMIT $3`, id, cursor, batchSize)
 		if err != nil {
@@ -67,9 +86,13 @@ func (s *Service) readAntigravityItems(ctx context.Context, id string, after int
 			item.RecordedAt = optionalTime(&at)
 			if item.Kind == "raw" {
 				var doc struct {
-					Type   string `json:"type"`
-					Error  string `json:"error"`
-					Update *struct {
+					Type       string `json:"type"`
+					Error      string `json:"error"`
+					Trigger    string `json:"trigger"`
+					PreTokens  int64  `json:"preTokens"`
+					PostTokens int64  `json:"postTokens"`
+					Summary    string `json:"summary"`
+					Update     *struct {
 						SessionUpdate string          `json:"sessionUpdate"`
 						ToolCallID    string          `json:"toolCallId"`
 						Title         string          `json:"title"`
@@ -85,6 +108,13 @@ func (s *Service) readAntigravityItems(ctx context.Context, id string, after int
 				if doc.Type == "finished" && doc.Error != "" {
 					item.Kind = "error"
 					item.Text = strings.ReplaceAll(doc.Error, "\x00", "")
+			} else if doc.Type == "compaction" {
+					item.Kind = "compaction"
+					item.Text = antigravityCompactionText(doc.Trigger, doc.PreTokens, doc.PostTokens)
+					item.Summary = strings.ReplaceAll(doc.Summary, "\x00", "")
+					if doc.PostTokens <= 0 {
+						pendingPost = append(pendingPost, compactionRef{index: len(items), trigger: doc.Trigger, preTokens: doc.PreTokens, seq: item.Seq})
+					}
 				} else if doc.Update != nil && (doc.Update.SessionUpdate == "tool_call" || doc.Update.SessionUpdate == "tool_call_update") {
 					item.Kind = "tool"
 					decodeField := func(raw json.RawMessage) string {
@@ -113,12 +143,14 @@ func (s *Service) readAntigravityItems(ctx context.Context, id string, after int
 			}
 			if len(items) == limit {
 				rows.Close()
+				hydrateCompactions()
 				return items, &items[len(items)-1].Seq, nil
 			}
 			items = append(items, item)
 		}
 		err = rows.Err()
 		rows.Close()
+		hydrateCompactions()
 		if err != nil {
 			return nil, nil, err
 		}
@@ -248,4 +280,54 @@ func (s *Service) GetAntigravityTimeline(ctx context.Context, id string) (Result
 		return Result{}, err
 	}
 	return Result{Status: 200, Body: map[string]any{"engine": "antigravity", "rootThreadId": id, "lanes": []timelineLane{lane}, "delta": false, "partial": false, "truncated": false}}, nil
+}
+
+func antigravityCompactionText(trigger string, preTokens, postTokens int64) string {
+	prefix := "较早的上下文已自动压缩"
+	if trigger == "manual" {
+		prefix = "较早的上下文已压缩"
+	}
+	switch {
+	case preTokens > 0 && postTokens > 0:
+		return fmt.Sprintf("%s（%s → %s tokens）。", prefix, groupedInteger(preTokens), groupedInteger(postTokens))
+	case preTokens > 0:
+		return fmt.Sprintf("%s（压缩前 %s tokens）。", prefix, groupedInteger(preTokens))
+	default:
+		return prefix + "。"
+	}
+}
+
+func (s *Service) antigravityNextUsedTokens(ctx context.Context, id string, afterSeq int64) int64 {
+	rows, err := s.pool.Query(ctx, `SELECT payload::text FROM mira_agy_events
+ WHERE session_id=$1::text::uuid AND seq>$2
+  AND (payload::text ~ '"sessionUpdate"[[:space:]]*:[[:space:]]*"usage_update"'
+    OR payload::text ~ '"type"[[:space:]]*:[[:space:]]*"compaction"')
+ ORDER BY seq LIMIT 8`, id, afterSeq)
+	if err != nil {
+		return 0
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var raw string
+		if rows.Scan(&raw) != nil {
+			return 0
+		}
+		var doc struct {
+			Type   string `json:"type"`
+			Update *struct {
+				SessionUpdate string `json:"sessionUpdate"`
+				Used          int64  `json:"used"`
+			} `json:"update"`
+		}
+		if json.Unmarshal([]byte(raw), &doc) != nil {
+			continue
+		}
+		if doc.Type == "compaction" {
+			return 0
+		}
+		if doc.Update != nil && doc.Update.SessionUpdate == "usage_update" && doc.Update.Used > 0 {
+			return doc.Update.Used
+		}
+	}
+	return 0
 }

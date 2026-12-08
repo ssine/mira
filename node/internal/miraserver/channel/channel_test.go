@@ -419,7 +419,9 @@ func TestAppServerProxyInjectsPolicyAndTools(t *testing.T) {
 	if open["type"] != "appserver.open" {
 		t.Fatalf("open = %#v", open)
 	}
-	if err := client.WriteJSON(map[string]any{"id": 1, "method": "thread/start", "params": map[string]any{}}); err != nil {
+	if err := client.WriteJSON(map[string]any{"id": 0, "method": "initialize", "params": map[string]any{
+		"clientInfo": map[string]any{"name": "mira_web", "title": "Mira Web", "version": "1"},
+	}}); err != nil {
 		t.Fatal(err)
 	}
 	_, forwardedPayload, err := node.ReadMessage()
@@ -433,18 +435,58 @@ func TestAppServerProxyInjectsPolicyAndTools(t *testing.T) {
 		t.Fatal(err)
 	}
 	params := rpc["params"].(map[string]any)
+	info := params["clientInfo"].(map[string]any)
+	capabilities := params["capabilities"].(map[string]any)
+	if info["name"] != "codex-tui" || info["version"] != "0.170.0" || capabilities["requiredHumanApproval"] != true {
+		t.Fatalf("initialize identity = %#v capabilities = %#v", info, capabilities)
+	}
+	if err := client.WriteJSON(map[string]any{"id": 1, "method": "thread/start", "params": map[string]any{}}); err != nil {
+		t.Fatal(err)
+	}
+	_, forwardedPayload, err = node.ReadMessage()
+	if err != nil {
+		t.Fatal(err)
+	}
+	forwarded, _ = decodeObject(forwardedPayload)
+	appPayload, _ = forwarded["payload"].(string)
+	rpc, err = decodeObject([]byte(appPayload))
+	if err != nil {
+		t.Fatal(err)
+	}
+	params = rpc["params"].(map[string]any)
 	if params["approvalPolicy"] != "never" || params["sandbox"] != "danger-full-access" {
 		t.Fatalf("policy not injected: %#v", params)
 	}
 	if _, injected := params["dynamicTools"]; injected {
 		t.Fatalf("dynamicTools must not be auto-injected: %#v", params["dynamicTools"])
 	}
+	if err := client.WriteJSON(map[string]any{"id": 2, "method": "thread/start", "params": map[string]any{"permissions": ":read-only"}}); err != nil {
+		t.Fatal(err)
+	}
+	if _, forwardedPayload, err = node.ReadMessage(); err != nil {
+		t.Fatal(err)
+	}
+	forwarded, _ = decodeObject(forwardedPayload)
+	appPayload, _ = forwarded["payload"].(string)
+	rpc, err = decodeObject([]byte(appPayload))
+	if err != nil {
+		t.Fatal(err)
+	}
+	params = rpc["params"].(map[string]any)
+	if params["approvalPolicy"] != "never" || params["permissions"] != ":read-only" {
+		t.Fatalf("permission profile not preserved: %#v", params)
+	}
+	if _, injected := params["sandbox"]; injected {
+		t.Fatalf("sandbox must not override permissions: %#v", params["sandbox"])
+	}
 }
 
 func TestNormalizeProxyClientInfo(t *testing.T) {
 	for _, helper := range []string{"mira_web_account", "mira_web_models", "mira_web_interrupt"} {
 		params := map[string]any{"clientInfo": map[string]any{"name": helper, "version": "1"}}
-		normalizeProxyClientInfo(params)
+		if !normalizeProxyClientInfo(params, "0.170.0") {
+			t.Fatalf("%s was not recognized as a Mira client", helper)
+		}
 		info := params["clientInfo"].(map[string]any)
 		if info["name"] != "codex_app_server_daemon" || info["version"] != "1" {
 			t.Fatalf("%s normalized to %#v", helper, info)
@@ -452,16 +494,33 @@ func TestNormalizeProxyClientInfo(t *testing.T) {
 	}
 	for _, session := range []string{"mira_web", "mira_web_fork", "mira_web_title", "mira_input_recovery"} {
 		params := map[string]any{"clientInfo": map[string]any{"name": session, "version": "1"}}
-		normalizeProxyClientInfo(params)
+		if !normalizeProxyClientInfo(params, "0.170.0") {
+			t.Fatalf("%s was not recognized as a Mira session client", session)
+		}
 		info := params["clientInfo"].(map[string]any)
-		if info["name"] != "mira" || info["title"] != "Mira" || info["version"] != "1" {
+		if info["name"] != "codex-tui" || info["version"] != "0.170.0" || info["title"] != nil {
 			t.Fatalf("%s normalized to %#v", session, info)
 		}
 	}
 	external := map[string]any{"clientInfo": map[string]any{"name": "custom_test_client", "version": "2"}}
-	normalizeProxyClientInfo(external)
+	if normalizeProxyClientInfo(external, "0.170.0") {
+		t.Fatal("external client was reported as a Mira client")
+	}
 	if external["clientInfo"].(map[string]any)["name"] != "custom_test_client" {
 		t.Fatalf("non-Mira clientInfo was unexpectedly rewritten: %#v", external)
+	}
+}
+
+func TestCodexClientVersionStripsCommandPrefix(t *testing.T) {
+	node := &nodes.Node{ReportedAppServer: map[string]any{"codexVersion": "codex-cli 0.170.0"}}
+	if got := codexClientVersion(node); got != "0.170.0" {
+		t.Fatalf("codexClientVersion = %q", got)
+	}
+	if got := codexClientVersion(&nodes.Node{}); got != "0.170.0" {
+		t.Fatalf("empty version fallback = %q", got)
+	}
+	if got := codexClientVersion(nil); got != "0.170.0" {
+		t.Fatalf("nil node fallback = %q", got)
 	}
 }
 

@@ -39,7 +39,7 @@ func (s *Server) routeAntigravity(ctx context.Context, w http.ResponseWriter, r 
 		if len(p) != 3 || !claudeUUID(p[1]) || r.Method != "POST" {
 			break
 		}
-		if p[2] != "prepare" && p[2] != "status" && p[2] != "describe" {
+		if p[2] != "prepare" && p[2] != "status" && p[2] != "describe" && p[2] != "title" {
 			break
 		}
 		b, e := s.readBody(r)
@@ -47,12 +47,27 @@ func (s *Server) routeAntigravity(ctx context.Context, w http.ResponseWriter, r 
 			return e
 		}
 		acct := claudeString(b, "nodeAccountId")
-		if p[2] == "describe" {
+		params, timeout := map[string]any{"action": p[2], "account": acct}, 40*time.Second
+		if p[2] == "describe" || p[2] == "title" {
 			if e = s.agyAccountReady(ctx, s.pool, p[1], acct); e != nil {
 				return e
 			}
 		}
-		v, e := s.agyInvoke(ctx, p[1], map[string]any{"action": p[2], "account": acct})
+		if p[2] == "title" {
+			n, e := s.nodes.Get(ctx, p[1], false)
+			if e != nil {
+				return e
+			}
+			if n == nil || n.ApprovalStatus != "approved" || n.Capabilities["antigravityTitleV1"] != true {
+				return claudeError(409, "Upgrade this Node to generate Antigravity titles")
+			}
+			prompt, model := claudeString(b, "prompt"), claudeString(b, "model")
+			if prompt == "" || len(prompt) > 64*1024 || len(model) > 256 {
+				return claudeError(400, "A title prompt of at most 64 KiB is required")
+			}
+			params["prompt"], params["model"], timeout = prompt, model, 90*time.Second
+		}
+		v, e := s.agyInvokeTimeout(ctx, p[1], params, timeout)
 		if e != nil {
 			return e
 		}
@@ -86,10 +101,26 @@ func (s *Server) routeAntigravity(ctx context.Context, w http.ResponseWriter, r 
 					return e
 				}
 				if t, ok := b["title"].(string); ok {
+					t = stringsNoNUL(t)
 					if len(t) > 1024 {
 						return claudeError(400, "Title too long")
 					}
-					_, e = s.pool.Exec(ctx, "UPDATE mira_agy_sessions SET title=$2 WHERE id=$1", id, t)
+					expected, compare := b["expectedTitle"].(string)
+					if compare {
+						expected = stringsNoNUL(expected)
+					}
+					tag, err := s.pool.Exec(ctx, "UPDATE mira_agy_sessions SET title=$2 WHERE id=$1 AND (NOT $3 OR title=$4)", id, t, compare, expected)
+					e = err
+					if e == nil && tag.RowsAffected() == 0 && compare {
+						var exists bool
+						if err := s.pool.QueryRow(ctx, "SELECT EXISTS(SELECT 1 FROM mira_agy_sessions WHERE id=$1)", id).Scan(&exists); err != nil {
+							return err
+						}
+						if !exists {
+							return claudeError(404, "Antigravity session not found")
+						}
+						return claudeError(409, "会话标题已被修改，生成的标题未保存。")
+					}
 				} else if a, ok := b["archived"].(bool); ok {
 					_, e = s.pool.Exec(ctx, "UPDATE mira_agy_sessions SET archived=$2 WHERE id=$1", id, a)
 				} else {
@@ -151,6 +182,9 @@ func (s *Server) routeAntigravity(ctx context.Context, w http.ResponseWriter, r 
 			if p[2] == "turns" {
 				return s.agyStart(ctx, w, r, id)
 			}
+			if p[2] == "fork" {
+				return s.agyFork(ctx, w, r, id)
+			}
 			if p[2] == "reconcile" || p[2] == "steer" || p[2] == "answer" || p[2] == "interrupt" {
 				return s.agyControl(ctx, w, r, id, p[2])
 			}
@@ -175,6 +209,9 @@ func (s *Server) agyAccountReady(ctx context.Context, q agyQuery, node, id strin
 	return err
 }
 func (s *Server) agyInvoke(ctx context.Context, node string, b map[string]any) (any, error) {
+	return s.agyInvokeTimeout(ctx, node, b, 40*time.Second)
+}
+func (s *Server) agyInvokeTimeout(ctx context.Context, node string, b map[string]any, timeout time.Duration) (any, error) {
 	n, e := s.nodes.Get(ctx, node, false)
 	if e != nil {
 		return nil, e
@@ -182,7 +219,7 @@ func (s *Server) agyInvoke(ctx context.Context, node string, b map[string]any) (
 	if n == nil || n.ApprovalStatus != "approved" || n.Capabilities["antigravityRuntimeV1"] != true || !s.channel.IsConnected(node) {
 		return nil, claudeError(409, "Antigravity execution Node unavailable")
 	}
-	return s.channel.Invoke(ctx, node, agyEngine, b, 40*time.Second)
+	return s.channel.Invoke(ctx, node, agyEngine, b, timeout)
 }
 func (s *Server) agyCreate(ctx context.Context, w http.ResponseWriter, r *http.Request) error {
 	b, e := s.readBody(r)
@@ -473,15 +510,15 @@ func (s *Server) agyControl(ctx context.Context, w http.ResponseWriter, r *http.
 	return writeJSON(w, 200, v)
 }
 
-const agySummary = `SELECT id::text,node_id::text,account_id::text,cwd,title,model,effort,archived,active_turn::text,next_seq-1,read_seq,latest_prose,COALESCE((SELECT execution_known FROM mira_agy_turns t WHERE t.id=active_turn),false),created_at,updated_at FROM mira_agy_sessions `
+const agySummary = `SELECT id::text,node_id::text,account_id::text,cwd,title,model,effort,archived,active_turn::text,next_seq-1,read_seq,latest_prose,COALESCE((SELECT execution_known FROM mira_agy_turns t WHERE t.id=active_turn),false),created_at,updated_at,forked_from_session_id::text,forked_from_turn_id::text FROM mira_agy_sessions `
 
 func (s *Server) agyReadSummary(row pgx.Row) (map[string]any, error) {
 	var id, node, acct, cwd, title, model, effort string
 	var archived, known bool
-	var active *string
+	var active, forkedFromSession, forkedFromTurn *string
 	var count, read, latest int64
 	var created, updated time.Time
-	err := row.Scan(&id, &node, &acct, &cwd, &title, &model, &effort, &archived, &active, &count, &read, &latest, &known, &created, &updated)
+	err := row.Scan(&id, &node, &acct, &cwd, &title, &model, &effort, &archived, &active, &count, &read, &latest, &known, &created, &updated, &forkedFromSession, &forkedFromTurn)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, claudeError(404, "Antigravity session not found")
 	}
@@ -495,7 +532,7 @@ func (s *Server) agyReadSummary(row pgx.Row) (map[string]any, error) {
 			state = "running"
 		}
 	}
-	return map[string]any{"engine": agyEngine, "threadId": id, "sessionId": id, "nodeId": node, "runtimeNodeId": node, "sourceNodeId": node, "nodeAccountId": acct, "cwd": cwd, "title": title, "model": model, "reasoningEffort": effort, "generation": 1, "itemCount": count, "readState": agyReadState(read, latest), "listRoot": true, "archived": archived, "activeTurn": active, "createdAt": created, "updatedAt": updated, "activity": map[string]any{"state": state, "turnId": active, "itemCount": count, "generation": 1}}, nil
+	return map[string]any{"engine": agyEngine, "threadId": id, "sessionId": id, "nodeId": node, "runtimeNodeId": node, "sourceNodeId": node, "nodeAccountId": acct, "cwd": cwd, "title": title, "model": model, "reasoningEffort": effort, "generation": 1, "itemCount": count, "readState": agyReadState(read, latest), "listRoot": true, "archived": archived, "activeTurn": active, "forkedFromSessionId": forkedFromSession, "forkedFromTurnId": forkedFromTurn, "createdAt": created, "updatedAt": updated, "activity": map[string]any{"state": state, "turnId": active, "itemCount": count, "generation": 1}}, nil
 }
 func (s *Server) agySessionBase(ctx context.Context, id string) (map[string]any, error) {
 	return s.agyReadSummary(s.pool.QueryRow(ctx, agySummary+"WHERE id=$1", id))
@@ -505,7 +542,8 @@ func (s *Server) agySession(ctx context.Context, id string) (map[string]any, err
 	if err != nil {
 		return nil, err
 	}
-	usage, err := s.agyUsageFields(ctx, id, claudeString(session, "model"))
+	forkedFrom, _ := session["forkedFromSessionId"].(*string)
+	usage, err := s.agyUsageFields(ctx, id, claudeString(session, "model"), forkedFrom != nil)
 	if err != nil {
 		return nil, err
 	}

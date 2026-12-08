@@ -88,3 +88,22 @@ succeed. Explicit CLI read lengths select a total byte range across chunks.
 Transfer timeouts apply per request, and caller cancellation stops subsequent
 chunks. Managed-runtime instructions direct Agents to these adapters for large
 files instead of exposing chunk management to the user.
+
+## Windows execution context
+
+For `file` and managed `process/start`, a LocalSystem Node defaults to the
+active interactive `user`. Use LocalSystem only for explicit `system` requests.
+A user-run Node cannot synthesize LocalSystem. Prefer the active console
+session, require `userSessionId` when the choice is ambiguous and fail a
+user-context request when nobody is logged in.
+
+Acquire the selected WTS token for one operation or process start, use its
+profile environment and report the resolved identity and session. Never
+persist tokens or accept a username/password. For captured background
+processes, duplicate the token into the Node process session before inheriting
+bounded stdio handles. Report the originating interactive session ID. File
+roots apply in both contexts.
+
+SSH, PTY, App Server, Supervisor and Node worker identities are independent of
+this selection. The administrator-only `reveal` action can show an authorized
+path in the interactive desktop file manager. [File preview protocol](file-preview-v1.md)

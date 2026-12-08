@@ -1,18 +1,26 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { titlePrompt, parseGeneratedTitle, generateThreadTitle } from '../server/public/thread-title.js';
+import { titleMessages, titlePrompt, parseGeneratedTitle, generateThreadTitle } from '../server/public/thread-title.js';
+
+const byteLength = text => new TextEncoder().encode(text).length;
 
 test('title context excludes tools and commentary, bounds recent Unicode text, validates structured output', () => {
-  const prompt = titlePrompt([
+  const messages = [
     { kind: 'user', body: 'old '.repeat(1000) },
     ...Array.from({ length: 8 }, (_, i) => ({ kind: i % 2 ? 'assistant' : 'user', body: `${i}标题${'🙂'.repeat(1000)}` })),
     { kind: 'tool', body: 'secret tool output' }, { kind: 'assistant', phase: 'commentary', body: 'progress only' },
-  ]);
+  ];
+  const prompt = titlePrompt(titleMessages(messages));
   assert.doesNotMatch(prompt, /old|secret tool output|progress only/);
-  const data = JSON.parse(prompt.split('Conversation data:\n')[1]);
-  assert.equal(data.length, 8);
-  assert.ok(data.every(item => [...item.text].length === 600));
+  assert.match(prompt, /Recent conversation messages:\n<conversation>\n/);
+  assert.equal((prompt.match(/<message role=/g) ?? []).length, 8);
+  assert.ok(byteLength(prompt) <= 960);
+  const automatic = titlePrompt([{ kind: 'user', body: '修复标题' }], { automatic: true });
+  assert.match(automatic, /User prompt:\n修复标题$/);
+  assert.doesNotMatch(automatic, /<conversation>/);
   assert.equal(parseGeneratedTitle('{"title":"  修复  Mira 标题  "}'), '修复 Mira 标题');
+  assert.equal(parseGeneratedTitle('{"title":"  \\"修复标题\\"  "}'), '修复标题');
+  assert.equal(parseGeneratedTitle('{"title":"修复标题."}'), '修复标题');
   assert.equal([...parseGeneratedTitle(JSON.stringify({ title: '🙂'.repeat(50) }))].length, 36);
   for (const text of ['text', '{}', '{"title":""}', '{"title":"ok","extra":1}', '{"title":"\\u0000"}']) {
     assert.throws(() => parseGeneratedTitle(text));
@@ -63,11 +71,20 @@ test('isolated title request accepts completion before acknowledgement and clean
   assert.equal(await generate(), '生成的标题');
   const start = requests.find(r => r.method === 'thread/start').params;
   assert.equal(start.ephemeral, true);
-  assert.equal(start.sandbox, 'read-only');
+  assert.equal(start.permissions, ':read-only');
+  assert.equal(start.sandbox, undefined);
+  assert.equal(start.threadSource, 'thread_title');
   assert.equal(start.model, 'gpt-5.6-luna');
   assert.deepEqual(start.dynamicTools, []);
+  assert.deepEqual(start.runtimeWorkspaceRoots, []);
+  assert.equal(start.baseInstructions, undefined);
+  assert.equal(start.developerInstructions, undefined);
   assert.deepEqual(start.config.mcp_servers, { dangerous: { enabled: false } });
-  for (const key of ['features.shell_tool', 'features.hooks', 'features.code_mode', 'orchestrator.skills.enabled']) assert.equal(start.config[key], false);
+  for (const key of ['features.shell_tool', 'features.hooks', 'features.code_mode', 'cloud.skills.enabled']) assert.equal(start.config[key], false);
+  const turn = requests.find(r => r.method === 'turn/start').params;
+  assert.equal(turn.permissions, ':read-only');
+  assert.deepEqual(turn.runtimeWorkspaceRoots, []);
+  assert.equal(turn.approvalPolicy, undefined);
   assert.equal(requests.at(-1).method, 'thread/unsubscribe');
   assert.equal(sockets[0].readyState, 3);
 });

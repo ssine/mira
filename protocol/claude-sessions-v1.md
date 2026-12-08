@@ -21,6 +21,16 @@ Use Mira's existing administrator session; mutations require `X-Mira-CSRF`.
   and `mime`. The worker appends their names and paths to the user text; it does
   not inline file contents, so the agent reads attachments with its own tools. Request ID is the durable turn ID. Exact replay returns that ID,
   including after worker exit; it never dispatches again. Active turns conflict.
+- `POST sessions/{id}/fork`: `{requestId,lastTurnId?}` creates an independent
+  session truncated at the end of `lastTurnId` (or the latest completed/interrupted
+  turn when omitted). Rejects `incomplete` sessions, active turns, and failed turns
+  (409); replays idempotently by `requestId` and conflicts on parameter mismatch.
+  Native root transcript entries (`subpath = ''`) are hydrated if frozen, truncated
+  at the target turn's boundary, rewritten to the new `sessionId`, and stripped of
+  `cost-state` records; cloned turns are marked `inherited = true` and excluded from
+  `mira_claude_usage_deltas` so post-fork session totals and account spend start
+  fresh (`scope: "fork"`). Ordinary forks stay independent roots without cloning
+  subagent transcripts.
 - `POST sessions/{id}/steer`: `{requestId,expectedTurnId,text,attachments?}` adds
   input to the running turn (see [Adding input to a running turn](#adding-input-to-a-running-turn)).
 - `POST sessions/{id}/read`: `{generation,itemCount}` advances the shared Web read
