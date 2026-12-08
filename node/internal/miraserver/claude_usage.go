@@ -18,13 +18,15 @@ import (
 
 const (
 	planUsageTTL        = 5 * time.Minute
+	planUsageIdleTTL    = 2 * time.Hour
 	planUsageErrorTTL   = 30 * time.Second
 	planUsageMinRefresh = 30 * time.Second
 	planUsageMaxEntries = 256
 	// The sampler reuses a browser read only when it is this recent, so each
 	// stored sample describes its own five-minute slot.
-	planUsageSampleAge   = time.Minute
-	planUsageSampleEvery = 5 * time.Minute
+	planUsageSampleAge       = time.Minute
+	planUsageSampleEvery     = 5 * time.Minute
+	planUsageIdleSampleEvery = 2 * time.Hour
 )
 
 // planUsageCache keeps the latest subscription quota per provider and account.
@@ -73,8 +75,17 @@ func (server *Server) accountPlanUsage(ctx context.Context, w http.ResponseWrite
 	if !account.configured {
 		return claudeError(409, "Log in to this "+provider.label+" subscription account first")
 	}
+	forceRefresh := r.URL.Query().Get("refresh") == "1"
+	if !forceRefresh {
+		if stored, ok, err := server.freshStoredPlanUsage(ctx, id, account, provider); err != nil {
+			return err
+		} else if ok {
+			w.Header().Set("Cache-Control", "no-store")
+			return writeJSON(w, 200, map[string]any{"nodeAccountId": id, "usage": stored.usage, "stale": false, "observedAt": stored.observedAt.UnixMilli()})
+		}
+	}
 	maxAge := planUsageTTL
-	if r.URL.Query().Get("refresh") == "1" {
+	if forceRefresh {
 		maxAge = planUsageMinRefresh
 	}
 	entry, err := server.readPlanUsage(ctx, id, account, maxAge, provider)
@@ -204,7 +215,30 @@ func (server *Server) accountPlanHistory(ctx context.Context, w http.ResponseWri
 		return err
 	}
 	defer rows.Close()
-	points := []map[string]any{}
+	var points []map[string]any
+	// Carry forward the latest valid observation right before `from` when it
+	// falls inside one idle window so sparse 2-hour sampling starts flat at `from`.
+	var priorAt time.Time
+	var priorStatus string
+	var priorRaw []byte
+	priorQuery := "SELECT sampled_at,status,usage FROM " + provider.samples + " WHERE node_account_id=$1 AND sampled_at < $2"
+	priorArgs := []any{id, from}
+	if provider == googlePlan {
+		priorQuery += " AND credential_revision=$3"
+		priorArgs = append(priorArgs, account.revision)
+	}
+	if err := server.pool.QueryRow(ctx, priorQuery+" ORDER BY sampled_at DESC LIMIT 1", priorArgs...).Scan(&priorAt, &priorStatus, &priorRaw); err == nil &&
+		priorStatus == "ok" && from.Sub(priorAt) <= planUsageIdleSampleEvery+planUsageSampleEvery {
+		if carried := buildPlanHistoryPoint(provider, from, priorStatus, priorRaw, selected, windows); carried["remaining"] != nil {
+			carried["carried"] = true
+			points = append(points, carried)
+		}
+	} else if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+		return err
+	}
+	if points == nil {
+		points = []map[string]any{}
+	}
 	for rows.Next() {
 		var at time.Time
 		var status string
@@ -212,26 +246,10 @@ func (server *Server) accountPlanHistory(ctx context.Context, w http.ResponseWri
 		if err = rows.Scan(&at, &status, &raw); err != nil {
 			return err
 		}
-		point := map[string]any{"at": at.UnixMilli(), "status": status, "remaining": nil, "session": nil, "resetsAt": nil}
-		var usage clauderuntime.PlanUsage
-		if provider == googlePlan {
-			var plan googleUsage
-			if status == "ok" && json.Unmarshal(raw, &plan) == nil {
-				for _, window := range plan.Windows {
-					windows[window.ID] = map[string]string{"group": window.Group, "window": window.Window, "name": window.Name}
-					if window.ID == selected {
-						point["remaining"] = window.Remaining
-						point["resetsAt"] = window.ResetsAt
-					}
-				}
-			}
-		} else if status == "ok" && json.Unmarshal(raw, &usage) == nil {
-			if remaining, resetsAt := claudeRemaining(usage.SevenDay); remaining != nil {
-				point["remaining"], point["resetsAt"] = *remaining, resetsAt
-			}
-			if remaining, _ := claudeRemaining(usage.FiveHour); remaining != nil {
-				point["session"] = *remaining
-			}
+		point := buildPlanHistoryPoint(provider, at, status, raw, selected, windows)
+		if len(points) == 1 && points[0]["carried"] == true && points[0]["at"] == point["at"] {
+			points[0] = point
+			continue
 		}
 		points = append(points, point)
 	}
@@ -239,12 +257,41 @@ func (server *Server) accountPlanHistory(ctx context.Context, w http.ResponseWri
 		return err
 	}
 	w.Header().Set("Cache-Control", "no-store")
-	result := map[string]any{"nodeAccountId": id, "range": rangeName, "from": from.UnixMilli(), "to": now.UnixMilli(), "intervalMs": planUsageSampleEvery.Milliseconds(), "points": points}
+	result := map[string]any{
+		"nodeAccountId": id, "range": rangeName, "from": from.UnixMilli(), "to": now.UnixMilli(),
+		"intervalMs": planUsageSampleEvery.Milliseconds(), "idleIntervalMs": planUsageIdleSampleEvery.Milliseconds(),
+		"points": points,
+	}
 	if provider == googlePlan {
 		result["window"] = selected
 		result["windows"] = windows
 	}
 	return writeJSON(w, 200, result)
+}
+
+func buildPlanHistoryPoint(provider planProvider, at time.Time, status string, raw []byte, selected string, windows map[string]map[string]string) map[string]any {
+	point := map[string]any{"at": at.UnixMilli(), "status": status, "remaining": nil, "session": nil, "resetsAt": nil}
+	var usage clauderuntime.PlanUsage
+	if provider == googlePlan {
+		var plan googleUsage
+		if status == "ok" && json.Unmarshal(raw, &plan) == nil {
+			for _, window := range plan.Windows {
+				windows[window.ID] = map[string]string{"group": window.Group, "window": window.Window, "name": window.Name}
+				if window.ID == selected {
+					point["remaining"] = window.Remaining
+					point["resetsAt"] = window.ResetsAt
+				}
+			}
+		}
+	} else if status == "ok" && json.Unmarshal(raw, &usage) == nil {
+		if remaining, resetsAt := claudeRemaining(usage.SevenDay); remaining != nil {
+			point["remaining"], point["resetsAt"] = *remaining, resetsAt
+		}
+		if remaining, _ := claudeRemaining(usage.FiveHour); remaining != nil {
+			point["session"] = *remaining
+		}
+	}
+	return point
 }
 
 func claudeRemaining(window *clauderuntime.UsageWindow) (*float64, any) {
@@ -260,7 +307,8 @@ func claudeRemaining(window *clauderuntime.UsageWindow) (*float64, any) {
 }
 
 // startPlanUsageSampler records plan usage for enabled, logged-in
-// subscription accounts every five minutes, even when no browser is open.
+// subscription accounts every five minutes while Mira observes request
+// activity, falling back to every two hours while idle.
 // Only approved, connected Nodes advertising the provider capability are read.
 func (server *Server) startPlanUsageSampler(ctx context.Context) func() {
 	ctx, cancel := context.WithCancel(ctx)
@@ -287,6 +335,63 @@ func (server *Server) startPlanUsageSampler(ctx context.Context) func() {
 	return func() { cancel(); <-done }
 }
 
+func planProviderActivitySQL(provider planProvider, accountExpr, sinceExpr string) string {
+	if provider == googlePlan {
+		return `(EXISTS (SELECT 1 FROM mira_agy_turns gt WHERE gt.account_id=` + accountExpr + ` AND (gt.status='running' OR gt.created_at>` + sinceExpr + `))
+ OR EXISTS (SELECT 1 FROM mira_agy_events ge JOIN mira_agy_turns gt ON gt.turn_id=ge.turn_id WHERE gt.account_id=` + accountExpr + ` AND ge.created_at>` + sinceExpr + `))`
+	}
+	return `(EXISTS (SELECT 1 FROM mira_claude_sessions cs WHERE cs.node_account_id=` + accountExpr + ` AND (cs.active_turn IS NOT NULL OR cs.updated_at>` + sinceExpr + `))
+ OR EXISTS (SELECT 1 FROM mira_claude_usage cu WHERE cu.node_account_id=` + accountExpr + ` AND cu.happened_at>` + sinceExpr + `))`
+}
+
+// freshStoredPlanUsage returns a recent durable sample without contacting the
+// upstream provider when the account is within its active (5m) or idle (2h)
+// freshness window.
+func (server *Server) freshStoredPlanUsage(ctx context.Context, id string, account planUsageAccount, provider planProvider) (planUsageEntry, bool, error) {
+	node, err := server.nodes.Get(ctx, account.nodeID, false)
+	if err != nil {
+		return planUsageEntry{}, false, err
+	}
+	if node == nil || node.ApprovalStatus != "approved" || node.Status != "online" ||
+		node.Capabilities[provider.capability] != true || !server.channel.IsConnected(account.nodeID) {
+		return planUsageEntry{}, false, nil
+	}
+	var observed time.Time
+	var usage []byte
+	query := "SELECT sampled_at,usage FROM " + provider.samples + " WHERE node_account_id=$1 AND status='ok'"
+	args := []any{id}
+	if provider == googlePlan {
+		query += " AND credential_revision=$2"
+		args = append(args, account.revision)
+	}
+	err = server.pool.QueryRow(ctx, query+" ORDER BY sampled_at DESC LIMIT 1", args...).Scan(&observed, &usage)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return planUsageEntry{}, false, nil
+	}
+	if err != nil {
+		return planUsageEntry{}, false, err
+	}
+	age := time.Since(observed)
+	if age >= planUsageIdleTTL {
+		return planUsageEntry{}, false, nil
+	}
+	if age >= planUsageTTL {
+		var active bool
+		err = server.pool.QueryRow(ctx, "SELECT "+planProviderActivitySQL(provider, "$1::uuid", "$2"), id, observed).Scan(&active)
+		if err != nil {
+			return planUsageEntry{}, false, err
+		}
+		if active {
+			return planUsageEntry{}, false, nil
+		}
+	}
+	var value any
+	if err = json.Unmarshal(usage, &value); err != nil {
+		return planUsageEntry{}, false, err
+	}
+	return planUsageEntry{usage: value, observedAt: observed}, true, nil
+}
+
 func (server *Server) samplePlanUsage(ctx context.Context, provider planProvider) error {
 	loginColumn := "''"
 	generation := ""
@@ -294,13 +399,23 @@ func (server *Server) samplePlanUsage(ctx context.Context, provider planProvider
 		loginColumn = "a.login_session"
 		generation = " AND s.credential_revision=a.credential_revision"
 	}
+	activitySQL := planProviderActivitySQL(provider, "a.node_account_id", "latest.sampled_at")
 	rows, err := server.pool.Query(ctx, `SELECT a.node_account_id::text,a.node_id::text,a.credential_revision,`+loginColumn+`
  FROM `+provider.accounts+` a JOIN codex_nodes n ON n.node_id=a.node_id
+ LEFT JOIN LATERAL (
+   SELECT s.sampled_at FROM `+provider.samples+` s
+   WHERE s.node_account_id=a.node_account_id`+generation+`
+   ORDER BY s.sampled_at DESC LIMIT 1
+ ) latest ON true
  WHERE a.auth_type=$1 AND a.configured AND a.enabled AND n.approval_status='approved'
  AND n.capabilities->>$2='true' AND n.last_seen_at>now()-interval '15 seconds'
  AND (n.channel_status->>'connected')::boolean IS TRUE
- AND NOT EXISTS (SELECT 1 FROM `+provider.samples+` s WHERE s.node_account_id=a.node_account_id`+generation+`
- AND s.sampled_at>now()-interval '5 minutes') ORDER BY a.node_account_id LIMIT 64`, provider.auth, provider.capability)
+ AND (
+   latest.sampled_at IS NULL
+   OR latest.sampled_at<=now()-interval '2 hours'
+   OR (latest.sampled_at<=now()-interval '5 minutes' AND `+activitySQL+`)
+ )
+ ORDER BY a.node_account_id LIMIT 64`, provider.auth, provider.capability)
 	if err != nil {
 		return err
 	}

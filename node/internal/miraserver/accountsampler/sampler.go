@@ -21,7 +21,14 @@ import (
 	"github.com/ssine/mira/node/internal/miraserver/nodes"
 )
 
-const SampleInterval = 5 * time.Minute
+const (
+	// SampleInterval is the minimum interval and active polling cadence when
+	// Mira has observed request activity on the account.
+	SampleInterval = 5 * time.Minute
+	// IdleSampleInterval is the fallback cadence when no Mira-monitored request
+	// activity occurred since the last sample.
+	IdleSampleInterval = 2 * time.Hour
+)
 
 type NodeRegistry interface {
 	List(context.Context, bool) ([]nodes.Node, error)
@@ -257,8 +264,20 @@ func (sampler *Sampler) Sample(ctx context.Context, node *nodes.Node) (bool, err
 	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 		return false, fmt.Errorf("read latest account sample: %w", err)
 	}
-	if err == nil && sampler.now().Sub(last) < SampleInterval {
-		return false, nil
+	if err == nil {
+		elapsed := sampler.now().Sub(last)
+		if elapsed < SampleInterval {
+			return false, nil
+		}
+		if elapsed < IdleSampleInterval {
+			active, actErr := hasRecentNodeCodexActivity(ctx, connection, node, last)
+			if actErr != nil {
+				return false, fmt.Errorf("check recent node activity: %w", actErr)
+			}
+			if !active {
+				return false, nil
+			}
+		}
 	}
 
 	status := "ok"

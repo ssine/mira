@@ -21,9 +21,11 @@ function planText(quota, engine) {
 
 // A read-only subscription: it never starts/resumes a thread or changes the Node's runtime.
 export class AccountSidebar {
-  constructor(root, { intervalMs = 5 * 60_000, timeoutMs = 15_000 } = {}) {
+  constructor(root, { intervalMs = 5 * 60_000, idleIntervalMs = 2 * 60 * 60_000, timeoutMs = 15_000 } = {}) {
     this.root = root;
     this.intervalMs = intervalMs;
+    this.idleIntervalMs = idleIntervalMs;
+    this.recentActivity = false;
     this.timeoutMs = timeoutMs;
     this.cache = new Map();
     this.summaries = new Map(); this.summaryJobs = new Map();
@@ -80,7 +82,7 @@ export class AccountSidebar {
     for (const name of this.summaries.keys()) if (!names.has(name)) this.summaries.delete(name);
     for (const [name, controller] of this.summaryJobs) if (!names.has(name)) { controller.abort(); this.summaryJobs.delete(name); }
     const overview = this.groups.length > 0;
-    const emptyCatalog = !overview && nodes.some(node => (node.codexAccounts ?? []).length > 0);
+    const emptyCatalog = !overview && nodes.some(node => (node.codexAccounts ?? []).length > 0 || node.capabilities?.codexAccountsV1);
     this.root.classList.toggle("hidden", emptyCatalog);
     this.root.querySelector("#agentAccountToggle").classList.toggle("hidden", overview);
     this.root.querySelector("[data-account-list]").classList.toggle("hidden", !overview);
@@ -296,12 +298,21 @@ export class AccountSidebar {
     this.message = !active ? "" : !node ? "请选择运行节点" : node.status !== "online" ? "运行节点离线"
       : node.reportedAppServer?.status !== "running" ? "Codex 尚未启动" : cached ? cached.message : "正在读取账户…";
     this.available = Boolean(active && !isNativeEngine(node?.engine) && node?.status === "online" && node?.reportedAppServer?.status === "running");
-    if (node?.engine === "antigravity") this.message = node.authType === "google" ? "额度来自 Google Antigravity，每 5 分钟采样一次。" : "Gemini API key 不提供订阅额度。";
+    if (node?.engine === "antigravity") this.message = node.authType === "google" ? "额度来自 Google Antigravity，活跃时每 5 分钟、空闲时每 2 小时采样一次。" : "Gemini API key 不提供订阅额度。";
     if (node?.engine === "claude") this.message = node.authType === "subscription"
-      ? "套餐用量来自 claude.ai，Mira Server 每 5 分钟采样一次。" : "Claude SDK 价格估算；网关实际扣费可能不同。";
+      ? "套餐用量来自 claude.ai，活跃时每 5 分钟、空闲时每 2 小时采样一次。" : "Claude SDK 价格估算；网关实际扣费可能不同。";
+    this.recentActivity = Boolean(node?.reportedAppServer?.busy);
+    const cadence = this.recentActivity ? this.intervalMs : this.idleIntervalMs;
+    const observedAt = Number(node?.accountObservedAt) || 0;
+    const freshSnapshot = this.available && !cached && Boolean(node?.accountSnapshot?.account) && observedAt > 0 && Date.now() - observedAt >= 0 && Date.now() - observedAt < cadence;
+    if (freshSnapshot) {
+      this.message = "";
+      this.cache.set(this.cacheKey, { account: this.account, limits: this.limits, message: "", updatedAt: observedAt });
+    }
     this.render();
     if (this.available) {
-      if (cached && Date.now() - cached.updatedAt < this.intervalMs) this.schedule();
+      const currentCache = this.cache.get(this.cacheKey);
+      if (currentCache && Date.now() - currentCache.updatedAt < cadence) this.schedule();
       else void this.refresh();
     }
   }
@@ -381,6 +392,7 @@ export class AccountSidebar {
           clearTimeout(this.notificationTimer);
           this.notificationTimer = setTimeout(() => void this.refresh(), 300);
         } else {
+          this.recentActivity = true;
           this.schedule();
         }
       }
@@ -404,7 +416,8 @@ export class AccountSidebar {
     clearTimeout(this.timer);
     if (!this.available || this.operation) return;
     const cached = this.cache.get(this.cacheKey);
-    const delay = retryDelay ?? (cached ? Math.max(0, cached.updatedAt + this.intervalMs - Date.now()) : this.intervalMs);
+    const cadence = this.recentActivity ? this.intervalMs : this.idleIntervalMs;
+    const delay = retryDelay ?? (cached ? Math.max(0, cached.updatedAt + cadence - Date.now()) : cadence);
     if (this.available) this.timer = setTimeout(() => void this.refresh(), delay);
   }
 
@@ -445,6 +458,7 @@ export class AccountSidebar {
         if (this.session === session && this.revision === revision) {
           this.cache.set(this.cacheKey, { account: this.account, limits: this.limits, message: this.message, updatedAt: Date.now() });
           if (this.cache.size > 64) this.cache.delete(this.cache.keys().next().value);
+          this.recentActivity = Boolean(this.node?.reportedAppServer?.busy);
         }
         this.render();
         this.schedule(this.session === session && this.revision === revision ? undefined : this.intervalMs);

@@ -90,7 +90,8 @@ func (sampler *Sampler) SampleAccount(ctx context.Context, node *nodes.Node) (bo
 	if err != nil || selected == nil {
 		return false, err
 	}
-	slot := sampler.now().UnixMilli() / SampleInterval.Milliseconds()
+	now := sampler.now()
+	slot := now.UnixMilli() / SampleInterval.Milliseconds()
 	tx, err := sampler.pool.Begin(ctx)
 	if err != nil {
 		return false, err
@@ -100,9 +101,29 @@ func (sampler *Sampler) SampleAccount(ctx context.Context, node *nodes.Node) (bo
 	if err = tx.QueryRow(ctx, `SELECT pg_try_advisory_xact_lock(hashtextextended($1,0))`, "mira-account-binding:"+selected.NodeAccountID).Scan(&locked); err != nil || !locked {
 		return false, err
 	}
-	var exists bool
-	if err = tx.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM mira_codex_account_samples WHERE node_account_id=$1::uuid AND sample_slot=$2)`, selected.NodeAccountID, slot).Scan(&exists); err != nil || exists {
+	var lastSlot int64
+	var lastAt time.Time
+	var lastIdentity *string
+	var lastAccountJSON []byte
+	err = tx.QueryRow(ctx, `SELECT sample_slot, sampled_at, identity_key, account
+	 FROM mira_codex_account_samples WHERE node_account_id=$1::uuid ORDER BY sampled_at DESC LIMIT 1`, selected.NodeAccountID).Scan(&lastSlot, &lastAt, &lastIdentity, &lastAccountJSON)
+	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 		return false, err
+	}
+	if err == nil {
+		elapsed := now.Sub(lastAt)
+		if lastSlot == slot || elapsed < SampleInterval {
+			return false, nil
+		}
+		if !codexCredentialChanged(selected, lastIdentity, lastAccountJSON) && elapsed < IdleSampleInterval {
+			active, actErr := hasRecentCodexAccountActivity(ctx, tx, node, selected.NodeAccountID, lastAt)
+			if actErr != nil {
+				return false, actErr
+			}
+			if !active {
+				return false, nil
+			}
+		}
 	}
 	runtimeID, _ := node.ReportedAppServer["runtimeId"].(string)
 	snapshot, readErr := reader.ReadAccount(ctx, node.NodeID, selected.NodeAccountID, runtimeID)
@@ -173,4 +194,55 @@ func (sampler *Sampler) SampleAccount(ctx context.Context, node *nodes.Node) (bo
 func stringRuntimeID(reported map[string]any) string {
 	value, _ := reported["runtimeId"].(string)
 	return value
+}
+
+type queryRower interface {
+	QueryRow(context.Context, string, ...any) pgx.Row
+}
+
+func codexCredentialChanged(selected *nodes.CodexAccount, lastIdentity *string, lastAccountJSON []byte) bool {
+	if selected == nil || lastIdentity == nil || *lastIdentity == "" {
+		return true
+	}
+	var account any
+	_ = json.Unmarshal(lastAccountJSON, &account)
+	identityData, _ := json.Marshal([]any{selected.AccountID, selected.CredentialRevision, accountField(account, "type"), accountField(account, "email")})
+	digest := sha256.Sum256(identityData)
+	return hex.EncodeToString(digest[:]) != *lastIdentity
+}
+
+func hasRecentCodexAccountActivity(ctx context.Context, q queryRower, node *nodes.Node, bindingID string, since time.Time) (bool, error) {
+	if node != nil {
+		if busy, _ := node.ReportedAppServer["busy"].(bool); busy {
+			return true, nil
+		}
+	}
+	var active bool
+	err := q.QueryRow(ctx, `SELECT
+	  EXISTS(SELECT 1 FROM mira_codex_execution_routes WHERE node_account_id=$1::uuid AND (state IN ('starting','running') OR updated_at>$2))
+	  OR EXISTS(SELECT 1 FROM mira_codex_execution_events WHERE node_account_id=$1::uuid AND created_at>$2)
+	  OR EXISTS(SELECT 1 FROM mira_codex_thread_runtimes r
+	    JOIN codex_thread_projections p USING(store_id,thread_id)
+	    JOIN codex_store_events e ON e.store_id=p.store_id AND e.event_seq=p.through_event_seq
+	    WHERE r.node_account_id=$1::uuid AND e.created_at>$2)`, bindingID, since).Scan(&active)
+	return active, err
+}
+
+func hasRecentNodeCodexActivity(ctx context.Context, q queryRower, node *nodes.Node, since time.Time) (bool, error) {
+	if node != nil {
+		if busy, _ := node.ReportedAppServer["busy"].(bool); busy {
+			return true, nil
+		}
+	}
+	var active bool
+	err := q.QueryRow(ctx, `SELECT
+	  EXISTS(SELECT 1 FROM mira_codex_execution_routes r JOIN mira_node_codex_accounts b USING(node_account_id)
+	    WHERE b.node_id=$1::uuid AND (r.state IN ('starting','running') OR r.updated_at>$2))
+	  OR EXISTS(SELECT 1 FROM mira_codex_execution_events e JOIN mira_node_codex_accounts b USING(node_account_id)
+	    WHERE b.node_id=$1::uuid AND e.created_at>$2)
+	  OR EXISTS(SELECT 1 FROM mira_codex_thread_runtimes r
+	    JOIN codex_thread_projections p USING(store_id,thread_id)
+	    JOIN codex_store_events e ON e.store_id=p.store_id AND e.event_seq=p.through_event_seq
+	    WHERE r.node_id=$1::uuid AND e.created_at>$2)`, node.NodeID, since).Scan(&active)
+	return active, err
 }

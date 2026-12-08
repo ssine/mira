@@ -127,6 +127,38 @@ func TestClaudePlanUsageRoutesSamplerAndHistory(t *testing.T) {
 	if samples != 1 || usageReads.Load() != 1 {
 		t.Fatalf("sampler: samples=%d reads=%d", samples, usageReads.Load())
 	}
+	// Idle accounts stay on the 2-hour fallback: a 10-minute-old sample with no
+	// request activity does not trigger another upstream read from either the
+	// background sampler or passive browser polling.
+	tenMinAgo := time.Now().Add(-10 * time.Minute)
+	if _, err = f.server.pool.Exec(ctx, `UPDATE mira_claude_account_usage_samples SET sampled_at=$2,sample_slot=$3 WHERE node_account_id=$1`, id, tenMinAgo, tenMinAgo.UnixMilli()/300000); err != nil {
+		t.Fatal(err)
+	}
+	f.server.planUsage.mu.Lock()
+	f.server.planUsage.entries = nil
+	f.server.planUsage.mu.Unlock()
+	if err = f.server.samplePlanUsage(ctx, claudePlan); err != nil {
+		t.Fatal(err)
+	}
+	passive := f.call("GET", "/v1/claude/accounts/"+id+"/usage", nil)
+	if usageReads.Load() != 1 || passive["stale"] != false {
+		t.Fatalf("idle account triggered unexpected read: reads=%d passive=%#v", usageReads.Load(), passive)
+	}
+	// A 2-hour-old sample becomes due even while idle.
+	overTwoHours := time.Now().Add(-2*time.Hour - time.Minute)
+	if _, err = f.server.pool.Exec(ctx, `UPDATE mira_claude_account_usage_samples SET sampled_at=$2,sample_slot=$3 WHERE node_account_id=$1`, id, overTwoHours, overTwoHours.UnixMilli()/300000); err != nil {
+		t.Fatal(err)
+	}
+	if err = f.server.samplePlanUsage(ctx, claudePlan); err != nil {
+		t.Fatal(err)
+	}
+	if usageReads.Load() != 2 {
+		t.Fatalf("2-hour idle fallback did not sample: reads=%d", usageReads.Load())
+	}
+	// Restore the single fresh sample for the history assertions below.
+	if _, err = f.server.pool.Exec(ctx, `DELETE FROM mira_claude_account_usage_samples WHERE node_account_id=$1 AND sampled_at < now()-interval '1 hour'`, id); err != nil {
+		t.Fatal(err)
+	}
 	// Older observations: an earlier failure gap and a higher remaining value.
 	old := time.Now().Add(-20 * time.Minute)
 	if _, err = f.server.pool.Exec(ctx, `INSERT INTO mira_claude_account_usage_samples(node_account_id,sample_slot,sampled_at,credential_revision,status,usage)

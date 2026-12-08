@@ -14,7 +14,10 @@ import (
 	"github.com/ssine/mira/node/internal/miraserver/nodes"
 )
 
-const SampleInterval = 5 * time.Minute
+const (
+	SampleInterval     = 5 * time.Minute
+	IdleSampleInterval = 2 * time.Hour
+)
 
 var HistoryRanges = map[string]time.Duration{
 	"24h": 24 * time.Hour,
@@ -82,6 +85,33 @@ func (service *Service) AccountHistory(ctx context.Context, node *nodes.Node, ra
 	}
 	defer rows.Close()
 	points := []map[string]any{}
+	var priorAt time.Time
+	var priorStatus string
+	var priorType, priorEmail *string
+	var priorRemaining *float64
+	var priorResetsAt *time.Time
+	var priorResetCount *string
+	if priorErr := service.pool.QueryRow(ctx, `SELECT sampled_at,status,account_type,email,remaining,resets_at,reset_count::text
+		FROM mira_account_quota_samples WHERE node_id=$1 AND sampled_at < $2
+		ORDER BY sampled_at DESC LIMIT 1`, node.NodeID, from).Scan(&priorAt, &priorStatus, &priorType, &priorEmail, &priorRemaining, &priorResetsAt, &priorResetCount); priorErr == nil &&
+		from.Sub(priorAt) <= IdleSampleInterval+SampleInterval &&
+		priorStatus == "ok" && accountType != nil && *accountType == "chatgpt" && email != nil && *email != "" &&
+		priorType != nil && *priorType == *accountType && priorEmail != nil && *priorEmail == *email && priorRemaining != nil {
+		carried := map[string]any{"at": from.UnixMilli(), "remaining": *priorRemaining, "resetsAt": nil, "resetCount": nil, "carried": true}
+		if priorResetsAt != nil {
+			carried["resetsAt"] = priorResetsAt.UnixMilli()
+		}
+		if priorResetCount != nil {
+			value, parseErr := postgresTextInt(*priorResetCount)
+			if parseErr != nil {
+				return nil, parseErr
+			}
+			carried["resetCount"] = value
+		}
+		points = append(points, carried)
+	} else if priorErr != nil && !errors.Is(priorErr, pgx.ErrNoRows) {
+		return nil, priorErr
+	}
 	for rows.Next() {
 		var sampledAt time.Time
 		var status string
@@ -110,6 +140,10 @@ func (service *Service) AccountHistory(ctx context.Context, node *nodes.Node, ra
 				point["resetCount"] = value
 			}
 		}
+		if len(points) == 1 && points[0]["carried"] == true && points[0]["at"] == point["at"] {
+			points[0] = point
+			continue
+		}
 		points = append(points, point)
 	}
 	if err := rows.Err(); err != nil {
@@ -117,7 +151,7 @@ func (service *Service) AccountHistory(ctx context.Context, node *nodes.Node, ra
 	}
 	return map[string]any{
 		"account": account, "range": rangeName, "from": from.UnixMilli(), "to": now.UnixMilli(),
-		"intervalMs": SampleInterval.Milliseconds(), "points": points,
+		"intervalMs": SampleInterval.Milliseconds(), "idleIntervalMs": IdleSampleInterval.Milliseconds(), "points": points,
 	}, nil
 }
 

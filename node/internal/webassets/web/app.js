@@ -850,7 +850,7 @@ function refreshAccountChoices(preferred) {
   const node = dashboardNodes.get($("#agentRuntimeNode").value);
   const engine = agent.threadId ? engineOf(agent.threadId) : null;
   const previous = preferred ?? agent.accountSelections.get(node?.nodeId) ?? "";
-  const codex = (node?.capabilities?.appServer ? node.codexAccounts?.length ? node.codexAccounts : [{ name: "默认账号", nodeAccountId: "", enabled: true, isDefault: true }] : []).filter(a => !a.deletedAt);
+  const codex = (node?.capabilities?.appServer ? node.codexAccounts?.length ? node.codexAccounts : node.capabilities?.codexAccountsV1 ? [] : [{ name: "默认账号", nodeAccountId: "", enabled: true, isDefault: true }] : []).filter(a => !a.deletedAt);
   const claude = node?.capabilities?.claudeRuntimeV1 ? (node.claudeAccounts || []) : [];
   for (const select of [$("#conversationAccount"), $("#agentRuntimeAccount"), $("#conversationDetailsAccount")]) {
     const accounts = select.id === "agentRuntimeAccount" ? codex : [...codex, ...claude, ...(node?.antigravityAccounts || [])].filter(a => !engine || (a.engine || "codex") === engine);

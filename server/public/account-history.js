@@ -13,6 +13,14 @@ export function quotaSegments(points) {
   return samples.length ? [samples] : [];
 }
 
+export function quotaFlatTailTarget(points, to, idleIntervalMs) {
+  if (!Array.isArray(points) || !points.length || !Number.isFinite(to)) return null;
+  const last = points[points.length - 1];
+  if (!Number.isFinite(last?.at) || !Number.isFinite(last?.remaining) || to <= last.at) return null;
+  const maxHold = (Number.isFinite(idleIntervalMs) && idleIntervalMs > 0 ? idleIntervalMs : 5 * 60_000) + 5 * 60_000;
+  return to - last.at <= maxHold ? to : null;
+}
+
 const hourMs = 3600_000;
 const weekMs = 7 * 24 * hourMs;
 const referencePeriods = new Map([
@@ -264,10 +272,16 @@ export class AccountHistory {
       el("line", { x1: this.x(reference.from), y1: this.y(reference.remainingFrom),
         x2: this.x(reference.to), y2: this.y(reference.remainingTo), class: "quota-reference", "aria-hidden": "true" });
     }
+    const tailTo = quotaFlatTailTarget(points, data?.to, data?.idleIntervalMs ?? data?.intervalMs);
     for (const segment of segments) {
       const first = segment[0];
-      if (segment.length === 1) el("circle", { cx: this.x(first.at), cy: this.y(first.remaining), r: 3, class: "quota-dot" });
-      else el("path", { d: `M${this.x(first.at)},${this.y(first.remaining)}${segment.slice(1).map(point => `H${this.x(point.at)}V${this.y(point.remaining)}`).join("")}`, class: "quota-line" });
+      const tail = tailTo !== null ? `H${this.x(tailTo)}` : "";
+      if (segment.length === 1) {
+        if (tail) el("path", { d: `M${this.x(first.at)},${this.y(first.remaining)}${tail}`, class: "quota-line" });
+        el("circle", { cx: this.x(first.at), cy: this.y(first.remaining), r: 3, class: "quota-dot" });
+      } else {
+        el("path", { d: `M${this.x(first.at)},${this.y(first.remaining)}${segment.slice(1).map(point => `H${this.x(point.at)}V${this.y(point.remaining)}`).join("")}${tail}`, class: "quota-line" });
+      }
     }
     this.marker = el("circle", { r: 4, class: "quota-marker hidden" });
     this.tooltip = el("g", { class: "quota-tooltip hidden", "aria-hidden": "true" });

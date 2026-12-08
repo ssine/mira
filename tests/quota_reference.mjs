@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { quotaReferences } from '../server/public/account-history.js';
+import { quotaReferences, quotaFlatTailTarget } from '../server/public/account-history.js';
 const day = 86400_000, week = 7 * day;
 const p = (at, remaining, resetsAt = week) => ({ at, remaining, resetsAt });
 const lines = points => quotaReferences(points, 0, 14 * day);
@@ -59,4 +59,11 @@ assert.equal(early[0].to, 2.5 * hour);
 assert.equal(early[1].from, early[0].to, 'the corrected Google cycle does not overlap its predecessor');
 for (const value of [80, 100]) assert.deepEqual(google([p(hour, value, null)], '5h'), []);
 for (const window of ['daily', null]) assert.deepEqual(google(shortCycle, window), []);
+// Idle periods hold the last observed quota horizontally up to `to`, without
+// extending across error gaps or long offline windows.
+const twoHours = 2 * hour;
+assert.equal(quotaFlatTailTarget([p(0, 80)], hour, twoHours), hour, 'flat tail extends inside the 2h idle window');
+assert.equal(quotaFlatTailTarget([p(0, 80)], twoHours + 6 * 60_000, twoHours), null, 'stale offline tail is not fabricated');
+assert.equal(quotaFlatTailTarget([p(0, 80), { at: hour, remaining: null }], hour + 60_000, twoHours), null, 'error tail stays a gap');
+assert.equal(quotaFlatTailTarget([p(hour, 80)], hour, twoHours), null, 'no zero-width tail');
 console.log('quota reference tests passed');

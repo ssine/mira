@@ -12,6 +12,7 @@ export function accountNode(node, bindingId = "") {
   if (account?.deletedAt) return null;
   if (!account) return bindingId ? null : node;
   return { ...node, nodeAccountId: account.nodeAccountId, accountName: account.name, accountRevision: account.credentialRevision ?? account.revision,
+    accountObservedAt: Date.parse(account.observedAt) || 0,
     desiredAppServer: account.desiredAppServer, reportedAppServer: account.reportedAppServer, accountSnapshot: account.snapshot };
 }
 

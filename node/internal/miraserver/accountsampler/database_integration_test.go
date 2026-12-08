@@ -117,8 +117,13 @@ func TestSampleIntegration(t *testing.T) {
 		t.Fatalf("stored sample contains a sensitive account field: %s", persisted)
 	}
 
-	// A response from a replaced runtime must not be stored under the old key.
+	// Idle node skips the 5-minute tick, then becomes due after IdleSampleInterval.
 	now = now.Add(SampleInterval)
+	if idle, err := sampler.Sample(ctx, node); err != nil || idle {
+		t.Fatalf("idle five-minute tick returned inserted=%v err=%v", idle, err)
+	}
+	// A response from a replaced runtime must not be stored under the old key.
+	now = now.Add(IdleSampleInterval)
 	started := make(chan struct{})
 	release := make(chan struct{})
 	sampler.accounts = fakeAccountReader{read: func(context.Context, string) (channel.AccountSnapshot, error) {

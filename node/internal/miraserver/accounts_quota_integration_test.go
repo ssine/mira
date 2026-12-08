@@ -89,12 +89,20 @@ func TestAccountQuotaSlotsAndIdentityIsolation(t *testing.T) {
 	}
 	now = now.Add(accountsampler.SampleInterval)
 	f.node.CodexAccounts[0].Reported["runtimeId"] = "restarted-runtime"
+	// Idle account without Mira-monitored request activity skips the 5-minute tick.
+	sample(0, false)
+	// Recording an execution event triggers sampling on the 5-minute cadence.
+	exec(`INSERT INTO mira_codex_execution_events(operation_id,store_id,thread_id,generation,node_account_id,runtime_id,revision,kind,created_at)
+	 VALUES($1::uuid,'quota-test','thread-1',1,$2::uuid,'restarted-runtime',1,'turn/completed',$3)`, uuid(), a, now.Add(-time.Minute))
 	sample(0, true)
 	var identity string
 	err = pool.QueryRow(ctx, `SELECT identity_key FROM mira_codex_account_samples WHERE node_account_id=$1::uuid ORDER BY sample_slot DESC LIMIT 1`, a).Scan(&identity)
 	if err != nil || identity != aIdentity {
 		t.Fatalf("restart split identity: %v", err)
 	}
+	// After 2 hours of inactivity the idle fallback triggers a sample automatically.
+	now = now.Add(accountsampler.IdleSampleInterval)
+	sample(0, true)
 	now = now.Add(accountsampler.SampleInterval)
 	f.node.CodexAccounts[0].CredentialRevision++
 	exec(`UPDATE mira_node_codex_accounts SET credential_revision=2 WHERE node_account_id=$1::uuid`, a)

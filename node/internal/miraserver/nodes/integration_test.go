@@ -98,6 +98,9 @@ func TestPostgresLifecycle(t *testing.T) {
 	if err != nil || node == nil || len(node.Aliases) != 1 || node.ChannelStatus["connected"] != true {
 		t.Fatalf("get Node = %#v, %v", node, err)
 	}
+	if len(node.CodexAccounts) != 0 {
+		t.Fatalf("codexAccountsV1 node should not auto-create a default account: %#v", node.CodexAccounts)
+	}
 	account, err := service.CreateAccount(ctx, request, principal, nodeID, map[string]any{"name": "Second account"})
 	if err != nil || account.Status != 201 {
 		t.Fatalf("create account = %#v, %v", account, err)

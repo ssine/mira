@@ -34,18 +34,19 @@ type CodexAccount struct {
 	ObservedAt         *string        `json:"observedAt"`
 }
 
-// Each Node has one backwards-compatible binding for its existing CODEX_HOME.
-// Stable IDs avoid creating new accounts on registration retries or upgrades.
+// Legacy pre-codexAccountsV1 Nodes keep one backwards-compatible binding for
+// their existing CODEX_HOME. Modern multi-account Nodes start clean and let
+// administrators create explicit Codex accounts instead of a default stub.
 func (service *Service) ensureDefaultAccount(ctx context.Context, nodeID string) error {
 	_, err := service.db.Exec(ctx, `WITH account AS (
       INSERT INTO mira_codex_accounts(account_id,name)
       SELECT md5('mira:legacy-account:' || node_id::text)::uuid,'默认账号' FROM codex_nodes
-      WHERE node_id=$1::uuid AND capabilities->>'appServer'='true'
+      WHERE node_id=$1::uuid AND capabilities->>'appServer'='true' AND COALESCE(capabilities->>'codexAccountsV1','false')<>'true'
       ON CONFLICT DO NOTHING
     ) INSERT INTO mira_node_codex_accounts(node_account_id,node_id,account_id,is_default)
       SELECT md5('mira:legacy-binding:' || node_id::text)::uuid,node_id,
         md5('mira:legacy-account:' || node_id::text)::uuid,true FROM codex_nodes
-      WHERE node_id=$1::uuid AND capabilities->>'appServer'='true' ON CONFLICT DO NOTHING`, nodeID)
+      WHERE node_id=$1::uuid AND capabilities->>'appServer'='true' AND COALESCE(capabilities->>'codexAccountsV1','false')<>'true' ON CONFLICT DO NOTHING`, nodeID)
 	return err
 }
 
