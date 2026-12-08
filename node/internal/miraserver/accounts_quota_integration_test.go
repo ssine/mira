@@ -89,6 +89,9 @@ func TestAccountQuotaSlotsAndIdentityIsolation(t *testing.T) {
 	}
 	now = now.Add(accountsampler.SampleInterval)
 	f.node.CodexAccounts[0].Reported["runtimeId"] = "restarted-runtime"
+	// Stale running routes from a dead runtime must not defeat the 2-hour idle fallback.
+	exec(`INSERT INTO mira_codex_execution_routes(store_id,thread_id,generation,node_account_id,runtime_id,revision,state,updated_at)
+	 VALUES('quota-test','stale-thread',1,$1::uuid,'dead-runtime',1,'running',$2)`, a, now.Add(-time.Hour))
 	// Idle account without Mira-monitored request activity skips the 5-minute tick.
 	sample(0, false)
 	// Recording an execution event triggers sampling on the 5-minute cadence.

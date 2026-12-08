@@ -212,37 +212,44 @@ func codexCredentialChanged(selected *nodes.CodexAccount, lastIdentity *string, 
 }
 
 func hasRecentCodexAccountActivity(ctx context.Context, q queryRower, node *nodes.Node, bindingID string, since time.Time) (bool, error) {
+	runtimeID := ""
 	if node != nil {
 		if busy, _ := node.ReportedAppServer["busy"].(bool); busy {
 			return true, nil
 		}
+		runtimeID = stringRuntimeID(node.ReportedAppServer)
 	}
 	var active bool
 	err := q.QueryRow(ctx, `SELECT
-	  EXISTS(SELECT 1 FROM mira_codex_execution_routes WHERE node_account_id=$1::uuid AND (state IN ('starting','running') OR updated_at>$2))
+	  EXISTS(SELECT 1 FROM mira_codex_execution_routes
+	    WHERE node_account_id=$1::uuid
+	      AND (updated_at>$2 OR ($3<>'' AND runtime_id=$3 AND state IN ('starting','running'))))
 	  OR EXISTS(SELECT 1 FROM mira_codex_execution_events WHERE node_account_id=$1::uuid AND created_at>$2)
 	  OR EXISTS(SELECT 1 FROM mira_codex_thread_runtimes r
 	    JOIN codex_thread_projections p USING(store_id,thread_id)
 	    JOIN codex_store_events e ON e.store_id=p.store_id AND e.event_seq=p.through_event_seq
-	    WHERE r.node_account_id=$1::uuid AND e.created_at>$2)`, bindingID, since).Scan(&active)
+	    WHERE r.node_account_id=$1::uuid AND e.created_at>$2)`, bindingID, since, runtimeID).Scan(&active)
 	return active, err
 }
 
 func hasRecentNodeCodexActivity(ctx context.Context, q queryRower, node *nodes.Node, since time.Time) (bool, error) {
+	runtimeID := ""
 	if node != nil {
 		if busy, _ := node.ReportedAppServer["busy"].(bool); busy {
 			return true, nil
 		}
+		runtimeID = stringRuntimeID(node.ReportedAppServer)
 	}
 	var active bool
 	err := q.QueryRow(ctx, `SELECT
 	  EXISTS(SELECT 1 FROM mira_codex_execution_routes r JOIN mira_node_codex_accounts b USING(node_account_id)
-	    WHERE b.node_id=$1::uuid AND (r.state IN ('starting','running') OR r.updated_at>$2))
+	    WHERE b.node_id=$1::uuid
+	      AND (r.updated_at>$2 OR ($3<>'' AND r.runtime_id=$3 AND r.state IN ('starting','running'))))
 	  OR EXISTS(SELECT 1 FROM mira_codex_execution_events e JOIN mira_node_codex_accounts b USING(node_account_id)
 	    WHERE b.node_id=$1::uuid AND e.created_at>$2)
 	  OR EXISTS(SELECT 1 FROM mira_codex_thread_runtimes r
 	    JOIN codex_thread_projections p USING(store_id,thread_id)
 	    JOIN codex_store_events e ON e.store_id=p.store_id AND e.event_seq=p.through_event_seq
-	    WHERE r.node_id=$1::uuid AND e.created_at>$2)`, node.NodeID, since).Scan(&active)
+	    WHERE r.node_id=$1::uuid AND e.created_at>$2)`, node.NodeID, since, runtimeID).Scan(&active)
 	return active, err
 }

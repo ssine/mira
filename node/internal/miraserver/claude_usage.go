@@ -338,7 +338,7 @@ func (server *Server) startPlanUsageSampler(ctx context.Context) func() {
 func planProviderActivitySQL(provider planProvider, accountExpr, sinceExpr string) string {
 	if provider == googlePlan {
 		return `(EXISTS (SELECT 1 FROM mira_agy_turns gt WHERE gt.account_id=` + accountExpr + ` AND (gt.status='running' OR gt.created_at>` + sinceExpr + `))
- OR EXISTS (SELECT 1 FROM mira_agy_events ge JOIN mira_agy_turns gt ON gt.turn_id=ge.turn_id WHERE gt.account_id=` + accountExpr + ` AND ge.created_at>` + sinceExpr + `))`
+ OR EXISTS (SELECT 1 FROM mira_agy_events ge JOIN mira_agy_turns gt ON gt.id=ge.turn_id WHERE gt.account_id=` + accountExpr + ` AND ge.created_at>` + sinceExpr + `))`
 	}
 	return `(EXISTS (SELECT 1 FROM mira_claude_sessions cs WHERE cs.node_account_id=` + accountExpr + ` AND (cs.active_turn IS NOT NULL OR cs.updated_at>` + sinceExpr + `))
  OR EXISTS (SELECT 1 FROM mira_claude_usage cu WHERE cu.node_account_id=` + accountExpr + ` AND cu.happened_at>` + sinceExpr + `))`
