@@ -9,9 +9,11 @@ import (
 	"fmt"
 	"math"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
+	"github.com/gorilla/websocket"
 	"github.com/ssine/mira/node/internal/miraserver/foundation"
 	"github.com/ssine/mira/node/internal/miraserver/views"
 )
@@ -648,5 +650,238 @@ func TestAntigravityTurnFork(t *testing.T) {
 	wholeSummary := f.call("GET", "/v1/antigravity/sessions/"+wholeFork["sessionId"].(string), nil)
 	if wholeSummary["title"] != "Origin (2)" || wholeSummary["forkedFromTurnId"] != turn2 {
 		t.Fatalf("unexpected whole fork summary: %+v", wholeSummary)
+	}
+	// Legacy raw-v1 fork at Turn 2 should skip duplicating Turn 1's bulky raw-v1 parts.
+	var wholeForkParts int
+	if err := f.server.pool.QueryRow(ctx, "SELECT count(*) FROM mira_agy_parts WHERE session_id=$1", wholeFork["sessionId"].(string)).Scan(&wholeForkParts); err != nil {
+		t.Fatal(err)
+	}
+	if wholeForkParts != 1 {
+		t.Fatalf("expected only target raw-v1 turn parts copied, got %d", wholeForkParts)
+	}
+}
+
+func TestAntigravityDeltaChainFailureCleanupAndCacheEndpoints(t *testing.T) {
+	f := newClaudeFixture(t)
+	ctx := context.Background()
+	f.server.views = views.New(f.server.pool)
+	exec := func(sql string, args ...any) {
+		t.Helper()
+		if _, e := f.server.pool.Exec(ctx, sql, args...); e != nil {
+			t.Fatal(e)
+		}
+	}
+	exec(`UPDATE codex_nodes SET capabilities = capabilities || '{"antigravityRuntimeV1":true,"antigravitySessionCacheV1":true,"antigravitySessionCacheStatusV1":true}'::jsonb WHERE node_id=$1`, f.nodeID)
+	acct, sessID := uuidClaude(), uuidClaude()
+	exec("INSERT INTO mira_agy_accounts(node_account_id,node_id,name,auth_type,configured) VALUES($1,$2,'DeltaAcct','google',true)", acct, f.nodeID)
+	exec("INSERT INTO mira_agy_sessions(id,creation_digest,node_id,account_id,cwd,title,model) VALUES($1,'',$2,$3,'/test','Delta','gemini-4-neon-xhigh')", sessID, f.nodeID, acct)
+
+	nodeHeaders := map[string]string{"Authorization": "Bearer " + f.token}
+	manifestHex := func(data []byte) string {
+		h := sha256.Sum256(data)
+		m := sha256.Sum256([]byte(hex.EncodeToString(h[:]) + "\n"))
+		return hex.EncodeToString(m[:])
+	}
+	shaHex := func(s string) string {
+		h := sha256.Sum256([]byte(s))
+		return hex.EncodeToString(h[:])
+	}
+
+	// Turn 1: zstd-v2 keyframe.
+	t1, nativeID := uuidClaude(), uuidClaude()
+	kfWire := []byte("fake-zstd-keyframe-bytes")
+	kfContent := shaHex("uncompressed-turn-1")
+	exec("INSERT INTO mira_agy_turns(id,session_id,node_id,account_id,runtime_id,request_digest,base_turn) VALUES($1,$2,$3,$4,'rt','',NULL)", t1, sessID, f.nodeID, acct)
+	exec("UPDATE mira_agy_sessions SET active_turn=$2 WHERE id=$1", sessID, t1)
+	if st, raw := f.request("PUT", "/v1/antigravity/storage/"+t1+"/parts/0", string(kfWire), nodeHeaders); st != 200 {
+		t.Fatalf("t1 put: %d %s", st, raw)
+	}
+	if st, raw := f.request("POST", "/v1/antigravity/storage/"+t1+"/finish", agyCheckpoint{
+		NativeID: nativeID, Version: "1.5.25", Count: 1, Bytes: int64(len(kfWire)), Hash: manifestHex(kfWire),
+		Format: agyFormatZstdV2, ContentSHA256: kfContent,
+	}, nodeHeaders); st != 200 {
+		t.Fatalf("t1 finish: %d %s", st, raw)
+	}
+
+	// Turn 2: delta-v2 referencing Turn 1.
+	t2 := uuidClaude()
+	d2Wire := []byte("fake-delta-turn-2")
+	d2Content := shaHex("uncompressed-turn-2")
+	exec("INSERT INTO mira_agy_turns(id,session_id,node_id,account_id,runtime_id,request_digest,base_turn) VALUES($1,$2,$3,$4,'rt','',$5)", t2, sessID, f.nodeID, acct, t1)
+	exec("UPDATE mira_agy_sessions SET active_turn=$2 WHERE id=$1", sessID, t2)
+	if st, raw := f.request("PUT", "/v1/antigravity/storage/"+t2+"/parts/0", string(d2Wire), nodeHeaders); st != 200 {
+		t.Fatalf("t2 put: %d %s", st, raw)
+	}
+	if st, raw := f.request("POST", "/v1/antigravity/storage/"+t2+"/finish", agyCheckpoint{
+		NativeID: nativeID, Version: "1.5.25", Count: 1, Bytes: int64(len(d2Wire)), Hash: manifestHex(d2Wire),
+		Format: agyFormatDeltaV2, DeltaBaseTurn: t1, ContentSHA256: d2Content,
+	}, nodeHeaders); st != 200 {
+		t.Fatalf("t2 finish: %d %s", st, raw)
+	}
+
+	// Turn 3: stages a large orphan chunk then fails -> parts and unreferenced chunks must be deleted immediately.
+	t3 := uuidClaude()
+	orphanWire := []byte("orphan-chunk-that-must-be-reclaimed")
+	exec("INSERT INTO mira_agy_turns(id,session_id,node_id,account_id,runtime_id,request_digest,base_turn) VALUES($1,$2,$3,$4,'rt','',$5)", t3, sessID, f.nodeID, acct, t2)
+	exec("UPDATE mira_agy_sessions SET active_turn=$2 WHERE id=$1", sessID, t3)
+	if st, raw := f.request("PUT", "/v1/antigravity/storage/"+t3+"/parts/0", string(orphanWire), nodeHeaders); st != 200 {
+		t.Fatalf("t3 put: %d %s", st, raw)
+	}
+	if st, raw := f.request("POST", "/v1/antigravity/storage/"+t3+"/finish", agyCheckpoint{Error: "failed mid-save"}, nodeHeaders); st != 200 {
+		t.Fatalf("t3 finish error: %d %s", st, raw)
+	}
+	var orphanParts, sessionChunks int
+	if err := f.server.pool.QueryRow(ctx, "SELECT count(*) FROM mira_agy_parts WHERE turn_id=$1", t3).Scan(&orphanParts); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.server.pool.QueryRow(ctx, "SELECT count(*) FROM mira_agy_chunks WHERE session_id=$1", sessID).Scan(&sessionChunks); err != nil {
+		t.Fatal(err)
+	}
+	if orphanParts != 0 || sessionChunks != 2 {
+		t.Fatalf("expected failed turn parts=0 and session chunks=2, got parts=%d chunks=%d", orphanParts, sessionChunks)
+	}
+
+	// Turn 4: GET base returns 2-link chain [t1, t2] and GET chain/{tid}/0 serves both links while rejecting unrelated turns.
+	t4 := uuidClaude()
+	exec("INSERT INTO mira_agy_turns(id,session_id,node_id,account_id,runtime_id,request_digest,base_turn) VALUES($1,$2,$3,$4,'rt','',$5)", t4, sessID, f.nodeID, acct, t2)
+	exec("UPDATE mira_agy_sessions SET active_turn=$2 WHERE id=$1", sessID, t4)
+	st, rawBase := f.request("GET", "/v1/antigravity/storage/"+t4+"/base", nil, nodeHeaders)
+	if st != 200 {
+		t.Fatalf("t4 base: %d %s", st, rawBase)
+	}
+	var meta agyCheckpoint
+	if err := json.Unmarshal(rawBase, &meta); err != nil {
+		t.Fatal(err)
+	}
+	if meta.TurnID != t2 || meta.Format != agyFormatDeltaV2 || meta.ContentSHA256 != d2Content || len(meta.Chain) != 2 ||
+		meta.Chain[0].TurnID != t1 || meta.Chain[0].Format != agyFormatZstdV2 ||
+		meta.Chain[1].TurnID != t2 || meta.Chain[1].Format != agyFormatDeltaV2 {
+		t.Fatalf("unexpected delta chain meta: %+v", meta)
+	}
+	if st, b := f.request("GET", "/v1/antigravity/storage/"+t4+"/chain/"+t1+"/0", nil, nodeHeaders); st != 200 || string(b) != string(kfWire) {
+		t.Fatalf("chain t1 part: %d %q", st, string(b))
+	}
+	if st, b := f.request("GET", "/v1/antigravity/storage/"+t4+"/chain/"+t2+"/0", nil, nodeHeaders); st != 200 || string(b) != string(d2Wire) {
+		t.Fatalf("chain t2 part: %d %q", st, string(b))
+	}
+	if st, _ := f.request("GET", "/v1/antigravity/storage/"+t4+"/chain/"+t3+"/0", nil, nodeHeaders); st != 403 {
+		t.Fatalf("unrelated turn in chain should return 403, got %d", st)
+	}
+	// Finish t4 as failed to release active_turn before fork & cache tests.
+	if st, raw := f.request("POST", "/v1/antigravity/storage/"+t4+"/finish", agyCheckpoint{Error: "cancelled"}, nodeHeaders); st != 200 {
+		t.Fatalf("t4 cancel: %d %s", st, raw)
+	}
+
+	// Fork at Turn 2: verify delta_base_turn is remapped and both keyframe + delta links are preserved.
+	forkReq := uuidClaude()
+	forkRes := f.call("POST", "/v1/antigravity/sessions/"+sessID+"/fork", map[string]any{"requestId": forkReq, "lastTurnId": t2})
+	forkID := forkRes["sessionId"].(string)
+	var forkSaved string
+	if err := f.server.pool.QueryRow(ctx, "SELECT saved_turn::text FROM mira_agy_sessions WHERE id=$1", forkID).Scan(&forkSaved); err != nil {
+		t.Fatal(err)
+	}
+	forkPost := uuidClaude()
+	exec("INSERT INTO mira_agy_turns(id,session_id,node_id,account_id,runtime_id,request_digest,base_turn) VALUES($1,$2,$3,$4,'rt','',$5)", forkPost, forkID, f.nodeID, acct, forkSaved)
+	exec("UPDATE mira_agy_sessions SET active_turn=$2 WHERE id=$1", forkID, forkPost)
+	st, forkBaseRaw := f.request("GET", "/v1/antigravity/storage/"+forkPost+"/base", nil, nodeHeaders)
+	if st != 200 {
+		t.Fatalf("fork base: %d %s", st, forkBaseRaw)
+	}
+	var forkMeta agyCheckpoint
+	if err := json.Unmarshal(forkBaseRaw, &forkMeta); err != nil {
+		t.Fatal(err)
+	}
+	if !forkMeta.Fork || len(forkMeta.Chain) != 2 || forkMeta.Chain[0].Format != agyFormatZstdV2 || forkMeta.Chain[1].Format != agyFormatDeltaV2 || forkMeta.Chain[0].TurnID == t1 {
+		t.Fatalf("expected remapped 2-link fork chain, got %+v", forkMeta)
+	}
+	if st, b := f.request("GET", "/v1/antigravity/storage/"+forkPost+"/chain/"+forkMeta.Chain[0].TurnID+"/0", nil, nodeHeaders); st != 200 || string(b) != string(kfWire) {
+		t.Fatalf("fork keyframe part: %d %q", st, string(b))
+	}
+
+	// Cache status/configure + GET sessions/{id}/cache validation against Server saved_turn.
+	var mu sync.Mutex
+	cacheResp := map[string]any{
+		"state": "cached", "turnId": t2, "nativeId": nativeID, "runtimeVersion": "1.5.25",
+		"manifestHash": manifestHex(d2Wire), "contentSha256": d2Content,
+		"bytes": float64(5 * 1024 * 1024), "brainBytes": float64(2 * 1024 * 1024),
+	}
+	var lastAction string
+	var configuredLimit float64
+	dialer := websocket.Dialer{Subprotocols: []string{"mira-node-v1", "auth." + base64.RawURLEncoding.EncodeToString([]byte(f.token))}}
+	ws, _, err := dialer.Dial("ws"+strings.TrimPrefix(f.endpoint, "http")+"/v1/nodes/"+f.nodeID+"/connect", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ws.Close()
+	go func() {
+		for {
+			var msg map[string]any
+			if ws.ReadJSON(&msg) != nil {
+				return
+			}
+			if msg["type"] != "request" || msg["capability"] != agyEngine {
+				continue
+			}
+			params, _ := msg["params"].(map[string]any)
+			act, _ := params["action"].(string)
+			mu.Lock()
+			lastAction = act
+			var res map[string]any
+			switch act {
+			case "cache-session":
+				res = map[string]any{}
+				for k, v := range cacheResp {
+					res[k] = v
+				}
+			case "cache-status":
+				res = map[string]any{"maxBytes": float64(4 << 30), "usedBytes": float64(1024), "entries": float64(1), "cleanupPending": false}
+			case "cache-configure":
+				configuredLimit, _ = params["maxBytes"].(float64)
+				res = map[string]any{"maxBytes": configuredLimit, "usedBytes": float64(0), "entries": float64(0), "cleanupPending": false}
+			default:
+				res = map[string]any{}
+			}
+			mu.Unlock()
+			_ = ws.WriteJSON(map[string]any{"type": "response", "requestId": msg["requestId"], "ok": true, "result": res})
+		}
+	}()
+	deadline := time.Now().Add(5 * time.Second)
+	for !f.server.channel.IsConnected(f.nodeID) && time.Now().Before(deadline) {
+		time.Sleep(25 * time.Millisecond)
+	}
+	if !f.server.channel.IsConnected(f.nodeID) {
+		t.Fatal("mock node channel did not connect")
+	}
+	stRes := f.call("POST", "/v1/antigravity/runtimes/"+f.nodeID+"/cache-status", map[string]any{})
+	mu.Lock()
+	gotAct := lastAction
+	mu.Unlock()
+	if gotAct != "cache-status" || stRes["entries"].(float64) != 1 {
+		t.Fatalf("unexpected cache-status: action=%s resp=%+v", gotAct, stRes)
+	}
+	cfgRes := f.call("POST", "/v1/antigravity/runtimes/"+f.nodeID+"/cache-configure", map[string]any{"maxBytes": float64(2 << 30)})
+	mu.Lock()
+	gotAct, gotLim := lastAction, configuredLimit
+	mu.Unlock()
+	if gotAct != "cache-configure" || gotLim != float64(2<<30) || cfgRes["maxBytes"].(float64) != float64(2<<30) {
+		t.Fatalf("unexpected cache-configure: %+v", cfgRes)
+	}
+	hit := f.call("GET", "/v1/antigravity/sessions/"+sessID+"/cache", nil)
+	if hit["state"] != "loaded" {
+		t.Fatalf("expected loaded cache hit, got %+v", hit)
+	}
+	mu.Lock()
+	cacheResp["contentSha256"] = shaHex("stale-content")
+	mu.Unlock()
+	stale := f.call("GET", "/v1/antigravity/sessions/"+sessID+"/cache", nil)
+	if stale["state"] != "unloaded" {
+		t.Fatalf("expected unloaded on stale contentSha256, got %+v", stale)
+	}
+	mu.Lock()
+	cacheResp["state"] = "disabled"
+	mu.Unlock()
+	disabled := f.call("GET", "/v1/antigravity/sessions/"+sessID+"/cache", nil)
+	if disabled["state"] != "unloaded" {
+		t.Fatalf("expected unloaded when disabled, got %+v", disabled)
 	}
 }

@@ -18,9 +18,27 @@ import (
 // Only the reserved turn's Node can read its base checkpoint or stage a successor.
 // Chunks are immutable and deduplicated within a session. The head advances in
 // the same transaction as the completion receipt and terminal event.
-const agyChunkSize = 1 << 20
+const (
+	agyChunkSize     = 1 << 20
+	agyFormatRawV1   = "raw-v1"
+	agyFormatZstdV2  = "zstd-v2"
+	agyFormatDeltaV2 = "delta-v2"
+	agyMaxDeltaDepth = 128
+)
 
 func agyDigest(b []byte) []byte { h := sha256.Sum256(b); return h[:] }
+func agyHex64(s string) bool {
+	if len(s) != 64 {
+		return false
+	}
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if !((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f')) {
+			return false
+		}
+	}
+	return true
+}
 func agyBody(r *http.Request, n int64) ([]byte, error) {
 	data, err := io.ReadAll(io.LimitReader(r.Body, n+1))
 	if int64(len(data)) > n {
@@ -29,15 +47,112 @@ func agyBody(r *http.Request, n int64) ([]byte, error) {
 	return data, err
 }
 
+type agyChainLink struct {
+	TurnID        string `json:"turnId"`
+	Format        string `json:"format"`
+	Count         int64  `json:"chunks"`
+	Bytes         int64  `json:"bytes"`
+	Hash          string `json:"hash"`
+	ContentSHA256 string `json:"contentSha256,omitempty"`
+}
+
 type agyCheckpoint struct {
-	NativeID    string `json:"nativeId"`
-	Version     string `json:"version"`
-	Count       int64  `json:"chunks"`
-	Bytes       int64  `json:"bytes"`
-	Hash        string `json:"hash"`
-	Error       string `json:"error,omitempty"`
-	Interrupted bool   `json:"interrupted,omitempty"`
-	Fork        bool   `json:"fork,omitempty"`
+	TurnID        string         `json:"turnId,omitempty"`
+	NativeID      string         `json:"nativeId"`
+	Version       string         `json:"version"`
+	Count         int64          `json:"chunks"`
+	Bytes         int64          `json:"bytes"`
+	Hash          string         `json:"hash"`
+	Error         string         `json:"error,omitempty"`
+	Interrupted   bool           `json:"interrupted,omitempty"`
+	Fork          bool           `json:"fork,omitempty"`
+	Format        string         `json:"format,omitempty"`
+	DeltaBaseTurn string         `json:"deltaBaseTurn,omitempty"`
+	ContentSHA256 string         `json:"contentSha256,omitempty"`
+	Chain         []agyChainLink `json:"chain,omitempty"`
+}
+
+func agyLoadDeltaChain(ctx context.Context, tx pgx.Tx, sessionID, headTurnID string) (agyCheckpoint, error) {
+	var head agyCheckpoint
+	seen := map[string]bool{}
+	chain := make([]agyChainLink, 0, 8)
+	cur := headTurnID
+	for cur != "" {
+		if seen[cur] || len(chain) >= agyMaxDeltaDepth {
+			return head, claudeError(409, "Antigravity checkpoint delta chain is invalid")
+		}
+		seen[cur] = true
+		var link agyChainLink
+		var status, nativeID, version, deltaBase, contentSHA string
+		var inherited bool
+		err := tx.QueryRow(ctx, `SELECT status,coalesce(native_id::text,''),coalesce(runtime_version,''),coalesce(chunk_count,0),coalesce(byte_count,0),coalesce(manifest_hash,''),inherited,checkpoint_format,coalesce(delta_base_turn::text,''),coalesce(content_sha256,'')
+ FROM mira_agy_turns WHERE id=$1 AND session_id=$2`, cur, sessionID).Scan(
+			&status, &nativeID, &version, &link.Count, &link.Bytes, &link.Hash, &inherited, &link.Format, &deltaBase, &contentSHA,
+		)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return head, claudeError(409, "Confirmed checkpoint link is missing")
+		}
+		if err != nil {
+			return head, err
+		}
+		if (status != "completed" && status != "interrupted") || link.Count <= 0 || link.Bytes <= 0 || len(link.Hash) != 64 {
+			return head, claudeError(409, "Confirmed checkpoint link is incomplete")
+		}
+		link.TurnID = cur
+		link.ContentSHA256 = contentSHA
+		if len(chain) == 0 {
+			head = agyCheckpoint{
+				TurnID:        cur,
+				NativeID:      nativeID,
+				Version:       version,
+				Count:         link.Count,
+				Bytes:         link.Bytes,
+				Hash:          link.Hash,
+				Fork:          inherited,
+				Format:        link.Format,
+				DeltaBaseTurn: deltaBase,
+				ContentSHA256: contentSHA,
+			}
+		}
+		chain = append(chain, link)
+		if link.Format == agyFormatDeltaV2 {
+			if deltaBase == "" {
+				return head, claudeError(409, "Delta checkpoint is missing its base turn")
+			}
+			cur = deltaBase
+			continue
+		}
+		if deltaBase != "" {
+			return head, claudeError(409, "Keyframe checkpoint has unexpected delta base")
+		}
+		break
+	}
+	if len(chain) == 0 || chain[len(chain)-1].Format == agyFormatDeltaV2 {
+		return head, claudeError(409, "Antigravity checkpoint chain is missing a keyframe")
+	}
+	for l, r := 0, len(chain)-1; l < r; l, r = l+1, r-1 {
+		chain[l], chain[r] = chain[r], chain[l]
+	}
+	head.Chain = chain
+	return head, nil
+}
+
+func agyServePart(ctx context.Context, tx pgx.Tx, w http.ResponseWriter, turnID string, ordinal int64) error {
+	var data []byte
+	var hash string
+	err := tx.QueryRow(ctx, `SELECT c.body,p.hash FROM mira_agy_parts p JOIN mira_agy_chunks c USING(session_id,hash) WHERE p.turn_id=$1 AND p.ordinal=$2`, turnID, ordinal).Scan(&data, &hash)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return claudeError(409, "Confirmed checkpoint part is missing")
+	}
+	if err != nil {
+		return err
+	}
+	if hex.EncodeToString(agyDigest(data)) != hash {
+		return claudeError(409, "Checkpoint part is damaged")
+	}
+	w.Header().Set("Content-Type", "application/octet-stream")
+	_, err = w.Write(data)
+	return err
 }
 
 func (s *Server) agyStorage(ctx context.Context, w http.ResponseWriter, r *http.Request, node string, parts []string) error {
@@ -84,7 +199,7 @@ func (s *Server) agyStorage(ctx context.Context, w http.ResponseWriter, r *http.
 		if json.Unmarshal(raw, &c) != nil {
 			return claudeError(400, "Invalid checkpoint")
 		}
-		if err = s.agyFinish(ctx, tx, id, turn, c, raw); err != nil {
+		if err = s.agyFinish(ctx, tx, id, turn, base, c, raw); err != nil {
 			return err
 		}
 	} else {
@@ -96,33 +211,41 @@ func (s *Server) agyStorage(ctx context.Context, w http.ResponseWriter, r *http.
 			if base == "" {
 				return writeJSON(w, 200, nil)
 			}
-			var c agyCheckpoint
-			err = tx.QueryRow(ctx, `SELECT native_id::text,runtime_version,chunk_count,byte_count,manifest_hash,inherited FROM mira_agy_turns WHERE id=$1`, base).Scan(&c.NativeID, &c.Version, &c.Count, &c.Bytes, &c.Hash, &c.Fork)
+			c, err := agyLoadDeltaChain(ctx, tx, id, base)
 			if err != nil {
 				return err
 			}
 			return writeJSON(w, 200, c)
+		case op == "chain" && len(parts) == 4 && claudeUUID(parts[2]) && r.Method == "GET":
+			if base == "" {
+				return claudeError(404, "No base checkpoint")
+			}
+			n, e := strconv.ParseInt(parts[3], 10, 64)
+			if e != nil || n < 0 {
+				return claudeError(400, "Invalid part ordinal")
+			}
+			meta, err := agyLoadDeltaChain(ctx, tx, id, base)
+			if err != nil {
+				return err
+			}
+			allowed := false
+			for _, link := range meta.Chain {
+				if link.TurnID == parts[2] {
+					allowed = true
+					break
+				}
+			}
+			if !allowed {
+				return claudeError(403, "Turn is not in this checkpoint chain")
+			}
+			return agyServePart(ctx, tx, w, parts[2], n)
 		case (op == "base" || op == "parts") && len(parts) == 3:
 			n, e := strconv.ParseInt(parts[2], 10, 64)
 			if e != nil || n < 0 {
 				return claudeError(400, "Invalid part ordinal")
 			}
 			if op == "base" && r.Method == "GET" && base != "" {
-				var data []byte
-				var hash string
-				err = tx.QueryRow(ctx, `SELECT c.body,p.hash FROM mira_agy_parts p JOIN mira_agy_chunks c USING(session_id,hash) WHERE p.turn_id=$1 AND p.ordinal=$2`, base, n).Scan(&data, &hash)
-				if errors.Is(err, pgx.ErrNoRows) {
-					return claudeError(409, "Confirmed checkpoint part is missing")
-				}
-				if err != nil {
-					return err
-				}
-				if hex.EncodeToString(agyDigest(data)) != hash {
-					return claudeError(409, "Checkpoint part is damaged")
-				}
-				w.Header().Set("Content-Type", "application/octet-stream")
-				_, err = w.Write(data)
-				return err
+				return agyServePart(ctx, tx, w, base, n)
 			}
 			if op != "parts" || r.Method != "PUT" {
 				return claudeError(405, "Invalid checkpoint operation")
@@ -230,11 +353,40 @@ func agyAppendEvent(ctx context.Context, tx pgx.Tx, id, turn, operation string, 
 	_, err = tx.Exec(ctx, `INSERT INTO mira_conversation_messages(engine,store_id,thread_id,generation,item_seq,role,body,recorded_at) VALUES('antigravity','',$1,1,$2,$3,$4,now())`, id, seq, role, body)
 	return err
 }
-func (s *Server) agyFinish(ctx context.Context, tx pgx.Tx, id, turn string, c agyCheckpoint, raw []byte) error {
+func (s *Server) agyFinish(ctx context.Context, tx pgx.Tx, id, turn, baseTurn string, c agyCheckpoint, raw []byte) error {
 	status := "failed"
+	format := c.Format
+	deltaBase := c.DeltaBaseTurn
+	contentSHA := c.ContentSHA256
 	if c.Error == "" {
+		if format == "" {
+			format = agyFormatRawV1
+		}
 		if !claudeUUID(c.NativeID) || len(c.Version) == 0 || len(c.Version) > 128 || c.Count <= 0 || c.Bytes <= 0 || len(c.Hash) != 64 {
 			return claudeError(400, "Incomplete native checkpoint")
+		}
+		switch format {
+		case agyFormatRawV1:
+			if deltaBase != "" || (contentSHA != "" && !agyHex64(contentSHA)) {
+				return claudeError(400, "Invalid raw checkpoint metadata")
+			}
+		case agyFormatZstdV2:
+			if deltaBase != "" || !agyHex64(contentSHA) {
+				return claudeError(400, "Invalid compressed checkpoint metadata")
+			}
+		case agyFormatDeltaV2:
+			if !claudeUUID(deltaBase) || deltaBase != baseTurn || !agyHex64(contentSHA) {
+				return claudeError(400, "Invalid delta checkpoint base")
+			}
+			baseMeta, err := agyLoadDeltaChain(ctx, tx, id, deltaBase)
+			if err != nil {
+				return err
+			}
+			if (baseMeta.Format != agyFormatZstdV2 && baseMeta.Format != agyFormatDeltaV2) || len(baseMeta.Chain) >= agyMaxDeltaDepth {
+				return claudeError(409, "Delta checkpoint requires a compatible base chain")
+			}
+		default:
+			return claudeError(400, "Unsupported checkpoint format")
 		}
 		rows, err := tx.Query(ctx, `SELECT ordinal,hash,size FROM mira_agy_parts WHERE turn_id=$1 ORDER BY ordinal`, turn)
 		if err != nil {
@@ -272,10 +424,22 @@ func (s *Server) agyFinish(ctx context.Context, tx pgx.Tx, id, turn string, c ag
 		if err != nil {
 			return err
 		}
-	} else if len(c.Error) > 4096 {
-		return claudeError(400, "Invalid error length")
+	} else {
+		if len(c.Error) > 4096 {
+			return claudeError(400, "Invalid error length")
+		}
+		format, deltaBase, contentSHA = agyFormatRawV1, "", ""
+		// Failed turns never become recoverable; reclaim any staged parts and
+		// unreferenced chunks immediately in separate statements so the chunk
+		// cleanup observes the deleted parts.
+		if _, err := tx.Exec(ctx, `DELETE FROM mira_agy_parts WHERE turn_id=$1`, turn); err != nil {
+			return err
+		}
+		if _, err := tx.Exec(ctx, `DELETE FROM mira_agy_chunks c WHERE c.session_id=$1 AND NOT EXISTS (SELECT 1 FROM mira_agy_parts p WHERE p.session_id=c.session_id AND p.hash=c.hash)`, id); err != nil {
+			return err
+		}
 	}
-	_, err := tx.Exec(ctx, `UPDATE mira_agy_turns SET status=$2,native_id=NULLIF($3,'')::uuid,runtime_version=$4,chunk_count=$5,byte_count=$6,manifest_hash=$7,completion_digest=$8 WHERE id=$1`, turn, status, c.NativeID, c.Version, c.Count, c.Bytes, c.Hash, agyDigest(raw))
+	_, err := tx.Exec(ctx, `UPDATE mira_agy_turns SET status=$2,native_id=NULLIF($3,'')::uuid,runtime_version=$4,chunk_count=$5,byte_count=$6,manifest_hash=$7,completion_digest=$8,checkpoint_format=$9,delta_base_turn=NULLIF($10,'')::uuid,content_sha256=NULLIF($11,'') WHERE id=$1`, turn, status, c.NativeID, c.Version, c.Count, c.Bytes, c.Hash, agyDigest(raw), format, deltaBase, contentSHA)
 	if err != nil {
 		return err
 	}

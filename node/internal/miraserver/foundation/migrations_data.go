@@ -11,6 +11,9 @@ var antigravityUsageSQL string
 //go:embed migrations_native_fork.sql
 var nativeForkSQL string
 
+//go:embed migrations_antigravity_delta.sql
+var antigravityDeltaSQL string
+
 // Migration is one immutable database schema transition. Checksum is the SHA-256
 // of SQL and must stay compatible with the released JavaScript server.
 type Migration struct {
@@ -873,4 +876,5 @@ CREATE INDEX codex_thread_events_provider_idx
 	{Version: 53, Name: "antigravity-sessions", SQL: antigravitySQL, Checksum: "b6c49075987741d996ba77546a3e9cfa296983544721ac872445ba9a59a76950"},
 	{Version: 54, Name: "antigravity-plan-usage", SQL: antigravityUsageSQL, Checksum: "4bdd52665e7f87af790f2e5687a19594840430198f3173fc123eb61909311f5c"},
 	{Version: 55, Name: "native-turn-fork", SQL: nativeForkSQL, Checksum: "262b72569552483f01f6adf3a4271c287b3b3be819cd84bba49960d4c303df7f"},
+	{Version: 56, Name: "antigravity-checkpoint-delta", SQL: antigravityDeltaSQL, Checksum: "2cd99e909966298c8cdd55ab152308c4c602383febe6309235817f811199966f"},
 }

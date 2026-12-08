@@ -10,6 +10,8 @@
 /node/openssh/.cache/
 /node/openssh/out/
 /dist/
+/node/mira
+/node/mira.exe
 /node/mira-node
 /node/android/.gradle/
 /node/android/build/

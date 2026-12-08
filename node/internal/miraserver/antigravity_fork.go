@@ -106,20 +106,23 @@ func (s *Server) agyFork(ctx context.Context, w http.ResponseWriter, r *http.Req
 	}
 
 	type agyTurnRow struct {
-		id             string
-		nodeID         string
-		accountID      string
-		baseTurn       *string
-		status         string
-		nativeID       *string
-		runtimeVersion *string
-		chunkCount     *int64
-		byteCount      *int64
-		manifestHash   *string
-		createdAt      time.Time
+		id               string
+		nodeID           string
+		accountID        string
+		baseTurn         *string
+		status           string
+		nativeID         *string
+		runtimeVersion   *string
+		chunkCount       *int64
+		byteCount        *int64
+		manifestHash     *string
+		checkpointFormat string
+		deltaBaseTurn    *string
+		contentSHA256    *string
+		createdAt        time.Time
 	}
 	turnRows, err := tx.Query(ctx, `SELECT id::text,node_id::text,account_id::text,base_turn::text,status,
- native_id::text,runtime_version,chunk_count,byte_count,manifest_hash,created_at
+ native_id::text,runtime_version,chunk_count,byte_count,manifest_hash,checkpoint_format,delta_base_turn::text,content_sha256,created_at
  FROM mira_agy_turns WHERE session_id=$1`, sourceID)
 	if err != nil {
 		return err
@@ -129,7 +132,8 @@ func (s *Server) agyFork(ctx context.Context, w http.ResponseWriter, r *http.Req
 		t := &agyTurnRow{}
 		if err = turnRows.Scan(
 			&t.id, &t.nodeID, &t.accountID, &t.baseTurn, &t.status,
-			&t.nativeID, &t.runtimeVersion, &t.chunkCount, &t.byteCount, &t.manifestHash, &t.createdAt,
+			&t.nativeID, &t.runtimeVersion, &t.chunkCount, &t.byteCount, &t.manifestHash,
+			&t.checkpointFormat, &t.deltaBaseTurn, &t.contentSHA256, &t.createdAt,
 		); err != nil {
 			turnRows.Close()
 			return err
@@ -211,19 +215,77 @@ func (s *Server) agyFork(ctx context.Context, w http.ResponseWriter, r *http.Req
 		return err
 	}
 
+	// Determine which turns need their checkpoints copied: always include
+	// targetTurn's delta dependency chain and compact v2 turns, while skipping
+	// older bulky raw-v1 turns prior to targetTurn.
+	copyParts := map[string]bool{}
+	targetDeltaTurns := map[string]bool{}
+	for cur := target; cur != nil && !targetDeltaTurns[cur.id]; {
+		targetDeltaTurns[cur.id] = true
+		copyParts[cur.id] = true
+		if cur.checkpointFormat != agyFormatDeltaV2 || cur.deltaBaseTurn == nil || *cur.deltaBaseTurn == "" {
+			break
+		}
+		next := byID[*cur.deltaBaseTurn]
+		if next == nil || !seen[next.id] {
+			return claudeError(409, "该轮次增量基线不完整，暂无法分支。")
+		}
+		cur = next
+	}
 	for _, t := range chain {
-		var mappedBase *string
+		if t.checkpointFormat == agyFormatZstdV2 || t.checkpointFormat == agyFormatDeltaV2 {
+			validChain := true
+			visited := map[string]bool{}
+			for cur := t; cur != nil && !visited[cur.id]; {
+				visited[cur.id] = true
+				if cur.checkpointFormat != agyFormatDeltaV2 {
+					break
+				}
+				if cur.deltaBaseTurn == nil || *cur.deltaBaseTurn == "" || !seen[*cur.deltaBaseTurn] {
+					validChain = false
+					break
+				}
+				cur = byID[*cur.deltaBaseTurn]
+			}
+			if validChain {
+				for id := range visited {
+					copyParts[id] = true
+				}
+			}
+		}
+	}
+
+	copyTurnIDs := make([]string, 0, len(copyParts))
+	for _, t := range chain {
+		var mappedBase, mappedDeltaBase *string
 		if t.baseTurn != nil {
 			if id, ok := turnMap[*t.baseTurn]; ok {
 				mappedBase = &id
 			}
 		}
+		var chunkCount, byteCount *int64
+		var manifestHash, contentSHA *string
+		format := agyFormatRawV1
+		if copyParts[t.id] {
+			copyTurnIDs = append(copyTurnIDs, t.id)
+			chunkCount, byteCount, manifestHash, contentSHA = t.chunkCount, t.byteCount, t.manifestHash, t.contentSHA256
+			format = t.checkpointFormat
+			if format == "" {
+				format = agyFormatRawV1
+			}
+			if t.deltaBaseTurn != nil {
+				if id, ok := turnMap[*t.deltaBaseTurn]; ok {
+					mappedDeltaBase = &id
+				}
+			}
+		}
 		_, err = tx.Exec(ctx, `INSERT INTO mira_agy_turns(
  id,session_id,node_id,account_id,runtime_id,request_digest,base_turn,status,execution_known,
- native_id,runtime_version,chunk_count,byte_count,manifest_hash,created_at,inherited)
- VALUES($1,$2,$3,$4,'fork',$5,$6,$7,false,$8,$9,$10,$11,$12,$13,true)`,
+ native_id,runtime_version,chunk_count,byte_count,manifest_hash,checkpoint_format,delta_base_turn,content_sha256,created_at,inherited)
+ VALUES($1,$2,$3,$4,'fork',$5,$6,$7,false,$8,$9,$10,$11,$12,$13,$14,$15,$16,true)`,
 			turnMap[t.id], requestID, t.nodeID, t.accountID, agyDigest([]byte("fork:"+t.id)),
-			mappedBase, t.status, t.nativeID, t.runtimeVersion, t.chunkCount, t.byteCount, t.manifestHash, t.createdAt,
+			mappedBase, t.status, t.nativeID, t.runtimeVersion, chunkCount, byteCount, manifestHash,
+			format, mappedDeltaBase, contentSHA, t.createdAt,
 		)
 		if err != nil {
 			return err
@@ -234,11 +296,14 @@ func (s *Server) agyFork(ctx context.Context, w http.ResponseWriter, r *http.Req
  SELECT DISTINCT $2::uuid,c.hash,c.body
  FROM mira_agy_parts p JOIN mira_agy_chunks c ON c.session_id=p.session_id AND c.hash=p.hash
  WHERE p.session_id=$1::uuid AND p.turn_id=ANY($3::uuid[])
- ON CONFLICT DO NOTHING`, sourceID, requestID, oldTurnIDs)
+ ON CONFLICT DO NOTHING`, sourceID, requestID, copyTurnIDs)
 	if err != nil {
 		return err
 	}
 	for _, t := range chain {
+		if !copyParts[t.id] {
+			continue
+		}
 		tag, err := tx.Exec(ctx, `INSERT INTO mira_agy_parts(turn_id,ordinal,session_id,hash,size)
  SELECT $2::uuid,ordinal,$3::uuid,hash,size FROM mira_agy_parts WHERE turn_id=$1::uuid`,
 			t.id, turnMap[t.id], requestID,
@@ -246,7 +311,7 @@ func (s *Server) agyFork(ctx context.Context, w http.ResponseWriter, r *http.Req
 		if err != nil {
 			return err
 		}
-		if t.id == targetTurnID && tag.RowsAffected() != *target.chunkCount {
+		if targetDeltaTurns[t.id] && (t.chunkCount == nil || tag.RowsAffected() != *t.chunkCount) {
 			return claudeError(409, "该轮次快照分片不完整，暂无法分支。")
 		}
 	}

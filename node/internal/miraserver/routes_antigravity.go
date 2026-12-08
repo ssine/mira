@@ -6,6 +6,8 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"fmt"
+	"math"
 	"net/http"
 	"reflect"
 	"strconv"
@@ -39,12 +41,34 @@ func (s *Server) routeAntigravity(ctx context.Context, w http.ResponseWriter, r 
 		if len(p) != 3 || !claudeUUID(p[1]) || r.Method != "POST" {
 			break
 		}
-		if p[2] != "prepare" && p[2] != "status" && p[2] != "describe" && p[2] != "title" {
+		if p[2] != "prepare" && p[2] != "status" && p[2] != "describe" && p[2] != "title" && p[2] != "cache-status" && p[2] != "cache-configure" {
 			break
 		}
 		b, e := s.readBody(r)
 		if e != nil {
 			return e
+		}
+		if p[2] == "cache-status" || p[2] == "cache-configure" {
+			n, e := s.nodes.Get(ctx, p[1], false)
+			if e != nil {
+				return e
+			}
+			if n == nil || n.ApprovalStatus != "approved" || n.Capabilities["antigravitySessionCacheV1"] != true {
+				return claudeError(409, "Upgrade this Node to configure the Antigravity session cache")
+			}
+			params := map[string]any{"action": p[2]}
+			if p[2] == "cache-configure" {
+				limit, ok := b["maxBytes"].(float64)
+				if !ok || math.IsNaN(limit) || math.IsInf(limit, 0) || limit < 0 || limit > 9007199254740991 || limit != math.Trunc(limit) {
+					return claudeError(400, "maxBytes must be a nonnegative safe integer")
+				}
+				params["maxBytes"] = limit
+			}
+			v, e := s.agyInvokeTimeout(ctx, p[1], params, 20*time.Second)
+			if e != nil {
+				return e
+			}
+			return writeJSON(w, 200, v)
 		}
 		acct := claudeString(b, "nodeAccountId")
 		params, timeout := map[string]any{"action": p[2], "account": acct}, 40*time.Second
@@ -174,6 +198,9 @@ func (s *Server) routeAntigravity(ctx context.Context, w http.ResponseWriter, r 
 		}
 		if p[2] == "image" && r.Method == "GET" {
 			return s.agyImage(ctx, w, r, id)
+		}
+		if p[2] == "cache" && r.Method == "GET" {
+			return s.agySessionCache(ctx, w, id)
 		}
 		if p[2] == "events" && r.Method == "GET" {
 			return s.agyEvents(ctx, w, r, id)
@@ -425,7 +452,7 @@ func (s *Server) agyReconcile(ctx context.Context, session, turn, node, runtimeI
 		if active != nil && *active == turn {
 			c := agyCheckpoint{Error: "The Antigravity worker stopped before a checkpoint was acknowledged"}
 			raw, _ := json.Marshal(c)
-			if e = s.agyFinish(ctx, tx, session, turn, c, raw); e != nil {
+			if e = s.agyFinish(ctx, tx, session, turn, "", c, raw); e != nil {
 				return nil, e
 			}
 			if e = tx.Commit(ctx); e != nil {
@@ -681,6 +708,88 @@ func (s *Server) agyEvents(ctx context.Context, w http.ResponseWriter, r *http.R
 
 func agyReadState(read, latest int64) map[string]any {
 	return map[string]any{"generation": 1, "latestItemSeq": latest, "readItemCount": read, "unread": latest > read}
+}
+
+func (s *Server) agySessionCache(ctx context.Context, w http.ResponseWriter, id string) error {
+	var nodeID string
+	var activeTurn, savedTurn, nativeID, version, manifestHash, contentSHA *string
+	err := s.pool.QueryRow(ctx, `SELECT s.node_id::text,s.active_turn::text,s.saved_turn::text,
+ t.native_id::text,t.runtime_version,t.manifest_hash,t.content_sha256
+ FROM mira_agy_sessions s LEFT JOIN mira_agy_turns t ON t.id=s.saved_turn WHERE s.id=$1`, id).Scan(
+		&nodeID, &activeTurn, &savedTurn, &nativeID, &version, &manifestHash, &contentSHA,
+	)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return claudeError(404, "Antigravity session not found")
+	}
+	if err != nil {
+		return err
+	}
+	result := map[string]any{"state": "unknown", "nodeId": nodeID, "checkedAt": time.Now().UTC().Format(time.RFC3339Nano), "message": ""}
+	node, err := s.nodes.Get(ctx, nodeID, false)
+	if err != nil {
+		return err
+	}
+	switch {
+	case node == nil || !s.channel.IsConnected(nodeID):
+		result["state"] = "offline"
+		return writeJSON(w, 200, result)
+	case node.Capabilities["antigravitySessionCacheStatusV1"] != true:
+		result["message"] = "升级该节点后可显示 Antigravity 缓存状态"
+		return writeJSON(w, 200, result)
+	}
+	value, err := s.channel.Invoke(ctx, nodeID, agyEngine, map[string]any{"action": "cache-session", "sessionId": id}, 8*time.Second)
+	observed, _ := value.(map[string]any)
+	if err != nil || observed == nil {
+		result["message"] = "暂时无法读取节点缓存"
+		return writeJSON(w, 200, result)
+	}
+	result["checkedAt"] = time.Now().UTC().Format(time.RFC3339Nano)
+	obsState, _ := observed["state"].(string)
+	saved := ""
+	if savedTurn != nil {
+		saved = *savedTurn
+	}
+	savedNative := ""
+	if nativeID != nil {
+		savedNative = *nativeID
+	}
+	savedVer := ""
+	if version != nil {
+		savedVer = *version
+	}
+	savedManifest := ""
+	if manifestHash != nil {
+		savedManifest = *manifestHash
+	}
+	savedContent := ""
+	if contentSHA != nil {
+		savedContent = *contentSHA
+	}
+	switch {
+	case obsState == "running" && activeTurn != nil:
+		result["state"], result["message"] = "loaded", "运行中 · 会话目录驻留在节点磁盘上"
+	case obsState == "disabled":
+		result["state"], result["message"] = "unloaded", "节点已关闭 Antigravity 会话缓存，继续执行时从服务器恢复"
+	case saved == "":
+		result["state"], result["message"] = "unloaded", "尚无已保存快照"
+	case obsState != "cached":
+		result["state"], result["message"] = "unloaded", "节点没有可用缓存，继续执行时从服务器恢复"
+	case claudeString(observed, "turnId") != saved ||
+		claudeString(observed, "nativeId") != savedNative ||
+		claudeString(observed, "runtimeVersion") != savedVer ||
+		savedContent == "" || claudeString(observed, "contentSha256") != savedContent ||
+		(savedManifest != "" && claudeString(observed, "manifestHash") != savedManifest):
+		result["state"], result["message"] = "unloaded", "节点缓存已过期，继续执行时从服务器恢复"
+	default:
+		bytes, _ := integer(observed["bytes"])
+		brainBytes, _ := integer(observed["brainBytes"])
+		message := fmt.Sprintf("已缓存 · %.1f MB", float64(bytes)/1024/1024)
+		if brainBytes > 0 {
+			message += fmt.Sprintf("（含本地 brain %.1f MB）", float64(brainBytes)/1024/1024)
+		}
+		result["state"], result["message"] = "loaded", message
+	}
+	return writeJSON(w, 200, result)
 }
 
 // Probe only the recorded owner. A disconnected Node cannot prove that its

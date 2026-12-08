@@ -524,7 +524,11 @@ test("worker forks restored checkpoint with ACP session/fork and prunes base fil
   seedDb.close();
   await fs.writeFile(path.join(seedRoot, "annotations", `${oldNativeId}.pbtxt`), "old-note");
   await fs.writeFile(path.join(seedRoot, "brain", oldNativeId, "artifact.md"), "old-artifact");
+  // Symlinks under brain/ must never break checkpoint packing.
+  await fs.mkdir(path.join(seedRoot, "brain", oldNativeId, "scratch", "node_modules", ".bin"), { recursive: true });
+  await fs.symlink("../pkg/cli.js", path.join(seedRoot, "brain", oldNativeId, "scratch", "node_modules", ".bin", "cli"));
   const { saveCheckpoint } = await import(new URL("../node/internal/antigravity/assets/storage.mjs", import.meta.url));
+  const { decompressKeyframe } = await import(new URL("../node/internal/antigravity/assets/delta.mjs", import.meta.url));
   const baseParts = [];
   const baseMeta = await saveCheckpoint(
     {
@@ -539,10 +543,11 @@ test("worker forks restored checkpoint with ACP session/fork and prunes base fil
     "1.5.25",
     false,
   );
+  assert.equal(baseMeta.format, "zstd-v2");
   baseMeta.fork = true;
 
   const fixture = String.raw`
-import { copyFileSync, mkdirSync, writeFileSync } from "node:fs";
+import { copyFileSync, mkdirSync, symlinkSync, writeFileSync } from "node:fs";
 import { createInterface } from "node:readline";
 import path from "node:path";
 const oldId = ${JSON.stringify(oldNativeId)};
@@ -557,8 +562,9 @@ createInterface({ input: process.stdin }).on("line", (line) => {
   if (m.method === "session/fork") {
     if (m.params?.sessionId !== oldId) return send({ id: m.id, error: { code: -1, message: "unexpected base sessionId" } });
     copyFileSync(path.join(root, "conversations", oldId + ".db"), path.join(root, "conversations", newId + ".db"));
-    mkdirSync(path.join(root, "brain", newId), { recursive: true });
+    mkdirSync(path.join(root, "brain", newId, "scratch"), { recursive: true });
     writeFileSync(path.join(root, "brain", newId, "fork.md"), "fork-artifact");
+    symlinkSync("./fork.md", path.join(root, "brain", newId, "scratch", "link.md"));
     return send({ id: m.id, result: { sessionId: newId } });
   }
   if (m.method === "session/prompt") {
@@ -609,9 +615,200 @@ createInterface({ input: process.stdin }).on("line", (line) => {
   assert.equal(code, 0, stderr);
   assert.equal(finish.error, undefined);
   assert.equal(finish.nativeId, newNativeId);
-  const packed = Buffer.concat(uploadedParts).toString("latin1");
+  assert.equal(finish.format, "zstd-v2");
+  const packed = decompressKeyframe(Buffer.concat(uploadedParts)).toString("latin1");
   assert.ok(packed.includes(`conversations/${newNativeId}.db`), "must include forked native DB");
   assert.ok(!packed.includes(`conversations/${oldNativeId}.db`), "must prune pre-fork base DB");
   assert.ok(!packed.includes(`annotations/${oldNativeId}.pbtxt`), "must prune pre-fork annotations");
-  assert.ok(!packed.includes(`brain/${oldNativeId}/`), "must prune pre-fork brain directory");
+  assert.ok(!packed.includes(`brain/`), "must never pack brain directory into checkpoint");
+});
+
+test("delta codec roundtrips binary edits and rejects corrupted streams", async () => {
+  const { encodeDelta, decodeDelta } = await import(new URL("../node/internal/antigravity/assets/delta.mjs", import.meta.url));
+  const base = Buffer.from(Array.from({ length: 4000 }, (_, i) => `step_${i}_payload_${(i * 131) % 997}\n`).join(""));
+  const target = Buffer.concat([
+    Buffer.from("HDR_UPDATED_"),
+    base.subarray(12, 15000),
+    Buffer.from("MID_INSERTED_DATA"),
+    base.subarray(15020),
+    Buffer.from("\nNEW_APPENDED_TURN_STEPS_987654321"),
+  ]);
+  const delta = encodeDelta(base, target);
+  assert.ok(delta.length < target.length / 4, `expected compact delta, got ${delta.length} vs ${target.length}`);
+  const restored = decodeDelta(base, delta);
+  assert.ok(restored.equals(target));
+  assert.throws(() => decodeDelta(base.subarray(1), delta), /base length mismatch/i);
+  assert.throws(() => decodeDelta(base, Buffer.from("not-zstd")));
+});
+
+test("storage delta chain, local cache hit preserving brain/, dirty recovery, legacy raw-v1 and symlink rejection", async (t) => {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), "mira-agy-cache-"));
+  t.after(() => fs.rm(root, { recursive: true, force: true }));
+  const { DatabaseSync } = await import("node:sqlite");
+  const { createHash } = await import("node:crypto");
+  const { saveCheckpoint, restoreCheckpoint, writeCacheMeta, readCacheMeta } = await import(
+    new URL("../node/internal/antigravity/assets/storage.mjs", import.meta.url)
+  );
+  const sha = (b) => createHash("sha256").update(b).digest("hex");
+
+  const nativeId = "33333333-3333-4333-8333-333333333333";
+  const turn1 = "aaaaaaaa-1111-4111-8111-111111111111";
+  const turn2 = "bbbbbbbb-2222-4222-8222-222222222222";
+  const turn3 = "cccccccc-3333-4333-8333-333333333333";
+
+  // In-memory store implementing base/chain/parts.
+  const turns = new Map();
+  let downloads = 0;
+  function makeStore(currentTurnId, baseTurnId) {
+    const staged = [];
+    return {
+      staged,
+      async request(part, method = "GET", body) {
+        if (method === "PUT" && part.startsWith("parts/")) {
+          staged[Number(part.split("/")[1])] = Buffer.from(body);
+          return { body: null };
+        }
+        if (part === "base") {
+          if (!baseTurnId) return { json: async () => null };
+          const chain = [];
+          let cur = baseTurnId;
+          while (cur) {
+            const rec = turns.get(cur);
+            chain.push({
+              turnId: cur,
+              format: rec.meta.format,
+              chunks: rec.meta.chunks,
+              bytes: rec.meta.bytes,
+              hash: rec.meta.hash,
+              contentSha256: rec.meta.contentSha256,
+            });
+            cur = rec.meta.deltaBaseTurn || "";
+          }
+          chain.reverse();
+          const head = turns.get(baseTurnId).meta;
+          return { json: async () => ({ ...head, turnId: baseTurnId, fork: false, chain }) };
+        }
+        if (part.startsWith("chain/")) {
+          downloads++;
+          const [, tid, ord] = part.split("/");
+          const buf = turns.get(tid).parts[Number(ord)];
+          return { arrayBuffer: async () => buf.buffer.slice(buf.byteOffset, buf.byteOffset + buf.byteLength) };
+        }
+        if (part.startsWith("base/")) {
+          downloads++;
+          const ord = Number(part.split("/")[1]);
+          const buf = turns.get(baseTurnId).parts[ord];
+          return { arrayBuffer: async () => buf.buffer.slice(buf.byteOffset, buf.byteOffset + buf.byteLength) };
+        }
+        throw new Error("unexpected part " + part);
+      },
+    };
+  }
+
+  // Turn 1 on cached session dir: creates DB + brain/scratch file + brain symlink.
+  const cacheDir = path.join(root, "sess-cache");
+  const native1 = path.join(cacheDir, "home", ".gemini", "antigravity-cli");
+  await fs.mkdir(path.join(native1, "conversations"), { recursive: true });
+  await fs.mkdir(path.join(native1, "annotations"), { recursive: true });
+  await fs.mkdir(path.join(native1, "brain", nativeId, "scratch"), { recursive: true });
+  const db1 = new DatabaseSync(path.join(native1, "conversations", `${nativeId}.db`));
+  db1.exec("CREATE TABLE steps (idx INTEGER PRIMARY KEY, body TEXT)");
+  const ins = db1.prepare("INSERT INTO steps VALUES (?, ?)");
+  for (let i = 0; i < 60; i++) ins.run(i, `turn1-row-${i}-` + "x".repeat(500));
+  db1.close();
+  await fs.writeFile(path.join(native1, "annotations", `${nativeId}.pbtxt`), "ann-v1");
+  await fs.writeFile(path.join(native1, "brain", nativeId, "scratch", "keep.txt"), "local-brain-preserved");
+  await fs.symlink("./keep.txt", path.join(native1, "brain", nativeId, "scratch", "link.txt"));
+
+  const s1 = makeStore(turn1, "");
+  const m1 = await saveCheckpoint(s1, native1, cacheDir, nativeId, "1.5.25", false, null);
+  assert.equal(m1.format, "zstd-v2");
+  turns.set(turn1, { meta: m1, parts: s1.staged });
+  await writeCacheMeta(cacheDir, {
+    version: 1, sessionId: "sess", turnId: turn1, nativeId, runtimeVersion: "1.5.25",
+    format: m1.format, manifestHash: m1.hash, contentSha256: m1.contentSha256,
+  });
+
+  // Turn 2 on SAME cacheDir: must be a ZERO-DOWNLOAD cache hit preserving brain/keep.txt, and save delta-v2!
+  downloads = 0;
+  const s2 = makeStore(turn2, turn1);
+  const base2 = await restoreCheckpoint(s2, native1, "1.5.25", { cacheDir, cacheEnabled: true });
+  assert.equal(base2.cacheHit, true);
+  assert.equal(downloads, 0, "verified local cache hit must not download any chunks");
+  assert.equal(await readCacheMeta(cacheDir), null, "cache-meta must be cleared before turn starts");
+  assert.equal(await fs.readFile(path.join(native1, "brain", nativeId, "scratch", "keep.txt"), "utf8"), "local-brain-preserved");
+
+  const db2 = new DatabaseSync(path.join(native1, "conversations", `${nativeId}.db`));
+  db2.prepare("INSERT INTO steps VALUES (?, ?)").run(60, "turn2-new-step-secret-999");
+  db2.close();
+  const m2 = await saveCheckpoint(s2, native1, cacheDir, nativeId, "1.5.25", false, base2);
+  assert.equal(m2.format, "delta-v2");
+  assert.equal(m2.deltaBaseTurn, turn1);
+  assert.ok(m2.bytes < m1.bytes, `expected delta (${m2.bytes}) smaller than keyframe (${m1.bytes})`);
+  turns.set(turn2, { meta: m2, parts: s2.staged });
+  await writeCacheMeta(cacheDir, {
+    version: 1, sessionId: "sess", turnId: turn2, nativeId, runtimeVersion: "1.5.25",
+    format: m2.format, manifestHash: m2.hash, contentSha256: m2.contentSha256,
+  });
+
+  // Turn 3 on a COLD empty directory (simulating cache eviction or another Node): replays chain [turn1, turn2]!
+  downloads = 0;
+  const coldDir = path.join(root, "cold-restore");
+  const nativeCold = path.join(coldDir, "home", ".gemini", "antigravity-cli");
+  await fs.mkdir(nativeCold, { recursive: true });
+  const s3 = makeStore(turn3, turn2);
+  const base3 = await restoreCheckpoint(s3, nativeCold, "1.5.25", { cacheDir: coldDir, cacheEnabled: true });
+  assert.equal(base3.cacheHit, false);
+  assert.equal(downloads, 2, "cold restore must download keyframe + delta");
+  const dbCold = new DatabaseSync(path.join(nativeCold, "conversations", `${nativeId}.db`), { readOnly: true });
+  const row60 = dbCold.prepare("SELECT body FROM steps WHERE idx = 60").get();
+  dbCold.close();
+  assert.equal(row60?.body, "turn2-new-step-secret-999");
+
+  // Dirty local cache: tamper with local DB while cache-meta still claims turn2 -> must reject cache & restore cleanly.
+  const dbTamper = new DatabaseSync(path.join(native1, "conversations", `${nativeId}.db`));
+  dbTamper.prepare("INSERT INTO steps VALUES (?, ?)").run(999, "corrupt-uncommitted-turn");
+  dbTamper.close();
+  downloads = 0;
+  const baseDirty = await restoreCheckpoint(makeStore(turn3, turn2), native1, "1.5.25", { cacheDir, cacheEnabled: true });
+  assert.equal(baseDirty.cacheHit, false);
+  assert.equal(downloads, 2);
+  const dbClean = new DatabaseSync(path.join(native1, "conversations", `${nativeId}.db`), { readOnly: true });
+  assert.equal(dbClean.prepare("SELECT body FROM steps WHERE idx = 999").get(), undefined);
+  assert.equal(dbClean.prepare("SELECT body FROM steps WHERE idx = 60").get()?.body, "turn2-new-step-secret-999");
+  dbClean.close();
+
+  // Legacy raw-v1 restore (including brain/ entry) still succeeds and next save upgrades to zstd-v2 without brain/.
+  const rawDbBytes = await fs.readFile(path.join(nativeCold, "conversations", `${nativeId}.db`));
+  const rawBrainBytes = Buffer.from("legacy-brain-artifact");
+  const rawStream = Buffer.concat([
+    Buffer.from(JSON.stringify([`conversations/${nativeId}.db`, rawDbBytes.length]) + "\n"),
+    rawDbBytes,
+    Buffer.from(JSON.stringify([`brain/${nativeId}/old.md`, rawBrainBytes.length]) + "\n"),
+    rawBrainBytes,
+  ]);
+  const rawPartHash = sha(rawStream);
+  const rawManifestHash = sha(Buffer.from(rawPartHash + "\n"));
+  const legacyTurn = "dddddddd-4444-4444-8444-444444444444";
+  turns.set(legacyTurn, {
+    meta: { nativeId, version: "1.5.25", chunks: 1, bytes: rawStream.length, hash: rawManifestHash, format: "raw-v1" },
+    parts: [rawStream],
+  });
+  const legacyDir = path.join(root, "legacy-restore");
+  const legacyNative = path.join(legacyDir, "home", ".gemini", "antigravity-cli");
+  await fs.mkdir(legacyNative, { recursive: true });
+  const baseLegacy = await restoreCheckpoint(makeStore("eeeeeeee-5555-4555-8555-555555555555", legacyTurn), legacyNative, "1.5.25", { cacheDir: legacyDir, cacheEnabled: false });
+  assert.equal(baseLegacy.format, "raw-v1");
+  assert.equal(await fs.readFile(path.join(legacyNative, "brain", nativeId, "old.md"), "utf8"), "legacy-brain-artifact");
+  const upgraded = await saveCheckpoint(makeStore("eeeeeeee-5555-4555-8555-555555555555", legacyTurn), legacyNative, legacyDir, nativeId, "1.5.25", false, baseLegacy);
+  assert.equal(upgraded.format, "zstd-v2");
+
+  // Symlink directly under conversations/ must still be rejected.
+  const badDir = path.join(root, "bad-symlink");
+  await fs.mkdir(path.join(badDir, "conversations"), { recursive: true });
+  await fs.symlink("/etc/hosts", path.join(badDir, "conversations", `${nativeId}.db`));
+  await assert.rejects(
+    saveCheckpoint(makeStore(turn1, ""), badDir, root, nativeId, "1.5.25", false),
+    /Unexpected symlink in native conversation/,
+  );
 });

@@ -54,7 +54,7 @@ func (m *Manager) install(ctx context.Context) (string, string, error) {
 	if !Supported() {
 		return "", "", errors.New("Antigravity unavailable for this platform")
 	}
-	probe := exec.CommandContext(ctx, nodeBinary(), "-e", "if(typeof require('node:sqlite').backup !== 'function')process.exit(1)")
+	probe := exec.CommandContext(ctx, nodeBinary(), "-e", "if(typeof require('node:sqlite').backup !== 'function' || typeof require('node:zlib').zstdCompressSync !== 'function')process.exit(1)")
 	procgroup.Configure(probe)
 	if e := probe.Run(); e != nil {
 		return "", "", errors.New("Antigravity requires Node.js 22.16+ with node:sqlite on this Node")

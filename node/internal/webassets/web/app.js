@@ -2569,6 +2569,35 @@ async function loadClaudeCacheSettings(save = false) {
   }
 }
 
+let antigravityCacheRequest = 0;
+async function loadAntigravityCacheSettings(save = false) {
+  const node = workspace.node, request = ++antigravityCacheRequest;
+  const card = $("#antigravityCacheCard"), input = $("#antigravityCacheLimit"), status = $("#antigravityCacheStatus");
+  if (!card) return;
+  card.classList.toggle("hidden", !node?.capabilities?.antigravityRuntimeV1);
+  const supported = node?.status === "online" && node?.capabilities?.antigravitySessionCacheV1;
+  for (const control of $("#antigravityCacheForm").elements) control.disabled = true;
+  if (!supported) {
+    status.textContent = node?.status !== "online" ? "节点离线，连接后可配置。" : "升级此节点后可配置缓存。";
+    return;
+  }
+  status.textContent = save ? "正在保存…" : "正在读取…";
+  try {
+    const maxBytes = Math.round(Number(input.value) * 1024 ** 3);
+    if (save && (!input.value.trim() || !Number.isSafeInteger(maxBytes) || maxBytes < 0)) throw new Error("请输入有效的非负容量");
+    const result = await antigravityRuntime.call(`runtimes/${node.nodeId}/${save ? "cache-configure" : "cache-status"}`, save ? { maxBytes } : {});
+    if (workspace.node?.nodeId !== node.nodeId || request !== antigravityCacheRequest) return;
+    input.value = String(result.maxBytes / 1024 ** 3);
+    status.textContent = `${result.maxBytes === 0 ? "已关闭" : `已用 ${formatBytes(result.usedBytes)} / ${formatBytes(result.maxBytes)}`} · ${result.entries} 份会话缓存${result.cleanupPending ? " · 当前运行结束后自动清理超出部分" : ""}`;
+    if (save) toast("已保存此节点的 Antigravity 缓存容量");
+  } catch (error) {
+    if (workspace.node?.nodeId === node.nodeId && request === antigravityCacheRequest) status.textContent = error.message;
+  } finally {
+    if (workspace.node?.nodeId === node.nodeId && request === antigravityCacheRequest)
+      for (const control of $("#antigravityCacheForm").elements) control.disabled = false;
+  }
+}
+
 async function loadOverview() {
   const nodeId = workspace.node?.nodeId;
   const fallbackStatus = {
@@ -2582,6 +2611,7 @@ async function loadOverview() {
   $("#processCountHint").textContent = "正在读取系统进程数";
   renderCapabilities();
   void loadClaudeCacheSettings();
+  void loadAntigravityCacheSettings();
   if (!nodeId || workspace.node.status !== "online") {
     renderProcessCount(null, fallbackStatus);
     $("#processCountHint").textContent = workspace.node?.machineStatus?.processCount === undefined ? "节点离线" : "节点离线 · 显示最后一次心跳采样";
@@ -3053,10 +3083,15 @@ function setConversationMeta(cwd, model) {
   $("#conversationMeta").replaceChildren(directory, element("span", "conversation-meta-separator", "·"), runtimeModel);
 }
 
-// Codex residency is the App Server's memory; Claude has no resident process
-// between turns, so "loaded" means the Node's disk cache holds the transcript.
+// Codex residency is the App Server's memory; Claude and Antigravity have no
+// resident process between turns, so "loaded" means the Node's disk cache holds
+// the session state.
 function threadResidencyTarget(thread) {
-  if (thread?.engine === "antigravity") return { node: dashboardNodes.get(thread.runtimeNodeId), key: thread.threadId };
+  if (thread?.engine === "antigravity") {
+    const node = dashboardNodes.get(thread.runtimeNodeId || thread.sourceNodeId);
+    return { node, key: JSON.stringify(["antigravity", thread.threadId, node?.nodeId]),
+      url: `/v1/antigravity/sessions/${encodeURIComponent(thread.sessionId || thread.threadId)}/cache` };
+  }
   if (thread?.engine === "claude") {
     const node = dashboardNodes.get(thread.runtimeNodeId || thread.sourceNodeId);
     const subpath = thread.subpath || "";
@@ -3073,7 +3108,6 @@ function threadResidencyTarget(thread) {
 const residencyStaleMs = 3 * 60_000;
 
 function renderThreadResidency(indicator, thread) {
-  if (thread?.engine === "antigravity") { indicator.title = "会话从 Mira 数据库恢复"; return; }
   const { node, key } = threadResidencyTarget(thread);
   const entry = agent.residency.entries.get(key);
   const observation = entry?.observation;
@@ -3083,8 +3117,11 @@ function renderThreadResidency(indicator, thread) {
   const labels = thread?.engine === "claude"
     ? { loaded: "已缓存 · 转录保存在节点磁盘上", unloaded: "未缓存 · 继续执行时从服务器加载", offline: "节点离线 · 无法确认缓存状态",
       unknown: "暂时无法确认缓存状态" }
-    : { loaded: "已加载 · 驻留在内存中", unloaded: "已卸载 · 继续执行时恢复", offline: "节点离线 · 无法确认驻留状态",
-      stopped: "运行实例已停止", unknown: "暂时无法确认驻留状态" };
+    : thread?.engine === "antigravity"
+      ? { loaded: "已缓存 · 会话与 brain 保存在节点磁盘上", unloaded: "未缓存 · 继续执行时从服务器恢复", offline: "节点离线 · 无法确认缓存状态",
+        unknown: "暂时无法确认缓存状态" }
+      : { loaded: "已加载 · 驻留在内存中", unloaded: "已卸载 · 继续执行时恢复", offline: "节点离线 · 无法确认驻留状态",
+        stopped: "运行实例已停止", unknown: "暂时无法确认驻留状态" };
   const details = [labels[state] ?? labels.unknown, node ? `节点：${node.displayName || node.hostname || node.nodeId}` : "尚未确定运行节点",
     node?.accountName && `账号：${node.accountName}`, entry?.failed ? "最近一次检查失败，显示上次结果" : stale ? "上次检查已较久，等待刷新" : observation?.message,
     checkedAt && `检查时间：${new Date(checkedAt).toLocaleTimeString()}`].filter(Boolean).join("\n");
@@ -8875,6 +8912,8 @@ $("#nodeMetadataForm").addEventListener("submit", async event => {
 $("#workspaceBack").addEventListener("click", () => leaveWorkspace().catch((error) => toast(error.message)));
 $("#claudeCacheForm").addEventListener("submit", event => { event.preventDefault(); void loadClaudeCacheSettings(true); });
 $("#claudeCacheRefresh").addEventListener("click", () => { void loadClaudeCacheSettings(); });
+$("#antigravityCacheForm")?.addEventListener("submit", event => { event.preventDefault(); void loadAntigravityCacheSettings(true); });
+$("#antigravityCacheRefresh")?.addEventListener("click", () => { void loadAntigravityCacheSettings(); });
 $("#workspaceRefresh").addEventListener("click", () => refreshWorkspace().then(() => toast("节点已刷新")).catch((error) => toast(error.message)));
 $("#previewClose").addEventListener("click", clearPreview);
 

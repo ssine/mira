@@ -44,6 +44,7 @@ type process struct {
 }
 type Manager struct {
 	mu                                                        sync.Mutex
+	cacheMu                                                   sync.Mutex
 	root, accounts, runtimeID, binary, worker, state, problem string
 	cancel                                                    context.CancelFunc
 	ctx                                                       context.Context
@@ -52,6 +53,7 @@ type Manager struct {
 	closed                                                    bool
 	egress                                                    *accountegress.Manager
 	running                                                   map[string]*process
+	activeSessions                                            map[string]string
 	unreaped                                                  bool
 	logins                                                    map[string]*login
 	wg                                                        sync.WaitGroup
@@ -59,7 +61,7 @@ type Manager struct {
 
 func New(identity string, egress *accountegress.Manager) *Manager {
 	ctx, cancel := context.WithCancel(context.Background())
-	return &Manager{root: filepath.Join(identity, "runtimes", "antigravity"), accounts: filepath.Join(identity, "accounts"), runtimeID: rand.Text(), state: "stopped", ctx: ctx, cancel: cancel, egress: egress, running: map[string]*process{}, logins: map[string]*login{}}
+	return &Manager{root: filepath.Join(identity, "runtimes", "antigravity"), accounts: filepath.Join(identity, "accounts"), runtimeID: rand.Text(), state: "stopped", ctx: ctx, cancel: cancel, egress: egress, running: map[string]*process{}, activeSessions: map[string]string{}, logins: map[string]*login{}}
 }
 
 // Mark a start before it reaches ACP. Reconciliation can mark a delayed
@@ -148,6 +150,17 @@ func (m *Manager) Call(ctx context.Context, b map[string]any) (any, error) {
 			m.prepareLocked()
 		}
 		return map[string]any{"status": m.state, "error": m.problem, "runtimeId": m.runtimeID}, nil
+	case "cache-status", "cache-configure":
+		m.mu.Unlock()
+		val, e := m.cacheMaintenance(action, b["maxBytes"])
+		m.mu.Lock()
+		return val, e
+	case "cache-session":
+		sessionID := str(b, "sessionId")
+		m.mu.Unlock()
+		val, e := m.sessionCacheStatus(sessionID)
+		m.mu.Lock()
+		return val, e
 	case "reconcile":
 		if !uuid.MatchString(id) {
 			return nil, errors.New("Invalid turn")
@@ -261,11 +274,15 @@ func (m *Manager) Call(ctx context.Context, b map[string]any) (any, error) {
 		return nil, errors.New("Plan usage requires a Google subscription login")
 	}
 	if action == "start" {
-		if str(b, "runtimeId") != m.runtimeID || !uuid.MatchString(id) || !uuid.MatchString(str(b, "session")) {
+		sessionID := str(b, "session")
+		if str(b, "runtimeId") != m.runtimeID || !uuid.MatchString(id) || !uuid.MatchString(sessionID) {
 			return nil, errors.New("Stale or invalid Antigravity turn")
 		}
 		if p := m.running[id]; p != nil {
 			return map[string]bool{"accepted": true}, nil
+		}
+		if activeTurn := m.activeSessions[sessionID]; activeTurn != "" && activeTurn != id {
+			return nil, errors.New("An Antigravity turn is already running for this session")
 		}
 	} else {
 		id = action + "-" + rand.Text()
@@ -291,6 +308,9 @@ func (m *Manager) Call(ctx context.Context, b map[string]any) (any, error) {
 	p := &process{short: action != "start", timeout: workerTimeout, account: acct, done: make(chan struct{}), wait: map[string]chan map[string]any{}}
 	result := make(chan map[string]any, 1)
 	m.running[id] = p
+	if action == "start" {
+		m.activeSessions[str(b, "session")] = id
+	}
 	m.wg.Add(1)
 	go m.run(id, p, b, a, result)
 	if action == "start" {
@@ -356,15 +376,50 @@ func (p *process) control(ctx context.Context, b map[string]any) (any, error) {
 	}
 }
 func (m *Manager) run(id string, p *process, b map[string]any, a account, result chan map[string]any) {
+	sessionID := ""
+	if !p.short {
+		sessionID = str(b, "session")
+	}
+	cacheEnabled := false
+	var dir string
 	defer m.wg.Done()
-	defer func() { m.mu.Lock(); delete(m.running, id); close(p.done); m.mu.Unlock(); close(result) }()
+	defer func() {
+		m.mu.Lock()
+		delete(m.running, id)
+		if sessionID != "" && m.activeSessions[sessionID] == id {
+			delete(m.activeSessions, sessionID)
+		}
+		close(p.done)
+		m.mu.Unlock()
+		close(result)
+		if cacheEnabled {
+			m.pruneAfterTurn()
+		} else if dir != "" {
+			_ = removeAllForce(dir)
+		}
+	}()
 	// If the worker never acknowledges completion, let the Server reconcile its reservation.
-	dir, e := os.MkdirTemp(m.root, "turn-")
+	var e error
+	if sessionID != "" && m.cacheLimit() > 0 {
+		m.cacheMu.Lock()
+		cacheEnabled = m.cacheLimit() > 0
+		if cacheEnabled {
+			dir = m.sessionDir(sessionID)
+			e = os.MkdirAll(dir, 0700)
+		}
+		m.cacheMu.Unlock()
+	}
+	if !cacheEnabled {
+		if err := os.MkdirAll(m.root, 0700); err != nil {
+			return
+		}
+		dir, e = os.MkdirTemp(m.root, "turn-")
+	}
 	if e != nil {
 		return
 	}
-	defer os.RemoveAll(dir)
 	b["dir"], b["binary"], b["profile"] = dir, m.binary, m.profile(p.account)
+	b["cacheEnabled"] = cacheEnabled
 	b["config"] = a
 	env, release, e := m.egress.Acquire(p.account)
 	if e != nil {

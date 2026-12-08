@@ -450,6 +450,17 @@
                 <button id="claudeCacheRefresh" class="ghost" type="button">刷新占用</button>
               </form>
             </article>
+            <article id="antigravityCacheCard" class="tool-card hidden">
+              <p class="eyebrow">ANTIGRAVITY</p><h2>本地会话缓存</h2>
+              <p class="muted">缓存近期会话与本地 brain 目录，续聊免下载且保留草稿与工具输出。超出容量时自动清理较久未用的缓存。</p>
+              <form id="antigravityCacheForm">
+                <label>容量上限（GiB）<input id="antigravityCacheLimit" type="number" min="0" step="any" value="4" required></label>
+                <p class="muted">设为 0 可关闭；配置保存在此节点，重启后仍有效。</p>
+                <p id="antigravityCacheStatus" class="muted" role="status">正在读取…</p>
+                <button id="antigravityCacheSave" class="secondary" type="submit">保存容量</button>
+                <button id="antigravityCacheRefresh" class="ghost" type="button">刷新占用</button>
+              </form>
+            </article>
             <article class="tool-card resource-card"><p class="eyebrow">RESOURCES</p><h2>资源使用</h2><div id="memoryResource"></div><div id="diskResources" class="resource-list"></div></article>
             <article class="tool-card network-card"><p class="eyebrow">NETWORK</p><h2>网络接口</h2><div id="networkInterfaces" class="network-list"></div></article>
           </div>

@@ -11,7 +11,12 @@ import { createCompactionReader } from "./compaction.mjs";
 import { googleLogin } from "./google-login.mjs";
 import { createMediaReader, hasImageContent } from "./media.mjs";
 import { readPlanUsage } from "./usage.mjs";
-import { restoreCheckpoint, saveCheckpoint, storage } from "./storage.mjs";
+import {
+  restoreCheckpoint,
+  saveCheckpoint,
+  storage,
+  writeCacheMeta,
+} from "./storage.mjs";
 
 const controls = createInterface({ input: process.stdin, crlfDelay: Infinity })[
   Symbol.asyncIterator
@@ -434,6 +439,7 @@ async function run() {
   await mkdir(native, { recursive: true, mode: 0o700 });
   if (titleMode) await mkdir(cwd, { recursive: true, mode: 0o700 });
   if (google) login = googleLogin(spec.profile, native);
+  else await rm(path.join(native, "antigravity-oauth-token"), { force: true }).catch(() => {});
   const settings = { trustedWorkspaces: [cwd] };
   if (spec.config.authType === "api_key") settings.modelProvider = "gemini";
   if (titleMode) {
@@ -497,7 +503,12 @@ async function run() {
   }
   if (stopping) throw new Error("Turn cancelled before sampling");
   const version = "1.5.25",
-    base = store ? await restoreCheckpoint(store, native, version) : null;
+    base = store
+      ? await restoreCheckpoint(store, native, version, {
+          cacheDir: spec.dir,
+          cacheEnabled: Boolean(spec.cacheEnabled),
+        })
+      : null;
   child = spawn(spec.binary, ["acp", "--disable-telemetry"], {
     cwd,
     env,
@@ -656,8 +667,22 @@ async function run() {
     sessionId,
     version,
     stopping || primaryPrompt.stopReason === "cancelled",
+    base,
   );
   await store.finish(checkpoint);
+  if (spec.cacheEnabled && spec.dir && spec.turn) {
+    await writeCacheMeta(spec.dir, {
+      version: 1,
+      sessionId: spec.session || "",
+      turnId: spec.turn,
+      nativeId: sessionId,
+      runtimeVersion: version,
+      format: checkpoint.format,
+      manifestHash: checkpoint.hash,
+      contentSha256: checkpoint.contentSha256,
+      updatedAt: new Date().toISOString(),
+    }).catch(() => {});
+  }
 }
 watchControls().catch(abort);
 try {
@@ -677,5 +702,6 @@ try {
   finished = true;
   await stopChild().catch(() => {});
   login?.close();
+  await rm(path.join(native, "antigravity-oauth-token"), { force: true }).catch(() => {});
   process.stdin.destroy();
 }
