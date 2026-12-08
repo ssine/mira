@@ -6,6 +6,8 @@ Mira 把 Windows、WSL、Linux、NAS 和 Android 组织成一个由用户批准�
 顺序和热历史；可选的对象存储只保存不可变、按哈希校验的冷历史正文（见
 [冷历史](docs/cold-history.md)）。
 
+1.0.156 修复纯 Go `antigravity-worker` 退出回收子进程时 `StdoutPipe` 与 `cmd.Wait()` 并发关闭的偶发竞态，并随已发布的 `codex-v0.170.0-mira.4` 一同完成正式发布（包含 1.0.154 与 1.0.155 全部改动；升级 Server、Node 与 Codex 运行时生效，数据库迁移为 schema 56）。
+
 1.0.155 重构 Antigravity 托管运行时与存储：原生快照不再打包 `brain/`（消除 `scratch/` 临时大文件与符号链接导致的轮次失败），改为仅打包 `conversations/*.db` 与 `annotations/*.pbtxt`，并支持 `zstd-v2` 关键帧与 `delta-v2` 前向字节级增量链、失败/对账轮次即时回收孤儿分块，以及分支按需复制增量基线；节点新增默认 4 GiB 可淘汰本地 LRU 会话缓存（按 `contentSha256` 校验命中免下载并保留本地 `brain/`、退出前清除临时 OAuth 令牌副本），并与 Web 侧栏绿圈/空心圆状态及节点缓存容量卡片统一；同时将 Antigravity worker 完整迁移为内建纯 Go 子进程 `mira antigravity-worker`（内置纯 Go SQLite 在线备份与 `zstd`，Android 构建隔离零增重），彻底移除宿主机 Node.js 22.16+ 依赖。升级 Server 与执行 Node 后生效，数据库迁移为 schema 56。
 
 1.0.154 把 Mira Web 的 Codex 出站身份对齐官方 TUI：会话连接使用 `codex-tui/实际版本` 的 `originator` 与 `User-Agent`，主线程和分支带 `thread_source=user`、回合带 `turn_trigger=user`；标题线程按官方 `thread_title` 临时结构化请求重写（首条消息、960 字节、只读 permissions、官方 prompt 与解析）。重试事件现在透出真实原因和服务端退避倒计时。绑定 `0.170.0-mira.4` 运行时上报实际退避秒数。升级 Server、Node 与 Codex 运行时生效；无数据库迁移。
@@ -297,13 +299,13 @@ Supervisor 和 Web 已合并进同一个原生 Mira 镜像，运行时不需要 
 Linux（也适用于 WSL，支持 amd64/arm64）：
 
 ```sh
-curl -fsSL https://raw.githubusercontent.com/ssine/mira/main/scripts/install.sh | sh -s -- --role node --server https://mira.example.com --version 1.0.155
+curl -fsSL https://raw.githubusercontent.com/ssine/mira/main/scripts/install.sh | sh -s -- --role node --server https://mira.example.com --version 1.0.156
 ```
 
 Windows x64（在管理员 PowerShell 中运行）：
 
 ```powershell
-powershell.exe -NoProfile -ExecutionPolicy Bypass -Command "& ([scriptblock]::Create((irm 'https://raw.githubusercontent.com/ssine/mira/main/scripts/install.ps1'))) -Role node -Server 'https://mira.example.com' -Version '1.0.155'"
+powershell.exe -NoProfile -ExecutionPolicy Bypass -Command "& ([scriptblock]::Create((irm 'https://raw.githubusercontent.com/ssine/mira/main/scripts/install.ps1'))) -Role node -Server 'https://mira.example.com' -Version '1.0.156'"
 ```
 
 命令会下载并校验指定 Release、安装并启动 Node，然后向 Server 提交注册申请。显式版本可以避免查询
