@@ -6,6 +6,8 @@ Mira 把 Windows、WSL、Linux、NAS 和 Android 组织成一个由用户批准�
 顺序和热历史；可选的对象存储只保存不可变、按哈希校验的冷历史正文（见
 [冷历史](docs/cold-history.md)）。
 
+1.0.153 修复 1.0.152 活跃度驱动配额轮询的两处服务端问题：修正 Antigravity 事件查询连接 `mira_agy_turns.id` 时的列名错误，并限定 Codex 活跃路由判定仅匹配当前存活 App Server 的 `runtimeId` 以避免旧残留路由绕过 2 小时空闲降频。升级 Server 生效（无数据库迁移）。
+
 1.0.152 将 Codex、Claude 与 Antigravity 的后台及被动侧边栏额度轮询改为按请求活跃度驱动：仅当 Mira 在监测范围内观察到账号请求/回合活动时按 5 分钟采样，空闲期间自动降级为每 2 小时保底查询一次（手动点击刷新仍立即拉取）；历史曲线接口补充左边界平线承接与 `idleIntervalMs`，前端在空闲窗口内自动按额度不变向右拉平绘制。同时现代多账号节点（`codexAccountsV1`）不再自动生成“默认账号”占位项。升级 Server 生效（无需重编 Codex 运行时，无数据库迁移）。
 
 1.0.151 绑定独立 Codex 运行时 `0.170.0-mira.3`，让官方 OpenAI / ChatGPT 账号默认完全回归原版 Codex `0.170.0` 对外协议与行为（使用原版加密 `collaboration` 工具 schema、原版压缩策略与原版重试节拍，且不再注入 `agents.max_threads=1000`）；第三方自定义 API 供应商继续默认保留明文协作、明文摘要压缩与网关重试兼容，并可在账号设置弹窗中按账号单独开关“启用明文上下文与非官方兼容模式”。同时清理内部探针与代理连接的 `clientInfo` 污染（探针统一使用上游 `codex_app_server_daemon`，会话收敛为 `mira`），并将构建 `STABLE_GIT_COMMIT` 改为取自上游 Codex 提交。升级 Server 与执行 Node 后自动拉取 `0.170.0-mira.3` 生效；无数据库迁移。
@@ -291,13 +293,13 @@ Supervisor 和 Web 已合并进同一个原生 Mira 镜像，运行时不需要 
 Linux（也适用于 WSL，支持 amd64/arm64）：
 
 ```sh
-curl -fsSL https://raw.githubusercontent.com/ssine/mira/main/scripts/install.sh | sh -s -- --role node --server https://mira.example.com --version 1.0.152
+curl -fsSL https://raw.githubusercontent.com/ssine/mira/main/scripts/install.sh | sh -s -- --role node --server https://mira.example.com --version 1.0.153
 ```
 
 Windows x64（在管理员 PowerShell 中运行）：
 
 ```powershell
-powershell.exe -NoProfile -ExecutionPolicy Bypass -Command "& ([scriptblock]::Create((irm 'https://raw.githubusercontent.com/ssine/mira/main/scripts/install.ps1'))) -Role node -Server 'https://mira.example.com' -Version '1.0.152'"
+powershell.exe -NoProfile -ExecutionPolicy Bypass -Command "& ([scriptblock]::Create((irm 'https://raw.githubusercontent.com/ssine/mira/main/scripts/install.ps1'))) -Role node -Server 'https://mira.example.com' -Version '1.0.153'"
 ```
 
 命令会下载并校验指定 Release、安装并启动 Node，然后向 Server 提交注册申请。显式版本可以避免查询
