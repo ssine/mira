@@ -632,7 +632,7 @@
         <label data-account-api-key>API Key<input name="apiKey" type="password" autocomplete="new-password" maxlength="32768"></label>
         <p data-account-key-hint class="muted"></p>
         <label data-account-clear-key class="toggle" hidden><input name="clearKey" type="checkbox">清除此账号保存的服务商密钥</label>
-        <label data-account-plaintext-context class="toggle" hidden><input name="plaintextContext" type="checkbox">启用明文上下文与非官方兼容模式</label>
+        <label data-account-plaintext-context class="toggle" hidden><input name="plaintextContext" type="checkbox"><span></span>启用明文上下文与非官方兼容模式</label>
         <p data-account-plaintext-hint class="muted" hidden>开启后使用明文子代理消息、明文摘要压缩与第三方网关重试兼容（自定义 API 服务商默认开启）。官方 OpenAI / ChatGPT 账号默认关闭，以与原版 Codex 保持一致。</p>
         <details data-account-environment><summary>环境变量与配置来源</summary>
           <p class="muted">接管现有配置时，请同时声明所需环境变量来源。环境文件按 KEY=VALUE 读取，不执行 shell 命令。变量值只写入节点。</p>

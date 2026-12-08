@@ -89,7 +89,8 @@ try {
   await page.getByText("配置已保存。启动账号后可查看额度或登录。", { exact: true }).waitFor();
   assert.equal(mutations.filter(value => value.path.endsWith("/configure")).length, 0, "renaming must not require changing live credentials");
   assert.equal(mutations.find(value => value.path.endsWith("/egress")).method, "DELETE", "saving preserves the disabled account egress setting");
-  await dialog.locator('[name="plaintextContext"]').uncheck();
+  await dialog.locator("[data-account-plaintext-context]").click();
+  assert.equal(await dialog.locator('[name="plaintextContext"]').isChecked(), false);
   await dialog.locator('[name="apiKey"]').fill("synthetic-browser-secret"); await dialog.locator('[type="submit"]').click();
   await page.waitForFunction(() => document.querySelector('[name="apiKey"]').value === "");
   assert.equal(mutations.find(value => value.path.endsWith("/configure")).body.apiKey, "synthetic-browser-secret");
