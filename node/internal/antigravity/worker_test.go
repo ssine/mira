@@ -534,11 +534,15 @@ func fixtureSubagent() {
 		case "session/new":
 			_ = os.MkdirAll(filepath.Dir(parentDBPath), 0o700)
 			var err error
-			parentDB, err = sql.Open("sqlite", parentDBPath)
+			parentDB, err = sql.Open("sqlite", sqliteFileURI(parentDBPath, "_pragma=busy_timeout(5000)&_pragma=journal_mode(WAL)"))
 			if err != nil {
+				fmt.Fprintln(os.Stderr, "open parentDB:", err)
 				os.Exit(2)
 			}
-			_, _ = parentDB.Exec("CREATE TABLE steps (idx INTEGER PRIMARY KEY, step_type INTEGER, status INTEGER, metadata BLOB, step_payload BLOB)")
+			if _, err := parentDB.Exec("CREATE TABLE steps (idx INTEGER PRIMARY KEY, step_type INTEGER, status INTEGER, metadata BLOB, step_payload BLOB)"); err != nil {
+				fmt.Fprintln(os.Stderr, "create parentDB:", err)
+				os.Exit(2)
+			}
 			fixtureSend(map[string]any{"id": m["id"], "result": map[string]any{"sessionId": testNativeID}})
 		case "session/prompt":
 			// 1. Parent runs invoke_subagent
@@ -559,12 +563,19 @@ func fixtureSubagent() {
 			}})
 
 			// 2. Child creates its own DB and transcript.jsonl, and leaks its run_command onto parent ACP stream!
-			childDB, err := sql.Open("sqlite", childDBPath)
+			childDB, err := sql.Open("sqlite", sqliteFileURI(childDBPath, "_pragma=busy_timeout(5000)&_pragma=journal_mode(WAL)"))
 			if err != nil {
+				fmt.Fprintln(os.Stderr, "open childDB:", err)
 				os.Exit(2)
 			}
-			_, _ = childDB.Exec("CREATE TABLE steps (idx INTEGER PRIMARY KEY, step_type INTEGER, status INTEGER, metadata BLOB, step_payload BLOB)")
-			_, _ = childDB.Exec("INSERT INTO steps VALUES(?,?,?,?,?)", 2, 132, 3, makeToolMeta("call_child_cmd", "run_command", `{"CommandLine":"echo hi"}`), []byte{})
+			if _, err := childDB.Exec("CREATE TABLE steps (idx INTEGER PRIMARY KEY, step_type INTEGER, status INTEGER, metadata BLOB, step_payload BLOB)"); err != nil {
+				fmt.Fprintln(os.Stderr, "create childDB:", err)
+				os.Exit(2)
+			}
+			if _, err := childDB.Exec("INSERT INTO steps VALUES(?,?,?,?,?)", 2, 132, 3, makeToolMeta("call_child_cmd", "run_command", `{"CommandLine":"echo hi"}`), []byte{}); err != nil {
+				fmt.Fprintln(os.Stderr, "insert childDB:", err)
+				os.Exit(2)
+			}
 			_ = childDB.Close()
 
 			_ = os.MkdirAll(childLogDir, 0o700)
@@ -1834,7 +1845,8 @@ func TestWorkerMirrorsSubagentsFiltersChildToolsAndEnrichesInvoke(t *testing.T) 
 		t.Fatalf("unexpected finish error: %v", finish)
 	}
 
-	var sawParentTool, sawChildTool bool
+	var sawParentTool bool
+	var leakedChild []string
 	var invokeUpdate map[string]any
 	for _, ev := range events {
 		upd, _ := ev["update"].(map[string]any)
@@ -1843,7 +1855,7 @@ func TestWorkerMirrorsSubagentsFiltersChildToolsAndEnrichesInvoke(t *testing.T) 
 		}
 		tcID := str(upd, "toolCallId")
 		if tcID == "call_child_cmd" || tcID == childID+":call_child_prefixed" || tcID == childID+":call_child_nested_invoke" {
-			sawChildTool = true
+			leakedChild = append(leakedChild, tcID)
 		}
 		if tcID == "call_parent_ok" {
 			sawParentTool = true
@@ -1852,8 +1864,8 @@ func TestWorkerMirrorsSubagentsFiltersChildToolsAndEnrichesInvoke(t *testing.T) 
 			invokeUpdate = upd
 		}
 	}
-	if sawChildTool {
-		t.Fatal("leaked child subagent tool_call must be filtered from parent events")
+	if len(leakedChild) > 0 {
+		t.Fatalf("leaked child subagent tool_call must be filtered from parent events: leaked=%v invoke=%#v batches=%d", leakedChild, invokeUpdate, len(subBatches))
 	}
 	if !sawParentTool {
 		t.Fatal("parent's own tool_call must be preserved")

@@ -84,6 +84,7 @@ type subagentSyncBatch struct {
 
 type subagentTracker struct {
 	mu           sync.Mutex
+	scanMu       sync.Mutex
 	nativeDir    string
 	sessionID    string
 	rootNativeID string
@@ -444,6 +445,9 @@ func extractStepToolInfo(metadata, payload []byte) (callID, toolName, role, type
 }
 
 func (t *subagentTracker) refreshDBs() {
+	t.scanMu.Lock()
+	defer t.scanMu.Unlock()
+
 	convDir := filepath.Join(t.nativeDir, "conversations")
 	entries, err := os.ReadDir(convDir)
 	if err != nil {
@@ -458,7 +462,12 @@ func (t *subagentTracker) refreshDBs() {
 		if !subagentUUIDRE.MatchString(convID) {
 			continue
 		}
-		t.scanConversationDB(convID, filepath.Join(convDir, name))
+		dbPath := filepath.Join(convDir, name)
+		info, err := os.Stat(dbPath)
+		if err != nil || !info.Mode().IsRegular() || info.Size() == 0 {
+			continue
+		}
+		t.scanConversationDB(convID, dbPath)
 	}
 }
 
