@@ -6,6 +6,8 @@ Mira 把 Windows、WSL、Linux、NAS 和 Android 组织成一个由用户批准�
 顺序和热历史；可选的对象存储只保存不可变、按哈希校验的冷历史正文（见
 [冷历史](docs/cold-history.md)）。
 
+1.0.158 修复 Windows 下 `antigravity-worker` 扫描子 Agent SQLite 文件时的并发锁竞态（串行化扫描并跳过 0 字节初始化中的 `.db` 文件）；包含 1.0.157 全部 Antigravity 子 Agent 映射能力（升级 Server 与执行 Node 后对新回合生效，数据库迁移为 schema 57）。
+
 1.0.157 将 Antigravity 子 Agent（`invoke_subagent`，含多层嵌套）完整映射进 Mira：纯 Go `antigravity-worker` 实时监听子 Agent 的 `transcript.jsonl` 与原生 SQLite 元数据并增量同步到 PostgreSQL，自动过滤泄漏到父 ACP 流中的子 Agent 工具调用（含 `<childNativeId>:<toolCallId>` 命名空间），并在父会话的 `invoke_subagent` 卡片注入子 Agent 角色与“打开子对话”跳转链接；支持左侧栏父子展开树、独立子会话完整转录、时间线子泳道、父会话总 token/费用汇总及 `mira conversation read <subagentId>`。升级 Server 与执行 Node 后对新回合生效，数据库迁移为 schema 57。
 
 1.0.156 修复纯 Go `antigravity-worker` 退出回收子进程时 `StdoutPipe` 与 `cmd.Wait()` 并发关闭的偶发竞态，并随已发布的 `codex-v0.170.0-mira.4` 一同完成正式发布（包含 1.0.154 与 1.0.155 全部改动；升级 Server、Node 与 Codex 运行时生效，数据库迁移为 schema 56）。
@@ -301,13 +303,13 @@ Supervisor 和 Web 已合并进同一个原生 Mira 镜像，运行时不需要 
 Linux（也适用于 WSL，支持 amd64/arm64）：
 
 ```sh
-curl -fsSL https://raw.githubusercontent.com/ssine/mira/main/scripts/install.sh | sh -s -- --role node --server https://mira.example.com --version 1.0.157
+curl -fsSL https://raw.githubusercontent.com/ssine/mira/main/scripts/install.sh | sh -s -- --role node --server https://mira.example.com --version 1.0.158
 ```
 
 Windows x64（在管理员 PowerShell 中运行）：
 
 ```powershell
-powershell.exe -NoProfile -ExecutionPolicy Bypass -Command "& ([scriptblock]::Create((irm 'https://raw.githubusercontent.com/ssine/mira/main/scripts/install.ps1'))) -Role node -Server 'https://mira.example.com' -Version '1.0.157'"
+powershell.exe -NoProfile -ExecutionPolicy Bypass -Command "& ([scriptblock]::Create((irm 'https://raw.githubusercontent.com/ssine/mira/main/scripts/install.ps1'))) -Role node -Server 'https://mira.example.com' -Version '1.0.158'"
 ```
 
 命令会下载并校验指定 Release、安装并启动 Node，然后向 Server 提交注册申请。显式版本可以避免查询
