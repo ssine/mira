@@ -228,7 +228,7 @@ jobs:
           - shard: activity
             tests: client_cache web_shell thread_menu thread_activity conversation_export
           - shard: layout
-            tests: thread_pages sidebar_swipe thread_token_usage file_links
+            tests: thread_pages sidebar_swipe thread_token_usage file_links conversation_tables
           - shard: conversation
             tests: thread_list thinking_activity thread_models codex_fast codex_accounts claude_accounts claude_plan_usage claude_questions antigravity_questions claude_cache account_overview sidebar_layout composer_drafts new_conversation transcript_images conversation_scroll trace_diagrams markdown recovery_notices conversation_index conversation_rail long_conversation timeline_live timeline_new_thread
     env:

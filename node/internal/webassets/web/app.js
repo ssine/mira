@@ -4020,12 +4020,26 @@ function setTraceBody(card, body, kind = card.dataset.traceKind) {
       };
     });
     for (const table of node.querySelectorAll("table")) {
+      if (table.parentElement?.closest("table")) continue;
       const scroll = element("div", "trace-table-scroll");
       scroll.tabIndex = 0;
       scroll.setAttribute("role", "region");
       scroll.setAttribute("aria-label", "表格，可横向滚动");
       table.replaceWith(scroll);
       scroll.append(table);
+      let listDepth = 0, itemDepth = 0, quoteDepth = 0;
+      for (let ancestor = scroll.parentElement; ancestor && ancestor !== node; ancestor = ancestor.parentElement) {
+        if (ancestor.tagName === "UL" || ancestor.tagName === "OL") listDepth++;
+        else if (ancestor.tagName === "LI") itemDepth++;
+        else if (ancestor.tagName === "BLOCKQUOTE") quoteDepth++;
+      }
+      if (listDepth || itemDepth || quoteDepth) {
+        const parts = [];
+        if (listDepth) parts.push(`${listDepth} * var(--markdown-list-padding)`);
+        if (itemDepth) parts.push(`${itemDepth} * var(--markdown-item-padding)`);
+        if (quoteDepth) parts.push(`${quoteDepth} * var(--markdown-quote-inset)`);
+        scroll.style.setProperty("--trace-table-inset", `calc(${parts.join(" + ")})`);
+      }
     }
   }
   else node.textContent = value;

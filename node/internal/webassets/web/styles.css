@@ -623,13 +623,13 @@ progress { width: 100%; accent-color: var(--accent); }
 .trace-card.reasoning .trace-kind { font-weight: 500; }
 .trace-card.activity-failed { border-left-color: var(--danger); }
 .trace-card.activity-failed .trace-kind { color: var(--danger); }
-.markdown-body { white-space: normal; }
+.markdown-body { --markdown-list-padding: 23px; --markdown-item-padding: 2px; --markdown-quote-border: 2px; --markdown-quote-padding: 12px; --markdown-quote-inset: calc(var(--markdown-quote-border) + var(--markdown-quote-padding)); white-space: normal; }
 .trace-body.markdown-body { overflow-wrap: anywhere; white-space: normal; font-family: var(--font-ui); }
 .markdown-body > :first-child { margin-top: 0; }
 .markdown-body > :last-child { margin-bottom: 0; }
 .markdown-body p { margin: 0 0 9px; white-space: pre-wrap; }
-.markdown-body ul, .markdown-body ol { margin: 6px 0 10px; padding-left: 23px; }
-.markdown-body li { margin: 2px 0; padding-left: 2px; }
+.markdown-body ul, .markdown-body ol { margin: 6px 0 10px; padding-left: var(--markdown-list-padding); }
+.markdown-body li { margin: 2px 0; padding-left: var(--markdown-item-padding); }
 .markdown-body li::marker { color: var(--muted); }
 .markdown-body h1, .markdown-body h2, .markdown-body h3, .markdown-body h4 { margin: 18px 0 8px; color: var(--text); line-height: 1.4; font-family: var(--font-ui); font-weight: 600; }
 .markdown-body h1 { font-size: 22px; }
@@ -639,11 +639,11 @@ progress { width: 100%; accent-color: var(--accent); }
 .markdown-body :not(pre) > code { padding: 1px 4px; border: 1px solid var(--line); border-radius: 3px; background: var(--surface); color: var(--text); font: .86em/1.5 var(--font-code); }
 .markdown-body pre { margin: 10px 0; padding: 12px; overflow: auto; border: 1px solid var(--line); border-radius: 5px; background: var(--surface-code); white-space: pre; }
 .markdown-body pre code { padding: 0; border: 0; background: transparent; color: inherit; font: 11px/1.55 var(--font-code); }
-.markdown-body blockquote { margin: 10px 0; padding: 7px 12px; border-left: 2px solid var(--accent); background: var(--surface); color: var(--muted); }
+.markdown-body blockquote { margin: 10px 0; padding: 7px var(--markdown-quote-padding); border-left: var(--markdown-quote-border) solid var(--accent); background: var(--surface); color: var(--muted); }
 .markdown-body a { color: var(--accent-hover); text-underline-offset: 2px; }
 .markdown-body hr { margin: 14px 0; border: 0; border-top: 1px solid var(--line); }
 .trace-table-scroll { width: max-content; max-width: 100%; margin: 10px 0; overflow: auto; border: 1px solid var(--line); border-radius: var(--radius-control); }
-.trace-card.assistant > .markdown-body > .trace-table-scroll { max-width: var(--conversation-table-width, 100%); translate: min(0px, calc((min(808px, var(--conversation-table-width, 100%)) - 100%) / 2)) 0; }
+.trace-card.assistant > .markdown-body .trace-table-scroll { max-width: var(--conversation-table-width, 100%); background: var(--canvas); color: var(--text); translate: min(0px, max(calc(min(808px, var(--conversation-table-width)) - var(--trace-table-inset, 0px) - 100%), calc((min(808px, var(--conversation-table-width)) - 100%) / 2 - var(--trace-table-inset, 0px)))) 0; }
 .markdown-body table { width: max-content; margin: 0; border: 0; border-collapse: collapse; font-size: inherit; line-height: inherit; }
 .markdown-body th, .markdown-body td { max-width: 34em; padding: 9px 11px; border: 0; border-bottom: 1px solid var(--line); text-align: left; white-space: normal; overflow-wrap: anywhere; }
 .markdown-body th { position: static; background: var(--surface); color: var(--text); font-size: inherit; font-weight: 600; }
