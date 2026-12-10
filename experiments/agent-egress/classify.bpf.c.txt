@@ -1,0 +1,42 @@
+// SPDX-License-Identifier: MIT
+// An IPv4 connect hook for the isolated acceptance fixture. Each cgroup gets
+// its own copy of the program and map. All ports below are in network order.
+#include <linux/bpf.h>
+
+#define SEC(name) __attribute__((section(name), used))
+struct config {
+    unsigned long long ns_dev, ns_ino;
+    unsigned int engine_tgid, model_ip, public_ip, loopback_ip, proxy_port;
+};
+struct {
+    int (*type)[BPF_MAP_TYPE_ARRAY];
+    int (*max_entries)[1];
+    unsigned int *key;
+    struct config *value;
+} policy SEC(".maps");
+static void *(*map_lookup)(void *, const void *) = (void *)BPF_FUNC_map_lookup_elem;
+static long (*namespace_pid)(unsigned long long, unsigned long long, struct bpf_pidns_info *,
+                             unsigned int) = (void *)BPF_FUNC_get_ns_current_pid_tgid;
+
+SEC("cgroup/connect4")
+int classify(struct bpf_sock_addr *ctx) {
+    unsigned int key = 0;
+    struct config *p = map_lookup(&policy, &key);
+    if (!p)
+        return 0;
+    if (ctx->user_ip4 != p->model_ip) {
+        if (ctx->user_ip4 != p->public_ip)
+            return 1;
+        struct bpf_pidns_info task = {};
+        if (namespace_pid(p->ns_dev, p->ns_ino, &task, sizeof(task)))
+            return 0;
+        if (task.tgid != p->engine_tgid)
+            return 1;
+    }
+    if (ctx->protocol != 6)
+        return 0;
+    ctx->user_ip4 = p->loopback_ip;
+    ctx->user_port = p->proxy_port;
+    return 1;
+}
+char mira_license[] SEC("license") = "MIT";
