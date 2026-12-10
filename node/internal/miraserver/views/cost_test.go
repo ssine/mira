@@ -39,7 +39,7 @@ func closeFloat(left, right float64) bool {
 }
 
 func TestDeepSeekPeakPriceIncludesCacheAndReasoningOutput(t *testing.T) {
-	for _, model := range []string{"DeepSeek-V4.1-Flash", "deepseek-flash"} {
+	for _, model := range []string{"DeepSeek-V4.1-Flash", "deepseek-flash", "DeepSeek-V4.1-Flash-Alt"} {
 		state := NewCostProjection(false, nil)
 		ApplyCostRecord(state, contextRecord(model, "deepseek"), "")
 		counts := usage(1_000_000, 800_000, 100_000)
@@ -98,11 +98,13 @@ func TestCostProjectionPricesModelsTurnsAndRepeatedSnapshots(t *testing.T) {
 	}
 }
 
-func TestCostProjectionPricesCurrentSolAndLunaModels(t *testing.T) {
+func TestCostProjectionPricesStandardAndLongContextRequests(t *testing.T) {
 	for _, fixture := range []struct {
 		model   string
 		amounts [4]float64
 	}{
+		{"gpt-6.2-astra", [4]float64{.232, .242, .706, 1.392016}},
+		{"gpt-6.2-sol", [4]float64{.058, .0605, .1765, .348004}},
 		{"gpt-6.1-sol", [4]float64{.058, .0605, .1765, .348004}},
 		{"gpt-6-sol", [4]float64{.066, .0685, .1965, .388004}},
 		{"gpt-6-luna", [4]float64{.0033, .003425, .009825, .0194002}},

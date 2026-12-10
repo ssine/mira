@@ -89,8 +89,9 @@ the requested page. The final assistant message in each completed turn shows tha
 estimated cost beside its total elapsed time. Zero, partial and unavailable estimates remain distinct;
 the tooltip states that the value uses Standard API prices rather than ChatGPT plan deductions.
 
-DeepSeek `DeepSeek-V4.1-Flash` and `deepseek-flash` use the official **standard peak**
-USD rates verified on 2026-10-08: $0.30 per million uncached input tokens, $0.006
+DeepSeek `DeepSeek-V4.1-Flash`, `deepseek-flash` and the self-hosted
+`DeepSeek-V4.1-Flash-Alt` use the official **standard peak**
+USD rates verified on 2026-12-10: $0.30 per million uncached input tokens, $0.006
 per million cached input tokens, and $1.20 per million output tokens, including
 reasoning. These self-hosted API-equivalent estimates deliberately do not switch
 to off-peak rates with the clock. Their source is
@@ -105,6 +106,13 @@ cumulative snapshots. Ordinary input excludes cache reads/writes; reasoning outp
 in output. Long-context multipliers use the individual request's input length, never cumulative thread
 input. Integer nanodollars avoid per-request rounding loss. Missing history, unknown model prices and
 metadata ahead of history produce partial/unavailable estimates, not invented zero costs.
+
+The 2026-12-10 table adds GPT-6.2 Astra and Sol. Per million tokens, Standard
+input, cache read, 30-minute cache write and output cost $8/$0.40/$10/$40 for
+[Astra](https://developers.openai.com/api/docs/models/gpt-6.2-astra) and
+$2/$0.10/$2.50/$10 for [Sol](https://developers.openai.com/api/docs/models/gpt-6.2-sol).
+For a request above 272,000 input tokens, input and cache rates double and the
+output rate increases by 50%.
 
 The 2026-10-04 price table includes `gpt-6.1-sol`, `gpt-6-sol` and `gpt-6-luna`. Sol 6.1
 cache reads cost 5% of its input rate; Sol 6 and Luna cache reads cost 10%. Prices are part of the
