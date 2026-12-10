@@ -12,6 +12,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strconv"
+	"strings"
 	"syscall"
 	"testing"
 	"time"
@@ -160,5 +161,37 @@ func TestNativeLinuxEngineCommand(t *testing.T) {
 	defer cleanup()
 	if e = cmd.Run(); e != nil {
 		t.Fatal(e)
+	}
+}
+
+// Invoked from an ordinary WSL terminal against a disposable prepared account.
+func TestWSLTerminalGuard(t *testing.T) {
+	root := os.Getenv("MIRA_TEST_WSL_TERMINAL_DIR")
+	if root == "" {
+		t.Skip("requires the WSL terminal outside the user manager and a prepared cgroup")
+	}
+	raw, err := os.ReadFile("/proc/self/cgroup")
+	if err != nil || strings.TrimSpace(string(raw)) != "0::/non-systemd" {
+		t.Fatal("expected the ordinary WSL terminal cgroup")
+	}
+	m, err := NewOffline(root, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer m.Close()
+	const id = "20000000-0000-4000-8000-000000000001"
+	cfg, err := readStored(filepath.Join(m.configRoot(), id, "config.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	cmd := exec.Command(os.Args[0], "egress-guard-probe", strconv.Itoa(cfg.ListenPort))
+	cmd.Env = append(os.Environ(), EnvList(m.environment(valueFor(cfg)))...)
+	release, err := m.BindCommand(id, cmd, os.Stderr)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer release()
+	if err = cmd.Run(); err != nil {
+		t.Fatal(err)
 	}
 }

@@ -103,7 +103,7 @@ func nativeOrPinnedAGY(f *os.File) bool {
 	return true
 }
 
-func bindPlatform(root, id string, port int, cmd *exec.Cmd, companions []string) (func(), error) {
+func bindPlatform(root, id string, port int, cmd *exec.Cmd, companions []string, foreground bool) (func(), error) {
 	raw, err := os.ReadFile(bindingState(root, id))
 	if os.IsNotExist(err) {
 		if _, e := os.Stat(filepath.Join(admissionDir(root), "managed")); e == nil {
@@ -166,9 +166,16 @@ func bindPlatform(root, id string, port int, cmd *exec.Cmd, companions []string)
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 	defer cancel()
-	probe := exec.CommandContext(ctx, exe, "egress-guard-probe", strconv.Itoa(port))
-	probe.SysProcAttr = &syscall.SysProcAttr{UseCgroupFD: true, CgroupFD: int(group.Fd())}
-	if err = probe.Run(); err != nil {
+	probe := func() error {
+		check := exec.CommandContext(ctx, exe, "egress-guard-probe", strconv.Itoa(port))
+		check.SysProcAttr = &syscall.SysProcAttr{UseCgroupFD: true, CgroupFD: int(group.Fd())}
+		return check.Run()
+	}
+	err = probe()
+	if foreground && (errors.Is(err, unix.EPERM) || errors.Is(err, unix.EACCES)) && enterWSLUserScope(ctx, a.Group) {
+		err = probe()
+	}
+	if err != nil {
 		group.Close()
 		if errors.Is(err, unix.EPERM) || errors.Is(err, unix.EACCES) {
 			return nil, fmt.Errorf("%w: cgroup admission", errGuardPermission)
@@ -178,6 +185,47 @@ func bindPlatform(root, id string, port int, cmd *exec.Cmd, companions []string)
 	cmd.SysProcAttr.UseCgroupFD = true
 	cmd.SysProcAttr.CgroupFD = int(group.Fd())
 	return func() { group.Close() }, nil
+}
+
+// WSL starts ordinary terminal shells outside the systemd user tree. The user
+// manager can place this foreground Mira launcher in its own transient scope.
+// The terminal and other children keep their original cgroups and file handles.
+func enterWSLUserScope(ctx context.Context, group string) bool {
+	current, err := os.ReadFile("/proc/self/cgroup")
+	if err != nil || strings.TrimSpace(string(current)) != "0::/non-systemd" {
+		return false
+	}
+	uid := strconv.Itoa(os.Getuid())
+	userTree := "/sys/fs/cgroup/user.slice/user-" + uid + ".slice/user@" + uid + ".service"
+	parent := filepath.Dir(group)
+	if parent != userTree && !strings.HasPrefix(parent, userTree+"/") {
+		return false
+	}
+	pid := strconv.Itoa(os.Getpid())
+	unit := "mira-launch-" + pid + ".scope"
+	bus := "/usr/bin/busctl"
+	if _, err := os.Stat(bus); err != nil {
+		bus = "/run/current-system/sw/bin/busctl"
+	}
+	move := exec.CommandContext(ctx, bus, "--user", "call", "org.freedesktop.systemd1",
+		"/org/freedesktop/systemd1", "org.freedesktop.systemd1.Manager", "StartTransientUnit",
+		"ssa(sv)a(sa(sv))", unit, "fail", "2", "PIDs", "au", "1", pid, "CollectMode", "s", "inactive-or-failed", "0")
+	if err := move.Run(); err != nil {
+		return false
+	}
+	ticker := time.NewTicker(10 * time.Millisecond)
+	defer ticker.Stop()
+	for {
+		now, err := os.ReadFile("/proc/self/cgroup")
+		if err == nil && strings.HasSuffix(strings.TrimSpace(string(now)), "/"+unit) {
+			return true
+		}
+		select {
+		case <-ctx.Done():
+			return false
+		case <-ticker.C:
+		}
+	}
 }
 
 // ProbeGuard performs no provider traffic. EPERM must be returned even for a

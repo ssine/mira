@@ -81,7 +81,7 @@ func (m *Manager) BindCommand(id string, cmd *exec.Cmd, notice io.Writer, compan
 		cmd.Env = append(cmd.Env, pair)
 	}
 	cmd.Env = append(cmd.Env, EnvList(m.environment(valueFor(lease)))...)
-	release, e := bindPlatform(root, id, port, cmd, companions)
+	release, e := bindPlatform(root, id, port, cmd, companions, m.sourceRoot != "")
 	mode, reason := "enforced", ""
 	if e != nil {
 		mode = "blocked"

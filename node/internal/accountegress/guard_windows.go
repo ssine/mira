@@ -191,7 +191,7 @@ func prepareWindows(root, id, user string, port int) error {
 }
 func usePreparedPort(root, id string) bool { return false }
 
-func bindPlatform(root, id string, port int, cmd *exec.Cmd, companions []string) (func(), error) {
+func bindPlatform(root, id string, port int, cmd *exec.Cmd, companions []string, foreground bool) (func(), error) {
 	for _, tool := range windowsTools() {
 		if strings.EqualFold(tool, cmd.Path) {
 			return nil, errors.New("ordinary tool image cannot serve as a protected engine")

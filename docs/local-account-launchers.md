@@ -101,6 +101,6 @@ CLI 与 Node 写入同一账号目录。每行包含起止时间、账号、目�
 
 Windows 在原用户的受限令牌中增加账号专属的限制 SID。原生子进程继承标记，WFP 在建立连接时区分账号。规则保留原有防火墙的阻断决定，已识别工具使用本机网络。安装规则需要管理员权限；现有的 LocalSystem Node 可在 CLI 租用入口时为管道对端的实际 Windows 用户准备规则。每次启动都用该用户的实际令牌校验结果。
 
-Linux 与 WSL 使用 cgroup v2、BPF LSM、BTF、bpffs，以及 IPv4、IPv6 和 Unix socket 的 cgroup 钩子。Node 和引擎继续以原用户运行。管理员可以运行 `mira egress-guard-setup --help` 查看一次性准备命令。systemd 安装可以使用仓库的 `scripts/install-egress-guard.sh`，参数依次为已验证的发行镜像、可信 SHA-256、账号出口目录、委派的 cgroup 父路径、UID、GID。它从受管理员保护的副本运行同一个 Mira 程序，通过 path 和 timer 单元在配置变化和重启后准备规则。更新此副本时重新使用新发行镜像及其校验值。Nix 管理的服务在拥有该主机的配置仓库中声明相应单元。
+Linux 与 WSL 使用 cgroup v2、BPF LSM、BTF、bpffs，以及 IPv4、IPv6 和 Unix socket 的 cgroup 钩子。Node 和引擎继续以原用户运行。管理员可以运行 `mira egress-guard-setup --help` 查看一次性准备命令。systemd 安装可以使用仓库的 `scripts/install-egress-guard.sh`，参数依次为已验证的发行镜像、可信 SHA-256、账号出口目录、委派的 cgroup 父路径、UID、GID。它从受管理员保护的副本运行同一个 Mira 程序，通过 path 和 timer 单元在配置变化和重启后准备规则。更新此副本时重新使用新发行镜像及其校验值。Nix 管理的服务在拥有该主机的配置仓库中声明相应单元。WSL 普通终端默认位于 systemd 用户树之外。若账号规则位于本用户委派的 cgroup，前台 Mira 会在权限检查失败时请求用户管理器创建临时 scope，再重试内核检查。终端、工作目录和文件描述符保持可用。
 
 在「账号 → 网络连接」可按时间、节点、域名/IP 和结果筛选，也可合并已显示的重复拒绝。代理握手提供确切域名；WSL 可将同一进程普通 UDP DNS 答案在 TTL 内关联到拒绝 IP。Windows 单独列出已标记进程的 DNS 查询；事件没有 TTL。短命进程、加密解析和缓存命中可能没有 DNS 记录。Node 优先写入有界本地日志，Server 恢复后按游标补传，去重写入 PostgreSQL。日志轮转、采集不可用和记录缺失分别显示。记录不含请求正文、代理凭据、URL 路径或查询参数。

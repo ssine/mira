@@ -7,7 +7,7 @@ import (
 	"os/exec"
 )
 
-func bindPlatform(root, id string, port int, cmd *exec.Cmd, companions []string) (func(), error) {
+func bindPlatform(root, id string, port int, cmd *exec.Cmd, companions []string, foreground bool) (func(), error) {
 	return nil, errGuardUnsupported
 }
 
