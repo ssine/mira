@@ -248,6 +248,7 @@ async function main(spec) {
       cwd: spec.cwd,
       model: spec.model || undefined,
       effort: spec.effort || undefined,
+      ...(process.env.MIRA_NODE_CLAUDE_FAST_MODE === "1" ? { settings: { fastMode: true } } : {}),
       // Without an explicit display the API omits thinking text and returns
       // only signatures, which would render as empty reasoning cards.
       thinking: { type: "adaptive", display: "summarized" },

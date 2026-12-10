@@ -6,6 +6,8 @@ Mira 把 Windows、WSL、Linux、NAS 和 Android 组织成一个由用户批准�
 顺序和热历史；可选的对象存储只保存不可变、按哈希校验的冷历史正文（见
 [冷历史](docs/cold-history.md)）。
 
+1.0.161 新增本机 `mira agy`，Claude Code 升级至 2.1.341，支持按账号启用 Fast Mode。账号网关记录连接时间、可识别的目标主机和收发字节数，托管会话可在 60 秒内复用热网关。本版仍使用应用层代理。
+
 1.0.160 补全 Codex 对话中 GPT-6.2 Astra、GPT-6.2 Sol 与自托管 DeepSeek-V4.1-Flash-Alt 的 API 费用估算。升级 Server 后会按已有 token 记录自动重算历史费用。
 
 1.0.159 修复对话流中嵌套在 Markdown 列表（含多层嵌套）与引用块内的助手宽表格无法突破 808px 正文栏居中拉宽的问题，同时按嵌套左缩进补偿偏移，避免窄屏/宽屏下出现横向裁切。升级 Server 并刷新页面生效（无数据库迁移）。
@@ -307,13 +309,13 @@ Supervisor 和 Web 已合并进同一个原生 Mira 镜像，运行时不需要 
 Linux（也适用于 WSL，支持 amd64/arm64）：
 
 ```sh
-curl -fsSL https://raw.githubusercontent.com/ssine/mira/main/scripts/install.sh | sh -s -- --role node --server https://mira.example.com --version 1.0.160
+curl -fsSL https://raw.githubusercontent.com/ssine/mira/main/scripts/install.sh | sh -s -- --role node --server https://mira.example.com --version 1.0.161
 ```
 
 Windows x64（在管理员 PowerShell 中运行）：
 
 ```powershell
-powershell.exe -NoProfile -ExecutionPolicy Bypass -Command "& ([scriptblock]::Create((irm 'https://raw.githubusercontent.com/ssine/mira/main/scripts/install.ps1'))) -Role node -Server 'https://mira.example.com' -Version '1.0.160'"
+powershell.exe -NoProfile -ExecutionPolicy Bypass -Command "& ([scriptblock]::Create((irm 'https://raw.githubusercontent.com/ssine/mira/main/scripts/install.ps1'))) -Role node -Server 'https://mira.example.com' -Version '1.0.161'"
 ```
 
 命令会下载并校验指定 Release、安装并启动 Node，然后向 Server 提交注册申请。显式版本可以避免查询

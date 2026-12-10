@@ -213,6 +213,9 @@ func (m *Manager) OfflineSession(id string, userArgs []string) (*OfflineSession,
 		}
 	}
 	arguments := []string{}
+	if account.Provider.FastMode && !hasFlag(userArgs, "--settings") {
+		arguments = append(arguments, "--settings", `{"fastMode":true}`)
+	}
 	if account.Provider.Effort != "" && !hasFlag(userArgs, "--effort") {
 		arguments = append(arguments, "--effort", account.Provider.Effort)
 	}

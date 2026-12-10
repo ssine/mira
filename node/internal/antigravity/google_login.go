@@ -11,6 +11,8 @@ import (
 	"path/filepath"
 	"sync"
 	"time"
+
+	"github.com/ssine/mira/node/internal/hostlock"
 )
 
 type oauthTokenView struct {
@@ -114,7 +116,7 @@ func newGoogleLoginSync(profileDir, nativeDir string) (*googleLoginSync, error) 
 func (g *googleLoginSync) Sync() error {
 	g.mu.Lock()
 	defer g.mu.Unlock()
-	lock, err := acquireFileLock(context.Background(), filepath.Join(g.profileDir, "login.lock"), 5*time.Second)
+	lock, err := hostlock.Acquire(context.Background(), filepath.Join(g.profileDir, "login.lock"), 5*time.Second)
 	if err != nil {
 		return err
 	}
@@ -220,7 +222,7 @@ func (g *googleLoginSync) RefreshExpired(ctx context.Context, refresh func() (an
 	if !g.isDue() {
 		return nil, nil
 	}
-	gate, err := acquireFileLock(ctx, filepath.Join(g.profileDir, "refresh.lock"), 27*time.Second)
+	gate, err := hostlock.Acquire(ctx, filepath.Join(g.profileDir, "refresh.lock"), 27*time.Second)
 	if err != nil {
 		return nil, errors.New("Google login refresh is busy")
 	}
@@ -252,4 +254,41 @@ func (g *googleLoginSync) Close() error {
 	g.mu.Unlock()
 	<-g.doneCh
 	return g.Sync()
+}
+
+// Foreground processes share the canonical token file. Coordinate an expired
+// startup with managed workers using the same cross-process refresh lock.
+func (m *Manager) refreshLocalLogin(ctx context.Context, id, binary string, env []string) error {
+	path := filepath.Join(m.profile(id), tokenFile)
+	due := func() (bool, error) {
+		raw, err := os.ReadFile(path)
+		if err != nil {
+			return false, err
+		}
+		token, err := parseOAuthToken(raw)
+		if err != nil {
+			return false, err
+		}
+		expiry, known := parseExpiryMillis(token.Expiry)
+		return known && expiry <= time.Now().UnixMilli()+10_000, nil
+	}
+	if expired, err := due(); err != nil || !expired {
+		return err
+	}
+	gate, err := hostlock.Acquire(ctx, filepath.Join(m.profile(id), "refresh.lock"), 27*time.Second)
+	if err != nil {
+		return err
+	}
+	defer gate.Close()
+	if expired, err := due(); err != nil || !expired {
+		return err
+	}
+	_, err = readPlanUsage(ctx, binary, env, "")
+	if err != nil {
+		// Usage reporting can be unavailable even after native OAuth renewal.
+		if stillDue, checkErr := due(); checkErr == nil && !stillDue {
+			return nil
+		}
+	}
+	return err
 }

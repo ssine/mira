@@ -36,6 +36,8 @@ type controlClient struct {
 	localIndexDigest  []byte
 	claudeLabels      []localClaudeLabel
 	claudeLabelsKnown bool
+	agyLabels         []localClaudeLabel
+	agyLabelsKnown    bool
 	accountRuntimes   map[string]*accountRuntime
 	accountsClosed    bool
 	http              *http.Client
@@ -68,13 +70,15 @@ type registrationResponse struct {
 	DesiredAppServer         desiredAppServer      `json:"desiredAppServer"`
 	CodexAccounts            []desiredCodexAccount `json:"codexAccounts"`
 	ClaudeAccounts           *[]localClaudeLabel   `json:"claudeAccounts"`
+	AntigravityAccounts      *[]localClaudeLabel   `json:"antigravityAccounts"`
 	HeartbeatIntervalSeconds int                   `json:"heartbeatIntervalSeconds"`
 }
 
 type heartbeatResponse struct {
-	DesiredAppServer desiredAppServer      `json:"desiredAppServer"`
-	CodexAccounts    []desiredCodexAccount `json:"codexAccounts"`
-	ClaudeAccounts   *[]localClaudeLabel   `json:"claudeAccounts"`
+	DesiredAppServer    desiredAppServer      `json:"desiredAppServer"`
+	CodexAccounts       []desiredCodexAccount `json:"codexAccounts"`
+	ClaudeAccounts      *[]localClaudeLabel   `json:"claudeAccounts"`
+	AntigravityAccounts *[]localClaudeLabel   `json:"antigravityAccounts"`
 }
 
 type enrollmentResponse struct {
@@ -368,7 +372,7 @@ func (client *controlClient) register(ctx context.Context) error {
 		}
 	}
 	client.desired = response.DesiredAppServer
-	client.setClaudeLabels(response.ClaudeAccounts)
+	client.setLauncherLabels(response.ClaudeAccounts, response.AntigravityAccounts)
 	client.setDesiredAccounts(response.CodexAccounts)
 	if response.HeartbeatIntervalSeconds > 0 && firstEnv("MIRA_NODE_HEARTBEAT_SECONDS", "NODE_AGENT_HEARTBEAT_SECONDS") == "" {
 		client.configuration.HeartbeatInterval = time.Duration(response.HeartbeatIntervalSeconds) * time.Second
@@ -401,7 +405,7 @@ func (client *controlClient) heartbeat(ctx context.Context) error {
 		return err
 	}
 	client.desired = response.DesiredAppServer
-	client.setClaudeLabels(response.ClaudeAccounts)
+	client.setLauncherLabels(response.ClaudeAccounts, response.AntigravityAccounts)
 	client.setDesiredAccounts(response.CodexAccounts)
 	return nil
 }

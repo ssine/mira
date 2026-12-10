@@ -24,7 +24,8 @@ type AccountProvider struct {
 	Model   string `json:"model"`
 	// Effort is the default reasoning effort for turns that use Model; empty
 	// leaves the SDK's own default.
-	Effort string `json:"effort,omitempty"`
+	Effort   string `json:"effort,omitempty"`
+	FastMode bool   `json:"fastMode,omitempty"`
 }
 
 // ValidEffort reports whether value is empty or an SDK reasoning effort level.
@@ -43,6 +44,9 @@ func (p AccountProvider) Validate() error {
 	}
 	if (p.ID != "anthropic" && p.ID != "bedrock") || p.Model == "" || len(p.Model) > 200 || strings.ContainsAny(p.Model+p.Region, "\r\n\x00") || len(p.Region) > 64 || (p.ID == "bedrock" && p.Region == "") {
 		return errors.New("Choose a Claude Messages or Bedrock provider, model and Bedrock region")
+	}
+	if p.FastMode && p.ID == "bedrock" {
+		return errors.New("Claude Fast Mode requires an Anthropic provider")
 	}
 	if !ValidEffort(p.Effort) {
 		return errors.New("Choose a Claude reasoning effort: low, medium, high, xhigh or max")
@@ -297,12 +301,21 @@ func (m *Manager) accountEnvironmentAcquired(id string, allowUnloggedSubscriptio
 	for _, key := range []string{"ANTHROPIC_MODEL", "ANTHROPIC_DEFAULT_OPUS_MODEL", "ANTHROPIC_DEFAULT_SONNET_MODEL", "ANTHROPIC_DEFAULT_HAIKU_MODEL"} {
 		env[key] = account.Provider.Model
 	}
-	env["CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC"] = "1"
+	delete(env, "MIRA_NODE_CLAUDE_FAST_MODE")
+	if account.Provider.FastMode {
+		// Allow the native entitlement check through the selected account proxy.
+		delete(env, "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC")
+		delete(env, "CLAUDE_CODE_DISABLE_FEATURE_FLAGS")
+		env["MIRA_NODE_CLAUDE_FAST_MODE"] = "1"
+		env["DISABLE_AUTOUPDATER"] = "1"
+	} else {
+		env["CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC"] = "1"
+		env["CLAUDE_CODE_DISABLE_FEATURE_FLAGS"] = "1"
+	}
 	env["DISABLE_TELEMETRY"] = "1"
 	env["DISABLE_ERROR_REPORTING"] = "1"
 	env["DISABLE_FEEDBACK_COMMAND"] = "1"
 	env["CLAUDE_CODE_DISABLE_FEEDBACK_SURVEY"] = "1"
-	env["CLAUDE_CODE_DISABLE_FEATURE_FLAGS"] = "1"
 	env["CLAUDE_CODE_DISABLE_OFFICIAL_MARKETPLACE_AUTOINSTALL"] = "1"
 	if account.Provider.ID == "bedrock" {
 		env["CLAUDE_CODE_USE_BEDROCK"] = "1"

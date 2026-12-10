@@ -13,6 +13,14 @@ import (
 	"testing"
 )
 
+func TestAGYReceivesNativeFlags(t *testing.T) {
+	t.Setenv("MIRA_STATE_DIR", t.TempDir())
+	options, args, err := parseGlobalCLI([]string{"agy", "--account", "work", "usage", "--json", "--timeout", "4"})
+	if err != nil || options.JSON || strings.Join(args, " ") != "agy --account work usage --json --timeout 4" {
+		t.Fatalf("native flags: %v %v", args, err)
+	}
+}
+
 func TestParseLauncherArgs(t *testing.T) {
 	got, err := parseLauncherArgs([]string{"--account", "work", "--offline", "exec", "--account", "x"}, true)
 	if err != nil || got.account != "work" || got.mode != "offline" || strings.Join(got.args, " ") != "exec --account x" {
@@ -70,7 +78,7 @@ func TestLocalAccountIndexFromDesiredState(t *testing.T) {
 	client := &controlClient{configuration: config{IdentityFile: identityFile, ConfigOverrides: []string{`model="local"`}}}
 	client.desired = desiredAppServer{ConfigOverrides: []string{`model="node"`}}
 	id := "21dfcf17-1486-4e89-922a-b67a4fd644d9"
-	client.setClaudeLabels(&[]localClaudeLabel{{NodeAccountID: "C71824CA-BD0C-4E5E-B224-4553561D6944", Name: "Max", Enabled: true}, {NodeAccountID: "bad", Name: "x"}})
+	client.setLauncherLabels(&[]localClaudeLabel{{NodeAccountID: "C71824CA-BD0C-4E5E-B224-4553561D6944", Name: "Max", Enabled: true}, {NodeAccountID: "bad", Name: "x"}}, nil)
 	client.setDesiredAccounts([]desiredCodexAccount{
 		{NodeAccountID: id, Name: "Mafia", Enabled: true, Desired: desiredAppServer{ConfigOverrides: []string{`model="mafia"`}, InheritEnv: []string{"EXTRA"}}},
 		{NodeAccountID: "63799911-4ed0-5f3d-d831-97d4560f7a47", Name: "Node", IsDefault: true, Enabled: true},
@@ -98,7 +106,7 @@ func TestLocalAccountIndexFromDesiredState(t *testing.T) {
 	}
 	// A Server that omits Claude labels must not erase the cached ones.
 	restarted := &controlClient{configuration: client.configuration}
-	restarted.setClaudeLabels(nil)
+	restarted.setLauncherLabels(nil, nil)
 	restarted.setDesiredAccounts(nil)
 	if again, err := readLocalAccountIndex(identityFile); err != nil || len(again.Claude) != 1 || len(again.Codex) != 1 {
 		t.Fatalf("labels after an older Server response: %#v %v", again, err)

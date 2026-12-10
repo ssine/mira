@@ -310,6 +310,7 @@ func testManager(t *testing.T) (*Manager, string) {
 	t.Setenv("MIRA_NODE_SING_BOX", os.Args[0])
 	t.Setenv("GO_WANT_EGRESS_HELPER", "1")
 	manager := New(t.TempDir())
+	manager.idleTimeout = 0
 	manager.checkHealth = func(ctx context.Context, config storedConfig) error {
 		// Exercise the real proxy health loop without depending on public APIs.
 		return waitHealthy(ctx, config, &routeProfile{
@@ -458,5 +459,44 @@ func TestAcquireWhileReleasedGatewayIsExiting(t *testing.T) {
 	connection.Close()
 	if status, _ := manager.Status(id); status["running"] != true || status["refs"] != 1 {
 		t.Fatalf("status after restart: %#v", status)
+	}
+}
+
+func TestWarmGatewayReusedThenEvicted(t *testing.T) {
+	m, id := testManager(t)
+	m.idleTimeout = 350 * time.Millisecond
+	spec := Spec{Type: "http", Server: "proxy.example", Port: 9000, Profile: ProfileClaude}
+	if _, err := m.Configure(id, spec); err != nil {
+		t.Fatal(err)
+	}
+	_, release, err := m.Acquire(id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	done := m.entries[id].done
+	release()
+	_, release, err = m.Acquire(id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if m.entries[id].done != done {
+		t.Fatal("restarted warm gateway")
+	}
+	release()
+	select {
+	case <-done:
+	case <-time.After(5 * time.Second):
+		t.Fatal("idle gateway still running")
+	}
+	_, release, err = m.Acquire(id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	release()
+	if err = m.Delete(id); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = m.Status(id); !os.IsNotExist(err) {
+		t.Fatal("deleted warm account persisted")
 	}
 }

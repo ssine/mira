@@ -147,6 +147,7 @@ export class CodexAccounts {
     this.form.elements.loginEmail.value = account?.email || "";
     this.form.elements.planPeriodEndsOn.value = account?.planPeriodEndsOn || "";
     this.form.elements.claudeModel.value = account?.reportedAppServer?.provider?.model || "";
+    this.form.elements.claudeFastMode.checked = account?.reportedAppServer?.provider?.fastMode === true;
     this.form.elements.claudeEffort.value = account?.reportedAppServer?.provider?.effort || "";
     this.form.elements.region.value = account?.reportedAppServer?.provider?.region || "us-east-1";
     const egress = account?.egress || {};
@@ -203,6 +204,7 @@ export class CodexAccounts {
     this.form.elements.region.required = claude && mode === "bedrock";
     this.dialog.querySelector("[data-account-claude-model]").hidden = !claude && !agy;
     this.form.elements.claudeModel.placeholder = agy ? "使用账号默认模型" : "claude-opus-5-5";
+    this.dialog.querySelector("[data-account-claude-fast]").hidden = !claude || mode === "bedrock";
     this.dialog.querySelector("[data-account-claude-effort]").hidden = !claude;
     this.dialog.querySelector("[data-account-region]").hidden = !claude || mode !== "bedrock";
     this.dialog.querySelector("[data-account-environment]").hidden = claude || agy;
@@ -315,7 +317,7 @@ export class CodexAccounts {
   async saveClaude() {
     const fields = this.form.elements;
     const subscription = fields.mode.value === "subscription";
-    const provider = { id: subscription ? "anthropic" : fields.mode.value, baseUrl: subscription ? "https://api.anthropic.com" : fields.baseUrl.value.trim(), model: fields.claudeModel.value.trim(), ...(fields.claudeEffort.value ? { effort: fields.claudeEffort.value } : {}), ...(fields.mode.value === "bedrock" ? { region: fields.region.value.trim() } : {}) };
+    const provider = { id: subscription ? "anthropic" : fields.mode.value, baseUrl: subscription ? "https://api.anthropic.com" : fields.baseUrl.value.trim(), model: fields.claudeModel.value.trim(), ...(fields.mode.value !== "bedrock" && fields.claudeFastMode.checked ? { fastMode: true } : {}), ...(fields.claudeEffort.value ? { effort: fields.claudeEffort.value } : {}), ...(fields.mode.value === "bedrock" ? { region: fields.region.value.trim() } : {}) };
     const authType = subscription ? "subscription" : "api_key";
     const loginEmail = fields.loginEmail.value.trim();
     const existing = Boolean(this.current);

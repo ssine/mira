@@ -19,6 +19,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 )
 
@@ -203,17 +204,21 @@ func (ready *gatewayReady) complete(err error) {
 }
 
 type entry struct {
-	config   storedConfig
-	refs     int
-	stopping bool
-	lastErr  string
-	ready    *gatewayReady
-	done     chan struct{}
-	cancel   context.CancelFunc
+	lostFlows atomic.Uint64
+	idle      *time.Timer
+	config    storedConfig
+	refs      int
+	stopping  bool
+	lastErr   string
+	ready     *gatewayReady
+	done      chan struct{}
+	cancel    context.CancelFunc
 }
 
 // Manager owns the local proxy process for every configured account.
 type Manager struct {
+	idleTimeout  time.Duration
+	changing     map[string]bool
 	root, binary string
 	checkHealth  func(context.Context, storedConfig) error
 	mu           sync.Mutex
@@ -233,7 +238,7 @@ func New(identityDir string) *Manager {
 	if binary == "" {
 		binary = "sing-box"
 	}
-	return &Manager{root: filepath.Join(identityDir, "account-egress"), binary: binary, checkHealth: checkGatewayHealth, entries: map[string]*entry{}}
+	return &Manager{idleTimeout: time.Minute, changing: map[string]bool{}, root: filepath.Join(identityDir, "account-egress"), binary: binary, checkHealth: checkGatewayHealth, entries: map[string]*entry{}}
 }
 
 // NewOffline creates a manager for one foreground CLI command. Node gateways
@@ -252,6 +257,7 @@ func NewOffline(identityDir, binary string) (*Manager, error) {
 	}
 	manager := New(identityDir)
 	manager.root, manager.sourceRoot = private, source
+	manager.idleTimeout = 0
 	if binary != "" {
 		manager.binary = binary
 	}
@@ -364,22 +370,14 @@ func (manager *Manager) Configure(id string, spec Spec) (PublicSpec, error) {
 	if err := spec.Validate(); err != nil {
 		return PublicSpec{}, err
 	}
-	manager.mu.Lock()
-	if manager.closed {
-		manager.mu.Unlock()
-		return PublicSpec{}, errors.New("account egress manager is closed")
-	}
-	value := manager.entries[id]
-	if value != nil && value.refs > 0 {
-		manager.mu.Unlock()
-		return PublicSpec{}, errors.New("account egress is in use")
-	}
 	root, err := manager.accountRoot(id)
 	if err != nil {
-		manager.mu.Unlock()
 		return PublicSpec{}, err
 	}
-	manager.mu.Unlock()
+	if err := manager.beginChange(id); err != nil {
+		return PublicSpec{}, err
+	}
+	defer manager.endChange(id)
 
 	if err := os.MkdirAll(root, 0700); err != nil {
 		return PublicSpec{}, err
@@ -412,7 +410,7 @@ func (manager *Manager) Configure(id string, spec Spec) (PublicSpec, error) {
 		manager.entries[id].config = stored
 	}
 	manager.mu.Unlock()
-	_, release, err := manager.Acquire(id)
+	_, release, err := manager.acquire(id, true)
 	if err != nil {
 		return PublicSpec{}, err
 	}
@@ -424,27 +422,82 @@ func valueFor(value storedConfig) *entry { return &entry{config: value} }
 
 // Delete removes one account's configuration and stops it when idle.
 func (manager *Manager) Delete(id string) error {
-	manager.mu.Lock()
-	value := manager.entries[id]
-	if value != nil && value.refs > 0 {
-		manager.mu.Unlock()
-		return errors.New("account egress is in use")
-	}
-	delete(manager.entries, id)
-	manager.mu.Unlock()
 	root, err := manager.accountRoot(id)
 	if err != nil {
 		return err
 	}
+	if err := manager.beginChange(id); err != nil {
+		return err
+	}
+	defer manager.endChange(id)
+	manager.mu.Lock()
+	delete(manager.entries, id)
+	manager.mu.Unlock()
 	return os.RemoveAll(root)
+}
+
+// Serialize changes for one account and retire its idle listener before replacing
+// the configuration. Other accounts can still start while this one is verified.
+func (manager *Manager) beginChange(id string) error {
+	manager.mu.Lock()
+	if manager.closed {
+		manager.mu.Unlock()
+		return errors.New("account egress manager is closed")
+	}
+	value := manager.entries[id]
+	if manager.changing[id] || (value != nil && value.refs != 0) {
+		manager.mu.Unlock()
+		return errors.New("account egress is in use")
+	}
+	manager.changing[id] = true
+	var done chan struct{}
+	if value != nil {
+		value.cancelIdle()
+		if value.cancel != nil {
+			value.stopping = true
+			value.cancel()
+			done = value.done
+		}
+	}
+	manager.mu.Unlock()
+	if done != nil {
+		select {
+		case <-done:
+		case <-time.After(gatewayReadyTimeout):
+			manager.endChange(id)
+			return errors.New("account egress did not stop in time")
+		}
+	}
+	return nil
+}
+
+func (manager *Manager) endChange(id string) {
+	manager.mu.Lock()
+	defer manager.mu.Unlock()
+	delete(manager.changing, id)
+}
+
+func (value *entry) cancelIdle() {
+	if value.idle != nil {
+		value.idle.Stop()
+		value.idle = nil
+	}
 }
 
 // Acquire starts or references one account's local gateway.
 func (manager *Manager) Acquire(id string) (map[string]string, func(), error) {
+	return manager.acquire(id, false)
+}
+
+func (manager *Manager) acquire(id string, configuring bool) (map[string]string, func(), error) {
 	manager.mu.Lock()
 	if manager.closed {
 		manager.mu.Unlock()
 		return nil, nil, errors.New("account egress manager is closed")
+	}
+	if manager.changing[id] && !configuring {
+		manager.mu.Unlock()
+		return nil, nil, errors.New("account egress configuration is changing")
 	}
 	root, err := manager.accountRoot(id)
 	if err != nil {
@@ -486,11 +539,16 @@ func (manager *Manager) Acquire(id string) (map[string]string, func(), error) {
 			manager.mu.Unlock()
 			return nil, nil, errors.New("account egress manager is closed")
 		}
+		if manager.changing[id] && !configuring {
+			manager.mu.Unlock()
+			return nil, nil, errors.New("account egress configuration is changing")
+		}
 		if value, err = manager.loadLocked(id); err != nil {
 			manager.mu.Unlock()
 			return nil, nil, err
 		}
 	}
+	value.cancelIdle()
 	value.refs++
 	if value.cancel == nil {
 		if err := manager.startLocked(id, value); err != nil {
@@ -522,24 +580,44 @@ func (manager *Manager) Acquire(id string) (map[string]string, func(), error) {
 	env := manager.environment(value)
 	manager.mu.Unlock()
 	var once sync.Once
-	return env, func() { once.Do(func() { manager.Release(id) }) }, nil
+	return env, func() { once.Do(func() { manager.release(id, !configuring) }) }, nil
 }
 
 func (manager *Manager) startLocked(id string, value *entry) error {
 	root, _ := manager.accountRoot(id)
 	ctx, cancel := context.WithCancel(context.Background())
+	listener, err := net.Listen("tcp4", fmt.Sprintf("127.0.0.1:%d", value.config.ListenPort))
+	if err != nil {
+		cancel()
+		return fmt.Errorf("open account egress listener: %w", err)
+	}
+	backend := value.config
+	backend.ListenPort, err = freeLoopbackPort()
+	if err == nil {
+		err = writeAtomic(filepath.Join(root, "active-sing-box.json"), manager.singBoxConfig(backend), 0600)
+	}
+	if err != nil {
+		listener.Close()
+		cancel()
+		return err
+	}
+	relay := &flowRelay{listener: listener, backend: fmt.Sprintf("127.0.0.1:%d", backend.ListenPort), account: id, logDir: filepath.Join(manager.configRoot(), id), lost: &value.lostFlows, records: make(chan flowRecord, 512), done: make(chan struct{})}
+	go relay.serve(ctx)
 	value.cancel = cancel
 	value.ready = newGatewayReady()
 	value.done = make(chan struct{})
 	value.stopping = false
 	value.lastErr = ""
-	go manager.run(ctx, id, value, root)
+	go manager.run(ctx, id, value, root, backend, relay)
 	return nil
 }
 
-func (manager *Manager) run(ctx context.Context, id string, value *entry, root string) {
+func (manager *Manager) run(ctx context.Context, id string, value *entry, root string, backend storedConfig, relay *flowRelay) {
 	done := value.done
 	defer func() {
+		value.cancel()
+		<-relay.done
+		_ = os.Remove(filepath.Join(root, "active-sing-box.json"))
 		if manager.exitHook != nil {
 			manager.exitHook()
 		}
@@ -558,7 +636,7 @@ func (manager *Manager) run(ctx context.Context, id string, value *entry, root s
 		manager.mu.Unlock()
 
 		attemptCtx, attemptCancel := context.WithCancel(ctx)
-		command := exec.CommandContext(attemptCtx, manager.binary, "run", "-c", filepath.Join(root, "sing-box.json"))
+		command := exec.CommandContext(attemptCtx, manager.binary, "run", "-c", filepath.Join(root, "active-sing-box.json"))
 		command.WaitDelay = 2 * time.Second
 		var stderr boundedBuffer
 		command.Stderr = &stderr
@@ -574,7 +652,7 @@ func (manager *Manager) run(ctx context.Context, id string, value *entry, root s
 			}
 			continue
 		}
-		healthErr := manager.checkHealth(ctx, value.config)
+		healthErr := manager.checkHealth(ctx, backend)
 		if healthErr == nil {
 			ready.complete(nil)
 		} else {
@@ -613,6 +691,8 @@ func (manager *Manager) retry(id string, value *entry, ctx context.Context) bool
 	ok := manager.entries[id] == value && value.refs > 0 && !value.stopping && !manager.closed
 	if ok {
 		value.ready = newGatewayReady()
+	} else {
+		value.stopping = true
 	}
 	manager.mu.Unlock()
 	if !ok {
@@ -671,8 +751,10 @@ func waitHealthy(ctx context.Context, config storedConfig, profile *routeProfile
 	}
 }
 
-// Release drops one reference and stops the gateway at zero.
-func (manager *Manager) Release(id string) {
+// Release ends an acquisition immediately (including a failed startup).
+func (manager *Manager) Release(id string) { manager.release(id, false) }
+
+func (manager *Manager) release(id string, keepWarm bool) {
 	manager.mu.Lock()
 	value := manager.entries[id]
 	if value == nil || value.refs == 0 {
@@ -681,6 +763,21 @@ func (manager *Manager) Release(id string) {
 	}
 	value.refs--
 	if value.refs > 0 {
+		manager.mu.Unlock()
+		return
+	}
+	if keepWarm && manager.idleTimeout > 0 && !manager.closed && !value.stopping && value.cancel != nil {
+		var timer *time.Timer
+		timer = time.AfterFunc(manager.idleTimeout, func() {
+			manager.mu.Lock()
+			defer manager.mu.Unlock()
+			if value.idle == timer && value.refs == 0 && value.cancel != nil {
+				value.idle = nil
+				value.stopping = true
+				value.cancel()
+			}
+		})
+		value.idle = timer
 		manager.mu.Unlock()
 		return
 	}
@@ -708,11 +805,12 @@ func (manager *Manager) Status(id string) (map[string]any, error) {
 		return nil, err
 	}
 	return map[string]any{
-		"configured": true,
-		"running":    value.cancel != nil && !value.stopping,
-		"refs":       value.refs,
-		"error":      value.lastErr,
-		"spec":       value.config.Spec.Public(),
+		"configured":      true,
+		"lostFlowRecords": value.lostFlows.Load(),
+		"running":         value.cancel != nil && !value.stopping,
+		"refs":            value.refs,
+		"error":           value.lastErr,
+		"spec":            value.config.Spec.Public(),
 	}, nil
 }
 
@@ -724,6 +822,7 @@ func (manager *Manager) Close() {
 		values := make([]*entry, 0, len(manager.entries))
 		for _, value := range manager.entries {
 			values = append(values, value)
+			value.cancelIdle()
 			value.stopping = true
 			if value.cancel != nil {
 				value.cancel()
@@ -810,7 +909,7 @@ func writeAtomic(path string, data []byte, mode os.FileMode) error {
 	}
 	name := file.Name()
 	defer os.Remove(name)
-	if err := file.Chmod(mode); err == nil {
+	if err = file.Chmod(mode); err == nil {
 		_, err = file.Write(data)
 	}
 	if closeErr := file.Close(); err == nil {

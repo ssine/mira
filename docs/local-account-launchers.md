@@ -1,11 +1,12 @@
-# 本机账号启动器：`mira codex` 与 `mira claude`
+# 本机账号启动器
 
-Node 上配置好的 Codex 和 Claude 账号可以直接从终端启动，并在 Mira Server 不可用时继续工作。
+Node 上配置好的 Codex、Claude 和 Antigravity 账号可以直接从终端启动，并在 Mira Server 不可用时继续工作。
 启动器只依赖 Node 身份目录中的本地文件，不需要 Server、Web 登录或额外 CLI 凭据；
 Server 可达时额外注入 Mira 指令（见下文）。
 
 ```bash
-mira accounts                      # 列出本机 Codex / Claude 账号（离线可用）
+mira agy --account <selector> --continue  # 用 AGY 继续当前工作目录的上一次本地对话
+mira accounts                      # 列出本机 Codex / Claude / Antigravity 账号（离线可用）
 mira claude                        # 交互选择 Claude 账号后启动 Claude Code
 mira claude --account <selector> -p "..."
 mira codex                         # 交互选择 Codex 账号；Server 可达时写入 PostgreSQL
@@ -21,11 +22,11 @@ mira codex --account <selector> --offline exec "..."
 - selector 可以是 Node 账号 UUID、至少 4 位的唯一 UUID 前缀、精确账号名称（不区分大小写）、
   Claude 订阅登录邮箱，或 `local`（尚未接收 Server 账号列表时的本机 Codex home）。
 - 被 Mira 停用、未登录或缺少 API key 的账号会显示原因，不能被选中。
-- Mira 选项必须写在引擎参数前；`--` 或第一个未知参数之后的内容原样传给 Codex / Claude Code。
+- Mira 选项必须写在引擎参数前；`--` 或第一个未知参数之后的内容原样传给对应的原生 CLI。
 
 ## 账号环境与代理
 
-两个启动器复用托管运行时的账号环境：
+启动器复用托管运行时的账号环境：
 
 | | Codex | Claude |
 | --- | --- | --- |
@@ -36,7 +37,7 @@ mira codex --account <selector> --offline exec "..."
 
 账号配置了 egress 时，启动器用同一份代理配置在**自己的随机本机端口**上运行一个私有 sing-box，
 引擎退出时停止并删除临时配置（`account-egress/.cli-*`）。它不复用 Node 的网关：Node 的网关按托管
-会话引用计数，空闲时会关闭，借用它会在网页会话结束时让 CLI 断网（ECONNREFUSED）；反过来占用
+会话引用计数，最后一个托管会话释放后保温 60 秒，再关闭，借用它会在网页会话结束时让 CLI 断网（ECONNREFUSED）；反过来占用
 Node 的固定端口也会让之后的托管会话依赖 CLI 的生命周期。
 sing-box 路径依次取 `MIRA_NODE_SING_BOX`、Supervisor 状态目录的 `mira.env`，最后是 `PATH`。
 
@@ -51,6 +52,7 @@ SDK（最新优先），最后是 `PATH` 中的 `claude`。启动器不会下载
 - **Codex，Server 可达**：使用 Mira PostgreSQL ThreadStore，并带上账号绑定，与 Web 会话一致。
 - **Codex，Server 不可达或 `--offline`**：启动时提示后回退到离线模式，rollout 保存在该账号
   `CODEX_HOME/sessions`。`--online` 要求 Server 可达，否则失败而不回退。
+- **Antigravity** 使用固定版本的原生 AGY，首次按需准备。支持 Google 登录或 Gemini API key。相同账号和工作目录的 `--continue`、`--conversation` 使用原生历史。CLI 会话保存在执行机。Google CLI 与托管令牌同步器看到同一份可原子替换的账号令牌。
 - **Claude**：始终只写该账号目录下的原生 transcript，不镜像到 PostgreSQL，Web 中看不到。
 
 离线会话是 Server 故障时的应急路径，不是第二个权威存储。它们不会自动合并回 PostgreSQL。
@@ -77,12 +79,22 @@ Server 可达时，启动器向 `GET /v1/nodes/{本机 Node ID}/launcher-instruc
 `<identity-dir>/accounts/local-index.json`（0600，仅在内容变化时重写）。
 
 - 它是可丢弃的缓存，不是权威数据；Server 不可达时不会被改写。
-- Server 在注册和心跳响应中附带 `claudeAccounts`（仅 ID、名称、启用状态），用于给 Claude 账号显示名称。
+- Server 在注册和心跳响应中附带 `claudeAccounts` 和 `antigravityAccounts`（仅 ID、名称、启用状态），用于给 Claude 账号显示名称。
   旧 Server 不返回该字段时保留已缓存的名称。
 - 索引出现之前创建的账号仍能从 `accounts/<id>/` 目录发现，只是没有名称。
 
 ## 范围
 
-- Android Node 不支持这两个启动器。
+- Android Node 不支持本机 Agent 启动器。
 - Server 侧的“Node 默认账号”仍然存在（旧安装的 App Server 实例）。启动器不依赖它：
   在菜单里它只是一个普通条目。
+
+
+### 查看账号网关连接
+
+执行机将经过账号回环代理的 TCP 连接写到
+`account-egress/<账号 ID>/connections.jsonl`，并保留一份 `.1` 轮转文件，每份约 4 MiB。
+CLI 与 Node 写入同一账号目录。每行包含起止时间、账号、目标主机名和端口（能从 CONNECT
+或 HTTP 绝对地址读出时）、网关两端转发的字节数与错误类别。只记录元数据，字节计数含代理握手。
+网关状态的 `lostFlowRecords` 表示本管理器发生的队列、连接容量或写盘损失。
+直接连接、UDP 数据报和 HTTPS 隧道内的单个请求在这份日志的观测范围之外。

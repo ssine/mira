@@ -1,6 +1,6 @@
-//go:build !windows && !android
+//go:build windows
 
-package antigravity
+package hostlock
 
 import (
 	"context"
@@ -9,14 +9,15 @@ import (
 	"path/filepath"
 	"time"
 
-	"golang.org/x/sys/unix"
+	"golang.org/x/sys/windows"
 )
 
-type osFileLock struct {
-	file *os.File
+type Lock struct {
+	file       *os.File
+	overlapped windows.Overlapped
 }
 
-func acquireFileLock(ctx context.Context, path string, timeout time.Duration) (*osFileLock, error) {
+func Acquire(ctx context.Context, path string, timeout time.Duration) (*Lock, error) {
 	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
 		return nil, err
 	}
@@ -24,13 +25,14 @@ func acquireFileLock(ctx context.Context, path string, timeout time.Duration) (*
 	if err != nil {
 		return nil, err
 	}
+	lock := &Lock{file: f}
 	deadline := time.Now().Add(timeout)
 	for {
-		err = unix.Flock(int(f.Fd()), unix.LOCK_EX|unix.LOCK_NB)
+		err = windows.LockFileEx(windows.Handle(f.Fd()), windows.LOCKFILE_EXCLUSIVE_LOCK|windows.LOCKFILE_FAIL_IMMEDIATELY, 0, 1, 0, &lock.overlapped)
 		if err == nil {
-			return &osFileLock{file: f}, nil
+			return lock, nil
 		}
-		if !errors.Is(err, unix.EWOULDBLOCK) && !errors.Is(err, unix.EAGAIN) {
+		if !errors.Is(err, windows.ERROR_LOCK_VIOLATION) {
 			_ = f.Close()
 			return nil, err
 		}
@@ -47,11 +49,11 @@ func acquireFileLock(ctx context.Context, path string, timeout time.Duration) (*
 	}
 }
 
-func (l *osFileLock) Close() error {
+func (l *Lock) Close() error {
 	if l == nil || l.file == nil {
 		return nil
 	}
-	uErr := unix.Flock(int(l.file.Fd()), unix.LOCK_UN)
+	uErr := windows.UnlockFileEx(windows.Handle(l.file.Fd()), 0, 1, 0, &l.overlapped)
 	cErr := l.file.Close()
 	l.file = nil
 	if uErr != nil {

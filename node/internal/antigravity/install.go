@@ -137,6 +137,10 @@ func (m *Manager) pinned(ctx context.Context) (string, error) {
 		}
 	}
 	if e = os.Rename(stage, filepath.Dir(target)); e != nil {
+		// Another launcher may have published the same fully verified release.
+		if info, err := os.Stat(target); err == nil && info.Mode().IsRegular() {
+			return target, nil
+		}
 		return "", e
 	}
 	return target, nil

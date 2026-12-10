@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"github.com/ssine/mira/node/internal/accountegress"
+	"github.com/ssine/mira/node/internal/antigravity"
 	"github.com/ssine/mira/node/internal/clauderuntime"
 )
 
@@ -185,6 +186,65 @@ func listLocalClaudeAccounts(identityFile string) ([]localAccountChoice, error) 
 		result = append(result, choice)
 	}
 	return sortedChoices(result), nil
+}
+
+func listLocalAGYAccounts(identityFile, dir string, egress *accountegress.Manager) ([]localAccountChoice, error) {
+	m := antigravity.New(dir, egress)
+	accounts, err := m.LocalAccounts()
+	if err != nil {
+		return nil, err
+	}
+	index, err := readLocalAccountIndex(identityFile)
+	if err != nil && !os.IsNotExist(err) {
+		return nil, err
+	}
+	labels := map[string]localClaudeLabel{}
+	for _, label := range index.Antigravity {
+		labels[label.NodeAccountID] = label
+	}
+	result := []localAccountChoice{}
+	for _, a := range accounts {
+		label, known := labels[a.ID]
+		spec, err := egress.PublicConfig(a.ID)
+		if err != nil {
+			a.Problem = "invalid proxy configuration"
+		}
+		if known && !label.Enabled {
+			a.Problem = "disabled in Mira"
+		}
+		result = append(result, localAccountChoice{Engine: "antigravity", Selector: a.ID, ID: a.ID, Name: label.Name, Home: a.Home, Egress: spec, Usable: a.Problem == "", Problem: a.Problem, Detail: strings.Join([]string{a.AuthType, a.Model, egressDetail(spec)}, ", ")})
+	}
+	return sortedChoices(result), nil
+}
+
+func runAGYLauncher(ctx context.Context, options cliOptions, args []string, stdin io.Reader, stdout, stderr io.Writer) error {
+	if !antigravity.Supported() {
+		return errors.New("Antigravity is unavailable on this platform")
+	}
+	launch, err := parseLauncherArgs(args, false)
+	if err != nil {
+		return err
+	}
+	dir, err := identityDirectory(options.Identity)
+	if err != nil {
+		return err
+	}
+	gateway, err := accountegress.NewOffline(dir, singBoxBinary())
+	if err != nil {
+		return err
+	}
+	defer gateway.Close()
+	choices, err := listLocalAGYAccounts(options.Identity, dir, gateway)
+	if err != nil {
+		return err
+	}
+	choice, err := chooseAccount("Antigravity", launch.account, options.Identity, choices, stdin, stderr)
+	if err != nil {
+		return err
+	}
+	rememberRecentAccount(options.Identity, "Antigravity", choice.Selector)
+	fmt.Fprintf(stderr, "mira: Antigravity account %s (local conversations)\n", choice.label())
+	return antigravity.New(dir, gateway).RunLocal(ctx, choice.ID, launch.args, stdin, stdout, stderr)
 }
 
 func firstNonEmpty(values ...string) string {
@@ -417,14 +477,18 @@ func runLocalAccounts(options cliOptions, args []string) (any, error) {
 	if err != nil {
 		return nil, err
 	}
-	return map[string]any{"codex": codex, "claude": claude}, nil
+	agy, err := listLocalAGYAccounts(options.Identity, dir, accountegress.New(dir))
+	if err != nil {
+		return nil, err
+	}
+	return map[string]any{"codex": codex, "claude": claude, "antigravity": agy}, nil
 }
 
 func printLocalAccounts(out io.Writer, value any) {
 	view, _ := value.(map[string]any)
-	for _, engine := range []string{"codex", "claude"} {
+	for _, engine := range []string{"codex", "claude", "antigravity"} {
 		choices, _ := view[engine].([]localAccountChoice)
-		fmt.Fprintf(out, "%s accounts:\n", map[string]string{"codex": "Codex", "claude": "Claude"}[engine])
+		fmt.Fprintf(out, "%s accounts:\n", map[string]string{"codex": "Codex", "claude": "Claude", "antigravity": "Antigravity"}[engine])
 		if len(choices) == 0 {
 			fmt.Fprintln(out, "  (none)")
 		}

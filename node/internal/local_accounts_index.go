@@ -45,24 +45,30 @@ type localAccountIndex struct {
 	UpdatedAt     string              `json:"updatedAt"`
 	Codex         []localCodexAccount `json:"codex"`
 	Claude        []localClaudeLabel  `json:"claude,omitempty"`
+	Antigravity   []localClaudeLabel  `json:"antigravity,omitempty"`
 }
 
-// setClaudeLabels accepts labels only from a Server that sends them; an older
-// Server omits the field and leaves previously cached labels intact.
-func (client *controlClient) setClaudeLabels(labels *[]localClaudeLabel) {
-	if labels == nil {
-		return
-	}
+// An omitted field comes from an older Server and preserves cached labels.
+func (client *controlClient) setLauncherLabels(claude, agy *[]localClaudeLabel) {
 	client.accountsMu.Lock()
 	defer client.accountsMu.Unlock()
+	if claude != nil {
+		client.claudeLabels, client.claudeLabelsKnown = validLabels(*claude), true
+	}
+	if agy != nil {
+		client.agyLabels, client.agyLabelsKnown = validLabels(*agy), true
+	}
+}
+
+func validLabels(labels []localClaudeLabel) []localClaudeLabel {
 	valid := []localClaudeLabel{}
-	for _, label := range *labels {
+	for _, label := range labels {
 		if nodeUUIDPattern.MatchString(label.NodeAccountID) && len(label.Name) <= 128 && len(valid) < 256 {
 			label.NodeAccountID = strings.ToLower(label.NodeAccountID)
 			valid = append(valid, label)
 		}
 	}
-	client.claudeLabels, client.claudeLabelsKnown = valid, true
+	return valid
 }
 
 func localAccountIndexPath(identityFile string) (string, error) {
@@ -137,10 +143,15 @@ func (client *controlClient) recordLocalAccountIndex(accounts []desiredCodexAcco
 	if err != nil {
 		return
 	}
-	index := localAccountIndex{SchemaVersion: 1, Codex: client.buildLocalCodexIndex(accounts), Claude: client.claudeLabels}
-	if !client.claudeLabelsKnown {
+	index := localAccountIndex{SchemaVersion: 1, Codex: client.buildLocalCodexIndex(accounts), Claude: client.claudeLabels, Antigravity: client.agyLabels}
+	if !client.claudeLabelsKnown || !client.agyLabelsKnown {
 		if previous, err := readLocalAccountIndex(client.configuration.IdentityFile); err == nil {
-			index.Claude = previous.Claude
+			if !client.claudeLabelsKnown {
+				index.Claude = previous.Claude
+			}
+			if !client.agyLabelsKnown {
+				index.Antigravity = previous.Antigravity
+			}
 		}
 	}
 	encoded, err := json.Marshal(index)

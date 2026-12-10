@@ -101,6 +101,9 @@ func parseGlobalCLI(args []string) (cliOptions, []string, error) {
 			}
 			return options, nil, fmt.Errorf("--server is not supported: a Node credential is bound to the Server URL in its identity file")
 		default:
+			if len(remaining) == 0 && arg == "agy" {
+				parsing = false
+			}
 			remaining = append(remaining, arg)
 		}
 	}
@@ -1060,7 +1063,7 @@ func requestedCLIHelp(args []string) ([]string, bool) {
 	if len(args) > 0 && args[0] == "help" {
 		return args[1:], true
 	}
-	if len(args) > 0 && (args[0] == "codex" || args[0] == "claude") {
+	if len(args) > 0 && (args[0] == "codex" || args[0] == "claude" || args[0] == "agy") {
 		// Engine arguments keep their own --help; only a leading one is Mira's.
 		launch, err := parseLauncherArgs(args[1:], true)
 		separated := false
@@ -1110,9 +1113,10 @@ Commands:
   notify         Send a system alert to Android devices with notifications on
   conversation   Search conversations, or read one (messages and tools) by ID
   app-server     Inspect, start, stop or connect to Codex App Server
-  accounts       List this Node's Codex and Claude accounts (offline)
+  accounts       List this Node's Agent accounts (offline)
   codex          Choose a Codex account and run Codex CLI
   claude         Choose a Claude account and run Claude Code (offline)
+  agy            Choose an Antigravity account and run the native CLI
   codex-runtime  Inspect or prepare the pinned Codex runtime
   ssh/scp/sftp   Use native OpenSSH over Mira's relay
 
@@ -1362,7 +1366,7 @@ available for diagnostics or nonstandard launchers. The old local Supervisor
 continues an accepted update if this CLI, SSH session, Node, or Server exits.`,
 		"accounts": `Usage: mira accounts [list] [--json]
 
-Lists the Codex and Claude accounts configured on this Node from local files,
+Lists the Codex, Claude and Antigravity accounts configured on this Node from local files,
 without contacting Mira Server. The selector column is accepted by --account.`,
 		"codex": `Usage: mira codex [--account SELECTOR] [--offline|--online] [--no-mira-instructions] [--] [Codex arguments...]
 
@@ -1382,6 +1386,11 @@ conversations on this Node get (Mira CLI usage, including conversation read,
 and the Node's Developer instructions file), merged after the account's own
 developer_instructions. An explicit -c developer_instructions=... replaces
 them; --no-mira-instructions skips them. Offline sessions receive none.`,
+		"agy": `Usage: mira agy [--account SELECTOR] [--] [Antigravity arguments...]
+
+Run the native Antigravity CLI with the selected local account, model and proxy.
+Use --continue to reopen a native conversation in the same workspace. Use
+mira agy -- --help for Google's flags. Account selection works offline.`,
 		"claude": `Usage: mira claude [--account SELECTOR] [--no-mira-instructions] [--] [Claude Code arguments...]
 
 Runs Claude Code with one of this Node's Claude accounts: its private config
@@ -1487,7 +1496,7 @@ func printNodesHuman(writer io.Writer, value any, get bool) error {
 }
 
 func cliUsage() string {
-	return "usage: mira [--json] [--timeout 30s] <install|doctor|repair|uninstall|setup|start|stop|restart|status|version|update|identity|nodes|conversation|file|process|pty|screen|site|schedule|notify|app-server|codex|claude|codex-runtime|ssh|scp|sftp> ..."
+	return "usage: mira [--json] [--timeout 30s] <install|doctor|repair|uninstall|setup|start|stop|restart|status|version|update|identity|nodes|conversation|file|process|pty|screen|site|schedule|notify|app-server|codex|claude|agy|codex-runtime|ssh|scp|sftp> ..."
 }
 
 func cliExitCode(err error) int {
@@ -1625,7 +1634,7 @@ func RunCLI(ctx context.Context, args []string, stdin io.Reader, stdout, stderr 
 		}
 		return 0
 	}
-	if remaining[0] == "codex" || remaining[0] == "claude" {
+	if remaining[0] == "codex" || remaining[0] == "claude" || remaining[0] == "agy" {
 		// Account launchers read Node-local files and work without Mira Server.
 		if options.JSON {
 			printCLIError(stderr, options, fmt.Errorf("--json is not supported by the interactive %s launcher", remaining[0]))
@@ -1634,6 +1643,8 @@ func RunCLI(ctx context.Context, args []string, stdin io.Reader, stdout, stderr 
 		launcher := runCodexLauncher
 		if remaining[0] == "claude" {
 			launcher = runClaudeLauncher
+		} else if remaining[0] == "agy" {
+			launcher = runAGYLauncher
 		}
 		if err := launcher(ctx, options, remaining[1:], stdin, stdout, stderr); err != nil {
 			var exitError *exec.ExitError

@@ -72,7 +72,7 @@ func installationIdentityFile(stateDir string) string {
 // child process.
 var installationSettings = map[string]bool{
 	"CODEX_BINARY": true, "MIRA_NODE_CODEX_CACHE": true, "MIRA_NODE_SING_BOX": true,
-	"MIRA_NODE_CLAUDE_BINARY": true, "MIRA_NODE_CLAUDE_NODE": true, "MIRA_NODE_OPENSSH_DIR": true,
+	"MIRA_NODE_AGY_BINARY": true, "MIRA_NODE_CLAUDE_BINARY": true, "MIRA_NODE_CLAUDE_NODE": true, "MIRA_NODE_OPENSSH_DIR": true,
 	"MIRA_CODEX_STORE_ID": true,
 }
 

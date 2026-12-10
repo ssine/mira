@@ -104,3 +104,46 @@ func TestLocalExecutableFindsPreparedSDKBinary(t *testing.T) {
 		t.Fatalf("explicit binary ignored: %q", got)
 	}
 }
+
+func TestFastModeIsAnAccountOptIn(t *testing.T) {
+	root := t.TempDir()
+	id := "00000000-0000-4000-8000-0000000000c1"
+	home := writeOfflineAccount(t, root, id)
+	m := New(root)
+	defer m.Close()
+	t.Setenv("MIRA_NODE_CLAUDE_FAST_MODE", "1")
+	session, err := m.OfflineSession(id, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	session.Release()
+	environment := strings.Join(session.Environment, "\n")
+	if strings.Contains(environment, "MIRA_NODE_CLAUDE_FAST_MODE=") || hasFlag(session.Arguments, "--settings") {
+		t.Fatal("inherited a different account's fast mode")
+	}
+	path := filepath.Join(home, "mira-account.json")
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = os.WriteFile(path, []byte(strings.Replace(string(data), `"effort":"high"`, `"effort":"high","fastMode":true`, 1)), 0600); err != nil {
+		t.Fatal(err)
+	}
+	session, err = m.OfflineSession(id, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	session.Release()
+	environment = strings.Join(session.Environment, "\n")
+	if !hasFlag(session.Arguments, "--settings") || !strings.Contains(environment, "MIRA_NODE_CLAUDE_FAST_MODE=1") || strings.Contains(environment, "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1") || !strings.Contains(environment, "DISABLE_TELEMETRY=1") {
+		t.Fatal("native fast mode settings or privacy controls missing")
+	}
+	session, err = m.OfflineSession(id, []string{"--settings", `{"fastMode":false}`})
+	if err != nil {
+		t.Fatal(err)
+	}
+	session.Release()
+	if hasFlag(session.Arguments, "--settings") {
+		t.Fatal("overrode explicit CLI settings")
+	}
+}

@@ -11,3 +11,7 @@ import (
 func RunWorker(context.Context, io.Reader, io.Writer) error {
 	return errors.New("Antigravity is unsupported on Android")
 }
+
+func (m *Manager) refreshLocalLogin(context.Context, string, string, []string) error {
+	return errors.New("Antigravity is unsupported on Android")
+}

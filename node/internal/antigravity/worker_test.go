@@ -1927,3 +1927,33 @@ func TestWorkerMirrorsSubagentsFiltersChildToolsAndEnrichesInvoke(t *testing.T) 
 		t.Fatal("checkpoint must never include brain/")
 	}
 }
+
+func TestLocalGoogleProfileSeesAtomicRotation(t *testing.T) {
+	root := t.TempDir()
+	profile := filepath.Join(root, "account")
+	native := filepath.Join(root, "home", ".gemini", "antigravity-cli")
+	if err := os.MkdirAll(profile, 0700); err != nil {
+		t.Fatal(err)
+	}
+	for range 2 {
+		if err := ensureNativeProfile(native, profile); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, token := range []string{"first", "second"} {
+		if err := atomicReplaceFile(filepath.Join(profile, tokenFile), []byte(token)); err != nil {
+			t.Fatal(err)
+		}
+		raw, err := os.ReadFile(filepath.Join(native, tokenFile))
+		if err != nil || string(raw) != token {
+			t.Fatal("launcher missed token replacement", err)
+		}
+	}
+	other := filepath.Join(root, "other")
+	if err := os.Mkdir(other, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := ensureNativeProfile(native, other); err == nil {
+		t.Fatal("accepted a different account's token directory")
+	}
+}

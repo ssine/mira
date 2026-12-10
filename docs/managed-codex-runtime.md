@@ -20,7 +20,7 @@ actual listener to Mira Server. Android reports App Server as unsupported.
   start, resume and fork. A read or validation failure stops the request.
   Tool-free ephemeral title threads skip the file. Managed Claude appends it to
   its system prompt on each turn.
-- `mira codex` and `mira claude` use the selected Node-local account's home,
+- `mira codex`, `mira claude` and `mira agy` use the selected Node-local account's home,
   credentials and egress. Their private loopback gateways last for the launcher's
   lifetime. Online launches fetch the same Server-rendered CLI block and instructions
   file with a bounded request. A file error warns and explicit user arguments take
