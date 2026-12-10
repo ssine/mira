@@ -17,6 +17,12 @@ import (
 )
 
 func TestMain(m *testing.M) {
+	if len(os.Args) > 1 && os.Args[1] == "egress-guard-probe" {
+		if ProbeGuard(os.Args[2:]) != nil {
+			os.Exit(1)
+		}
+		os.Exit(0)
+	}
 	if os.Getenv("GO_WANT_EGRESS_HELPER") == "1" && len(os.Args) > 1 && os.Args[1] == "run" {
 		runEgressHelper()
 		return
@@ -203,7 +209,7 @@ func TestConfigureAcquireReleaseAndDelete(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.HasPrefix(env["HTTPS_PROXY"], "http://127.0.0.1:") || !strings.Contains(env["NO_PROXY"], ".woa.com") {
+	if !strings.HasPrefix(env["HTTPS_PROXY"], "http://127.0.0.1:") || env["NO_PROXY"] != "" || env["ALL_PROXY"] != env["HTTPS_PROXY"] {
 		t.Fatalf("unexpected environment: %#v", env)
 	}
 	status, err := manager.Status(id)
@@ -310,6 +316,7 @@ func testManager(t *testing.T) (*Manager, string) {
 	t.Setenv("MIRA_NODE_SING_BOX", os.Args[0])
 	t.Setenv("GO_WANT_EGRESS_HELPER", "1")
 	manager := New(t.TempDir())
+	manager.preparePeer = nil // shared unit tests never install host policy
 	manager.idleTimeout = 0
 	manager.checkHealth = func(ctx context.Context, config storedConfig) error {
 		// Exercise the real proxy health loop without depending on public APIs.

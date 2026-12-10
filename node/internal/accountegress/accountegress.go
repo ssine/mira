@@ -2,7 +2,6 @@
 package accountegress
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -12,7 +11,7 @@ import (
 	"net/http"
 	"net/url"
 	"os"
-	"os/exec"
+
 	"path/filepath"
 	"regexp"
 	"sort"
@@ -37,16 +36,18 @@ var (
 
 // Spec is the secret account-local remote proxy configuration.
 type Spec struct {
-	Type     string `json:"type"`
-	Server   string `json:"server"`
-	Port     int    `json:"port"`
-	Username string `json:"username,omitempty"`
-	Password string `json:"password,omitempty"`
-	Profile  string `json:"profile"`
+	Enforcement string `json:"enforcement,omitempty"`
+	Type        string `json:"type"`
+	Server      string `json:"server"`
+	Port        int    `json:"port"`
+	Username    string `json:"username,omitempty"`
+	Password    string `json:"password,omitempty"`
+	Profile     string `json:"profile"`
 }
 
 // PublicSpec is safe to persist in Server metadata and render in the Web UI.
 type PublicSpec struct {
+	Enforcement string `json:"enforcement,omitempty"`
 	Type        string `json:"type"`
 	Server      string `json:"server"`
 	Port        int    `json:"port"`
@@ -56,6 +57,9 @@ type PublicSpec struct {
 }
 
 func (spec Spec) Validate() error {
+	if spec.Enforcement != "" && spec.Enforcement != "auto" && spec.Enforcement != "required" {
+		return errors.New("unknown account egress enforcement mode")
+	}
 	if spec.Type != "socks5" && spec.Type != "http" {
 		return errors.New("egress type must be socks5 or http")
 	}
@@ -82,7 +86,7 @@ func (spec Spec) Validate() error {
 
 func (spec Spec) Public() PublicSpec {
 	return PublicSpec{
-		Type: spec.Type, Server: spec.Server, Port: spec.Port,
+		Enforcement: spec.Enforcement, Type: spec.Type, Server: spec.Server, Port: spec.Port,
 		Username: spec.Username, Profile: spec.Profile, HasPassword: spec.Password != "",
 	}
 }
@@ -94,7 +98,6 @@ type routeProfile struct {
 	ipCIDRs        []string
 	healthURL      string
 	expected       map[int]bool
-	noProxy        string
 }
 
 func profileFor(name string) *routeProfile {
@@ -105,7 +108,6 @@ func profileFor(name string) *routeProfile {
 			domainSuffixes: []string{"googleapis.com", "gstatic.com", "antigravity.google"},
 			healthURL:      "https://generativelanguage.googleapis.com/v1beta/models",
 			expected:       map[int]bool{http.StatusOK: true, http.StatusForbidden: true, http.StatusUnauthorized: true},
-			noProxy:        defaultNoProxy,
 		}
 	case ProfileClaude:
 		return &routeProfile{
@@ -137,14 +139,12 @@ func profileFor(name string) *routeProfile {
 			},
 			healthURL: "https://api.anthropic.com/",
 			expected:  map[int]bool{http.StatusNotFound: true},
-			noProxy:   defaultNoProxy,
 		}
 	case ProfileMafia:
 		return &routeProfile{
 			exactDomains: []string{"api.appintheloop.com"},
 			healthURL:    "https://api.appintheloop.com/v1/models",
 			expected:     map[int]bool{http.StatusOK: true, http.StatusUnauthorized: true, http.StatusForbidden: true},
-			noProxy:      defaultNoProxy,
 		}
 	case ProfileOpenAI:
 		return &routeProfile{
@@ -166,14 +166,11 @@ func profileFor(name string) *routeProfile {
 			},
 			healthURL: "https://api.openai.com/v1/models",
 			expected:  map[int]bool{http.StatusUnauthorized: true, http.StatusForbidden: true},
-			noProxy:   defaultNoProxy,
 		}
 	default:
 		return nil
 	}
 }
-
-const defaultNoProxy = "localhost,127.0.0.1,::1,mira.ssine.cc,direct.mira.ssine.cc,.woa.com,.oa.com,.local,.lan,.home.arpa,.ssine.cc,.ts.net,100.64.0.0/10,10.0.0.0/8,172.16.0.0/12,192.168.0.0/16,9.0.0.0/8,11.0.0.0/8"
 
 // gatewayReadyTimeout covers one failed attempt, the retry pause and a full
 // health check of the next attempt.
@@ -217,6 +214,8 @@ type entry struct {
 
 // Manager owns the local proxy process for every configured account.
 type Manager struct {
+	preparePeer  func(net.Conn, string, string, int) error
+	upstreams    map[Spec]*upstream
 	idleTimeout  time.Duration
 	changing     map[string]bool
 	root, binary string
@@ -238,14 +237,11 @@ func New(identityDir string) *Manager {
 	if binary == "" {
 		binary = "sing-box"
 	}
-	return &Manager{idleTimeout: time.Minute, changing: map[string]bool{}, root: filepath.Join(identityDir, "account-egress"), binary: binary, checkHealth: checkGatewayHealth, entries: map[string]*entry{}}
+	return &Manager{preparePeer: prepareBrokerGuard, idleTimeout: time.Minute, changing: map[string]bool{}, root: filepath.Join(identityDir, "account-egress"), binary: binary, checkHealth: checkGatewayHealth, entries: map[string]*entry{}}
 }
 
-// NewOffline creates a manager for one foreground CLI command. Node gateways
-// are reference-counted by managed turns and stop when idle, so a command never
-// borrows their listener. It stages each account's stored configuration with a
-// fresh loopback port in a private directory and runs its own gateway; Close
-// stops it and removes the directory. binary overrides MIRA_NODE_SING_BOX.
+// NewOffline borrows a gateway lease from the local Node when available.
+// A standalone CLI stages a private gateway when the Node is absent.
 func NewOffline(identityDir, binary string) (*Manager, error) {
 	source := filepath.Join(identityDir, "account-egress")
 	if err := os.MkdirAll(source, 0700); err != nil {
@@ -310,8 +306,10 @@ func (manager *Manager) stageLocked(id string) error {
 	if err != nil {
 		return err
 	}
-	if stored.ListenPort, err = freeLoopbackPort(); err != nil {
-		return err
+	if !usePreparedPort(manager.sourceRoot, id) {
+		if stored.ListenPort, err = freeLoopbackPort(); err != nil {
+			return err
+		}
 	}
 	if err := os.MkdirAll(root, 0700); err != nil {
 		return err
@@ -382,15 +380,22 @@ func (manager *Manager) Configure(id string, spec Spec) (PublicSpec, error) {
 	if err := os.MkdirAll(root, 0700); err != nil {
 		return PublicSpec{}, err
 	}
-	if previous, err := readStored(filepath.Join(root, "config.json")); err == nil && spec.Password == "" && previous.Spec.Type == spec.Type && previous.Spec.Server == spec.Server && previous.Spec.Port == spec.Port && previous.Spec.Username == spec.Username {
+	previous, readErr := readStored(filepath.Join(root, "config.json"))
+	if readErr != nil && !os.IsNotExist(readErr) {
+		return PublicSpec{}, readErr
+	}
+	if readErr == nil && spec.Password == "" && previous.Spec.Type == spec.Type && previous.Spec.Server == spec.Server && previous.Spec.Port == spec.Port && previous.Spec.Username == spec.Username {
 		spec.Password = previous.Spec.Password
 	}
 	if spec.Username == "" && spec.Password != "" || spec.Username != "" && spec.Password == "" {
 		return PublicSpec{}, errors.New("egress username and password must be supplied together")
 	}
-	port, err := freeLoopbackPort()
-	if err != nil {
-		return PublicSpec{}, err
+	port := previous.ListenPort
+	if port == 0 {
+		port, err = freeLoopbackPort()
+		if err != nil {
+			return PublicSpec{}, err
+		}
 	}
 	stored := storedConfig{Spec: spec, ListenPort: port}
 	encoded, _ := json.Marshal(stored)
@@ -415,6 +420,7 @@ func (manager *Manager) Configure(id string, spec Spec) (PublicSpec, error) {
 		return PublicSpec{}, err
 	}
 	release()
+	_ = writeAtomic(filepath.Join(manager.configRoot(), "guard-request"), []byte("prepare\n"), 0600)
 	return spec.Public(), nil
 }
 
@@ -433,7 +439,13 @@ func (manager *Manager) Delete(id string) error {
 	manager.mu.Lock()
 	delete(manager.entries, id)
 	manager.mu.Unlock()
-	return os.RemoveAll(root)
+	for _, name := range []string{"config.json", "sing-box.json", "environment"} {
+		if err := os.Remove(filepath.Join(root, name)); err != nil && !os.IsNotExist(err) {
+			return err
+		}
+	}
+	_ = writeAtomic(filepath.Join(manager.configRoot(), "guard-request"), []byte("prepare\n"), 0600)
+	return nil
 }
 
 // Serialize changes for one account and retire its idle listener before replacing
@@ -486,6 +498,16 @@ func (value *entry) cancelIdle() {
 
 // Acquire starts or references one account's local gateway.
 func (manager *Manager) Acquire(id string) (map[string]string, func(), error) {
+	if manager.sourceRoot != "" && accountIDPattern.MatchString(id) {
+		stored, err := readStored(filepath.Join(manager.sourceRoot, id, "config.json"))
+		if err == nil {
+			if env, release, found, e := manager.borrow(id, stored); found {
+				return env, release, e
+			}
+		} else if !os.IsNotExist(err) {
+			return nil, nil, err
+		}
+	}
 	return manager.acquire(id, false)
 }
 
@@ -578,134 +600,88 @@ func (manager *Manager) acquire(id string, configuring bool) (map[string]string,
 		return nil, nil, errors.New("account egress disappeared")
 	}
 	env := manager.environment(value)
+	env["MIRA_NODE_ACCOUNT_GATEWAY"] = id
 	manager.mu.Unlock()
 	var once sync.Once
 	return env, func() { once.Do(func() { manager.release(id, !configuring) }) }, nil
 }
 
 func (manager *Manager) startLocked(id string, value *entry) error {
-	root, _ := manager.accountRoot(id)
 	ctx, cancel := context.WithCancel(context.Background())
-	listener, err := net.Listen("tcp4", fmt.Sprintf("127.0.0.1:%d", value.config.ListenPort))
+	listener, err := net.Listen("tcp4", localAddress(value.config.ListenPort))
 	if err != nil {
 		cancel()
 		return fmt.Errorf("open account egress listener: %w", err)
 	}
-	backend := value.config
-	backend.ListenPort, err = freeLoopbackPort()
-	if err == nil {
-		err = writeAtomic(filepath.Join(root, "active-sing-box.json"), manager.singBoxConfig(backend), 0600)
+	u, err := manager.takeUpstream(value.config.Spec)
+	if err != nil {
+		cancel()
+		listener.Close()
+		return err
 	}
+	relay := &flowRelay{classifyPeer: !usePreparedPort(manager.configRoot(), id), role: "engine", listener: listener, backend: localAddress(u.remote), toolBackend: localAddress(u.tools[value.config.Spec.Profile]), account: id, logDir: filepath.Join(manager.configRoot(), id), lost: &value.lostFlows, records: make(chan flowRecord, 512), done: make(chan struct{})}
+	tool, err := net.Listen("tcp4", fmt.Sprintf("127.0.0.2:%d", value.config.ListenPort))
 	if err != nil {
 		listener.Close()
 		cancel()
-		return err
+		go manager.releaseUpstream(u)
+		return fmt.Errorf("open account tool listener: %w", err)
 	}
-	relay := &flowRelay{listener: listener, backend: fmt.Sprintf("127.0.0.1:%d", backend.ListenPort), account: id, logDir: filepath.Join(manager.configRoot(), id), lost: &value.lostFlows, records: make(chan flowRecord, 512), done: make(chan struct{})}
+	toolRelay := &flowRelay{listener: tool, backend: relay.toolBackend, role: "tool", account: id, logDir: relay.logDir, lost: relay.lost, records: make(chan flowRecord, 512), done: make(chan struct{})}
+	go toolRelay.serve(ctx)
 	go relay.serve(ctx)
 	value.cancel = cancel
 	value.ready = newGatewayReady()
 	value.done = make(chan struct{})
 	value.stopping = false
 	value.lastErr = ""
-	go manager.run(ctx, id, value, root, backend, relay)
+	go manager.run(ctx, id, value, u, relay, toolRelay)
 	return nil
 }
 
-func (manager *Manager) run(ctx context.Context, id string, value *entry, root string, backend storedConfig, relay *flowRelay) {
-	done := value.done
+func (manager *Manager) run(ctx context.Context, id string, value *entry, u *upstream, relay, toolRelay *flowRelay) {
+	auditDone := make(chan struct{})
+	go func() {
+		defer close(auditDone)
+		watchAccountAudit(ctx, manager.configRoot(), id, value.config.ListenPort)
+	}()
 	defer func() {
 		value.cancel()
+		<-auditDone
 		<-relay.done
-		_ = os.Remove(filepath.Join(root, "active-sing-box.json"))
+		<-toolRelay.done
+		manager.releaseUpstream(u)
 		if manager.exitHook != nil {
 			manager.exitHook()
 		}
 		manager.mu.Lock()
 		value.cancel = nil
-		close(done)
+		close(value.done)
 		manager.mu.Unlock()
 	}()
-	for {
-		manager.mu.Lock()
-		if manager.closed || value.stopping || value.refs == 0 {
-			manager.mu.Unlock()
-			return
-		}
-		ready := value.ready
-		manager.mu.Unlock()
-
-		attemptCtx, attemptCancel := context.WithCancel(ctx)
-		command := exec.CommandContext(attemptCtx, manager.binary, "run", "-c", filepath.Join(root, "active-sing-box.json"))
-		command.WaitDelay = 2 * time.Second
-		var stderr boundedBuffer
-		command.Stderr = &stderr
-		if err := command.Start(); err != nil {
-			attemptCancel()
-			startErr := fmt.Errorf("start account egress: %w", err)
-			manager.mu.Lock()
-			value.lastErr = startErr.Error()
-			manager.mu.Unlock()
-			ready.complete(startErr)
-			if !manager.retry(id, value, ctx) {
-				return
-			}
-			continue
-		}
-		healthErr := manager.checkHealth(ctx, backend)
-		if healthErr == nil {
-			ready.complete(nil)
-		} else {
-			ready.complete(healthErr)
-			attemptCancel()
-		}
-		_ = command.Wait()
-		attemptCancel()
-		manager.mu.Lock()
-		if manager.entries[id] == value && value.refs > 0 && !value.stopping && !manager.closed {
-			value.lastErr = healthErrString(healthErr, stderr.String())
-		}
-		manager.mu.Unlock()
-		if !manager.retry(id, value, ctx) {
-			return
-		}
-	}
-}
-
-func healthErrString(err error, stderr string) string {
-	if err != nil {
-		return err.Error()
-	}
-	line := strings.TrimSpace(stderr)
-	if len(line) > 2048 {
-		line = line[len(line)-2048:]
-	}
-	if line == "" {
-		line = "account egress exited"
-	}
-	return line
-}
-
-func (manager *Manager) retry(id string, value *entry, ctx context.Context) bool {
+	backend := value.config
+	backend.ListenPort = u.remote
+	err := manager.checkHealth(ctx, backend)
 	manager.mu.Lock()
-	ok := manager.entries[id] == value && value.refs > 0 && !value.stopping && !manager.closed
-	if ok {
-		value.ready = newGatewayReady()
-	} else {
+	if err != nil {
+		value.lastErr = err.Error()
 		value.stopping = true
 	}
+	value.ready.complete(err)
 	manager.mu.Unlock()
-	if !ok {
-		return false
+	if err != nil {
+		return
 	}
 	select {
 	case <-ctx.Done():
-		return false
-	case <-time.After(3 * time.Second):
-		return true
+		return
+	case <-u.done:
 	}
+	manager.mu.Lock()
+	value.lastErr = "account upstream process exited"
+	value.stopping = true
+	manager.mu.Unlock()
 }
-
 func checkGatewayHealth(ctx context.Context, config storedConfig) error {
 	return waitHealthy(ctx, config, profileFor(config.Spec.Profile))
 }
@@ -804,8 +780,16 @@ func (manager *Manager) Status(id string) (map[string]any, error) {
 	if err != nil {
 		return nil, err
 	}
+	var latest *Connection
+	if b, e := os.ReadFile(filepath.Join(manager.configRoot(), id, "last-launch.json")); e == nil {
+		var r Connection
+		if json.Unmarshal(b, &r) == nil && r.Valid() && r.Scope == "launch" && r.Account == id {
+			latest = &r
+		}
+	}
 	return map[string]any{
 		"configured":      true,
+		"lastLaunch":      latest,
 		"lostFlowRecords": value.lostFlows.Load(),
 		"running":         value.cancel != nil && !value.stopping,
 		"refs":            value.refs,
@@ -845,11 +829,11 @@ func (manager *Manager) Close() {
 
 func (manager *Manager) environment(value *entry) map[string]string {
 	proxy := fmt.Sprintf("http://127.0.0.1:%d", value.config.ListenPort)
-	profile := profileFor(value.config.Spec.Profile)
 	return map[string]string{
 		"HTTP_PROXY": proxy, "http_proxy": proxy,
 		"HTTPS_PROXY": proxy, "https_proxy": proxy,
-		"NO_PROXY": profile.noProxy, "no_proxy": profile.noProxy,
+		"ALL_PROXY": proxy, "all_proxy": proxy,
+		"NO_PROXY": "", "no_proxy": "",
 	}
 }
 
@@ -919,20 +903,6 @@ func writeAtomic(path string, data []byte, mode os.FileMode) error {
 		return err
 	}
 	return os.Rename(name, path)
-}
-
-type boundedBuffer struct {
-	bytes.Buffer
-}
-
-func (buffer *boundedBuffer) Write(value []byte) (int, error) {
-	_, _ = buffer.Buffer.Write(value)
-	if buffer.Len() > 8192 {
-		data := append([]byte(nil), buffer.Bytes()[buffer.Len()-8192:]...)
-		buffer.Reset()
-		_, _ = buffer.Buffer.Write(data)
-	}
-	return len(value), nil
 }
 
 // ParsePublic validates and redacts one Web request.

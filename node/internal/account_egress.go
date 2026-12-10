@@ -1,7 +1,9 @@
 package node
 
 import (
+	"context"
 	"errors"
+	"time"
 
 	"github.com/ssine/mira/node/internal/accountegress"
 )
@@ -31,5 +33,33 @@ func (client *controlClient) handleAccountEgress(params map[string]any) (any, er
 		return client.egress.Status(id)
 	default:
 		return nil, errors.New("unknown account egress action")
+	}
+}
+
+func (client *controlClient) syncAccountConnections(ctx context.Context) {
+	for ctx.Err() == nil {
+		backlogged := false
+		err := client.egress.SyncHistory(func(id string, records []accountegress.Connection) error {
+			var reply struct{ Accepted int }
+			if e := client.postJSON(ctx, "/v1/nodes/"+client.nodeID+"/account-connections/"+id, map[string]any{"records": records}, &reply); e != nil {
+				return e
+			}
+			if reply.Accepted != len(records) {
+				return errors.New("incomplete connection history acknowledgement")
+			}
+			if len(records) >= 64 {
+				backlogged = true
+			}
+			return nil
+		})
+		interval := 15 * time.Second
+		if err != nil {
+			interval = time.Minute
+		} else if backlogged {
+			interval = time.Second
+		}
+		if !sleepContext(ctx, interval) {
+			return
+		}
 	}
 }

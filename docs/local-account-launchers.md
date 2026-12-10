@@ -35,11 +35,7 @@ mira codex --account <selector> --offline exec "..."
 | 默认参数 | `never`、`danger-full-access`；非官方 API 服务商或开启明文兼容时额外附加 `features.mira_plaintext_context=true` 与 `agents.max_threads=1000` | 账号 model、effort |
 | 代理 | 账号 egress | 账号 egress |
 
-账号配置了 egress 时，启动器用同一份代理配置在**自己的随机本机端口**上运行一个私有 sing-box，
-引擎退出时停止并删除临时配置（`account-egress/.cli-*`）。它不复用 Node 的网关：Node 的网关按托管
-会话引用计数，最后一个托管会话释放后保温 60 秒，再关闭，借用它会在网页会话结束时让 CLI 断网（ECONNREFUSED）；反过来占用
-Node 的固定端口也会让之后的托管会话依赖 CLI 的生命周期。
-sing-box 路径依次取 `MIRA_NODE_SING_BOX`、Supervisor 状态目录的 `mira.env`，最后是 `PATH`。
+三种引擎的 CLI 与托管会话均使用账号的独立代理。本机 Node 在线时，CLI 通过 Unix 套接字或 Windows 命名管道租用同一账号入口。每组完全相同的上游和凭据共享一个 sing-box，各账号分别记账。最后一次使用结束后，Node 短暂保温再回收。远端 Server 离线不会影响本机租用；本机 Node 未运行时，CLI 启动私有网关并在退出时回收。
 
 Claude Code 可执行文件依次取 `MIRA_NODE_CLAUDE_BINARY`、Node 为当前版本准备的 SDK、其他已准备的
 SDK（最新优先），最后是 `PATH` 中的 `claude`。启动器不会下载或安装 Claude Code。
@@ -97,4 +93,14 @@ Server 可达时，启动器向 `GET /v1/nodes/{本机 Node ID}/launcher-instruc
 CLI 与 Node 写入同一账号目录。每行包含起止时间、账号、目标主机名和端口（能从 CONNECT
 或 HTTP 绝对地址读出时）、网关两端转发的字节数与错误类别。只记录元数据，字节计数含代理握手。
 网关状态的 `lostFlowRecords` 表示本管理器发生的队列、连接容量或写盘损失。
-直接连接、UDP 数据报和 HTTPS 隧道内的单个请求在这份日志的观测范围之外。
+网关只统计经过入口的连接。系统拒绝事件和可得的域名证据单独记录，HTTPS 隧道内的多个请求共用连接统计。
+
+## 系统出站限制与连接历史
+
+账号的自动模式会在启动前验证拦截规则。内核能力或启动身份权限不足时，终端和账号连接历史显示「仅代理配置」，忽略代理的请求可能直连。选择「必须强制代理」会在无法验证规则时拒绝启动。规则状态异常时两种模式都阻止启动。配置中的供应商域名用于普通工具的分流；引擎入口一律使用选定上游。识别不到的组件按引擎处理。原版引擎继续自行执行工具。系统 DNS 使用原有解析路径。
+
+Windows 在原用户的受限令牌中增加账号专属的限制 SID。原生子进程继承标记，WFP 在建立连接时区分账号。规则保留原有防火墙的阻断决定，已识别工具使用本机网络。安装规则需要管理员权限；现有的 LocalSystem Node 可在 CLI 租用入口时为管道对端的实际 Windows 用户准备规则。每次启动都用该用户的实际令牌校验结果。
+
+Linux 与 WSL 使用 cgroup v2、BPF LSM、BTF、bpffs，以及 IPv4、IPv6 和 Unix socket 的 cgroup 钩子。Node 和引擎继续以原用户运行。管理员可以运行 `mira egress-guard-setup --help` 查看一次性准备命令。systemd 安装可以使用仓库的 `scripts/install-egress-guard.sh`，参数依次为已验证的发行镜像、可信 SHA-256、账号出口目录、委派的 cgroup 父路径、UID、GID。它从受管理员保护的副本运行同一个 Mira 程序，通过 path 和 timer 单元在配置变化和重启后准备规则。更新此副本时重新使用新发行镜像及其校验值。Nix 管理的服务在拥有该主机的配置仓库中声明相应单元。
+
+在「账号 → 网络连接」可按时间、节点、域名/IP 和结果筛选，也可合并已显示的重复拒绝。代理握手提供确切域名；WSL 可将同一进程普通 UDP DNS 答案在 TTL 内关联到拒绝 IP。Windows 单独列出已标记进程的 DNS 查询；事件没有 TTL。短命进程、加密解析和缓存命中可能没有 DNS 记录。Node 优先写入有界本地日志，Server 恢复后按游标补传，去重写入 PostgreSQL。日志轮转、采集不可用和记录缺失分别显示。记录不含请求正文、代理凭据、URL 路径或查询参数。

@@ -201,6 +201,11 @@ func (m *Manager) usage(accountID string) (any, error) {
 	cmd.WaitDelay = 5 * time.Second
 	output := &boundedOutput{limit: 1024 * 1024}
 	cmd.Stdout = output
+	releaseGuard, err := m.bindWorker(accountID, cmd)
+	if err != nil {
+		return nil, err
+	}
+	defer releaseGuard()
 	err = cmd.Run()
 	procgroup.Settle(cmd, processSettleGrace) // Before the deferred egress release.
 	if err != nil {

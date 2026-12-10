@@ -61,6 +61,7 @@ var specs = map[string]assetSpec{
 	"/account-spend.js":          {"web/account-spend.js", "text/javascript; charset=utf-8"},
 	"/account-quota.js":          {"web/account-quota.js", "text/javascript; charset=utf-8"},
 	"/account-status.js":         {"web/account-status.js", "text/javascript; charset=utf-8"},
+	"/account-connections.js":    {"web/account-connections.js", "text/javascript; charset=utf-8"},
 	"/codex-accounts.js":         {"web/codex-accounts.js", "text/javascript; charset=utf-8"},
 	"/recovery-notices.js":       {"web/recovery-notices.js", "text/javascript; charset=utf-8"},
 	"/automatic-recovery.js":     {"web/automatic-recovery.js", "text/javascript; charset=utf-8"},

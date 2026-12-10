@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 
+	"github.com/ssine/mira/node/internal/accountegress"
 	"github.com/ssine/mira/node/internal/antigravity"
 )
 
@@ -27,6 +28,10 @@ func RunSystemRole(ctx context.Context, args []string, stdin io.Reader, stdout, 
 	}
 	var err error
 	switch args[0] {
+	case "egress-guard-setup":
+		err = accountegress.GuardSetupCommand(args[1:])
+	case "egress-guard-probe":
+		err = accountegress.ProbeGuard(args[1:])
 	case "node-worker":
 		err = RunNodeWorker(ctx, args[1:])
 	case "server-worker":
@@ -53,7 +58,7 @@ func isSystemRole(args []string) bool {
 	if len(args) == 0 {
 		return false
 	}
-	if args[0] == "node-worker" || args[0] == "server-worker" || args[0] == "supervisor" || args[0] == "supervisor-check" || args[0] == "ssh-worker" || args[0] == "--internal-ssh-worker" || args[0] == "ssh-command-worker" || args[0] == "antigravity-worker" {
+	if args[0] == "egress-guard-setup" || args[0] == "egress-guard-probe" || args[0] == "node-worker" || args[0] == "server-worker" || args[0] == "supervisor" || args[0] == "supervisor-check" || args[0] == "ssh-worker" || args[0] == "--internal-ssh-worker" || args[0] == "ssh-command-worker" || args[0] == "antigravity-worker" {
 		return true
 	}
 	return len(args) >= 2 && args[0] == "server" && args[1] == "admin"

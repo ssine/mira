@@ -1453,3 +1453,8 @@ button.timeline-lane-label:disabled { color: var(--text); cursor: default; text-
   .timeline-message.user { fill: Highlight; }
   .agent-search-results mark { background: Highlight; color: HighlightText; }
 }
+
+.flow-filters { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; margin: 10px 0; }
+.flow-table { max-height: 50vh; overflow: auto; }
+.flow-table table { width: 100%; font-size: 12px; text-align: start; border-collapse: collapse; }
+.flow-table :is(th, td) { padding: 5px; border-bottom: 1px solid var(--line); overflow-wrap: anywhere; }

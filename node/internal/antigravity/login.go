@@ -143,6 +143,13 @@ func (m *Manager) loginCall(id, action string, b map[string]any) (any, error) {
 		procgroup.Configure(cmd)
 		cmd.Cancel = func() error { procgroup.Kill(cmd); return nil }
 		cmd.WaitDelay = 2 * time.Second
+		releaseGuard, e := m.egress.BindCommand(id, cmd, nil)
+		if e != nil {
+			cancel()
+			release()
+			return nil, e
+		}
+		defer releaseGuard()
 		in, e := cmd.StdinPipe()
 		if e != nil {
 			cancel()

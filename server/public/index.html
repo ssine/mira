@@ -654,15 +654,26 @@
           <label class="toggle"><input name="clearEnvironment" type="checkbox">清空此前保存的账号环境变量</label>
         </details>
         <details data-account-egress><summary>账号托管出口代理</summary>
-          <p class="muted">Mira 会在账号启动前验证本地 sing-box；只有配置档中的目标走远端，工具和其他请求保持直连。</p>
+          <p class="muted">引擎通过账号网关访问独立代理。自动模式在系统缺少拦截能力时会提示降级；必须强制代理模式会阻止本次启动。</p>
           <label class="toggle"><input name="egressEnabled" type="checkbox">为此账号启用托管出口</label>
           <label>代理类型<select name="egressType"><option value="socks5">SOCKS5</option><option value="http">HTTP</option></select></label>
           <label>代理服务器<input name="egressServer" maxlength="253" placeholder="proxy.example"></label>
           <label>代理端口<input name="egressPort" type="number" min="1" max="65535"></label>
           <label>代理用户名<input name="egressUsername" maxlength="256"></label>
           <label>代理密码<input name="egressPassword" type="password" autocomplete="new-password" maxlength="1024" placeholder="留空保留已有密码"></label>
-          <label>路由配置档<select name="egressProfile"><option value="google">Google / Gemini</option><option value="claude">Claude / Anthropic</option><option value="openai">OpenAI / ChatGPT</option><option value="mafia">Mafia API</option></select></label>
+          <label>系统拦截<select name="egressEnforcement"><option value="auto">自动</option><option value="required">必须强制代理</option></select></label>
+          <label>工具路由配置档<select name="egressProfile"><option value="google">Google / Gemini</option><option value="claude">Claude / Anthropic</option><option value="openai">OpenAI / ChatGPT</option><option value="mafia">Mafia API</option></select></label>
           <p data-account-egress-status class="muted" role="status"></p>
+        </details>
+        <details data-account-connections hidden><summary>网络连接</summary>
+          <div class="flow-filters"><label>时间范围<select data-flow-hours><option value="24">最近 24 小时</option><option value="168">最近 7 天</option><option value="0">全部历史</option></select></label>
+          <label>执行节点<select data-flow-node></select></label><label>目标<input data-flow-target placeholder="域名或 IP" maxlength="253"></label>
+          <label>结果<select data-flow-result><option value="">全部结果</option><option value="guard-denied">系统拒绝</option><option value="account-gateway">经过网关</option><option value="launch">启动模式</option><option value="error">错误或观测缺口</option></select></label></div>
+          <label class="toggle"><input type="checkbox" data-flow-group>合并已显示的重复拒绝</label>
+          <button type="button" class="secondary" data-flow-refresh>刷新记录</button>
+          <p data-flow-status role="status" class="muted"></p>
+          <div class="flow-table"><table><thead><tr><th>时间</th><th>节点</th><th>发起方</th><th>目标</th><th>结果</th><th>传输量</th></tr></thead><tbody></tbody></table></div>
+          <button type="button" class="secondary" data-flow-more hidden>显示更早记录</button>
         </details>
         <p data-account-profile class="muted" role="status"></p>
         <div data-account-login-info role="status"></div>

@@ -164,6 +164,11 @@ func (m *Manager) RunLocal(ctx context.Context, id string, args []string, stdin 
 	cmd := exec.Command(binary, args...)
 	cmd.Env = env
 	cmd.Stdin, cmd.Stdout, cmd.Stderr = stdin, stdout, stderr
+	releaseGuard, err := m.egress.BindCommand(id, cmd, stderr)
+	if err != nil {
+		return err
+	}
+	defer releaseGuard()
 	return cmd.Run()
 }
 

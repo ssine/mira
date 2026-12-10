@@ -572,6 +572,11 @@ func runClaudeLauncher(ctx context.Context, options cliOptions, args []string, s
 	command := exec.Command(binary, append(arguments, userArgs...)...)
 	command.Env = session.Environment
 	command.Stdin, command.Stdout, command.Stderr = stdin, stdout, stderr
+	releaseGuard, err := egress.BindCommand(choice.ID, command, stderr)
+	if err != nil {
+		return err
+	}
+	defer releaseGuard()
 	return runChild(command)
 }
 
@@ -670,9 +675,27 @@ func runCodexAccount(ctx context.Context, launch codexLaunch, args []string, std
 		}
 		candidates = []string{prepared}
 	}
+	var proxy map[string]string
+	if account.NodeAccountID != "" && launch.egress != nil {
+		var release func()
+		var err error
+		proxy, release, err = launch.egress.Acquire(account.NodeAccountID)
+		if err != nil {
+			return fmt.Errorf("Codex account egress unavailable: %w", err)
+		}
+		defer release()
+	}
 	codexPath, compatible := "", false
 	for _, candidate := range candidates {
-		if supportsRemoteThreadStore(ctx, candidate) {
+		probe := remoteStoreProbe(ctx, candidate)
+		probe.Env = append(os.Environ(), accountegress.EnvList(proxy)...)
+		done, err := launch.egress.BindCommand(account.NodeAccountID, probe, nil)
+		if err != nil {
+			return err
+		}
+		err = probe.Run()
+		done()
+		if err == nil {
 			codexPath, compatible = candidate, true
 			break
 		}
@@ -704,14 +727,7 @@ func runCodexAccount(ctx context.Context, launch codexLaunch, args []string, std
 	if err := os.MkdirAll(account.CodexHome, 0700); err != nil {
 		return fmt.Errorf("create Codex home: %w", err)
 	}
-	if account.NodeAccountID != "" && launch.egress != nil {
-		values, release, err := launch.egress.Acquire(account.NodeAccountID)
-		if err != nil {
-			return fmt.Errorf("Codex account egress unavailable: %w", err)
-		}
-		defer release()
-		environment = append(environment, accountegress.EnvList(values)...)
-	}
+	environment = append(environment, accountegress.EnvList(proxy)...)
 	// Launcher defaults come first so explicit user arguments still win.
 	arguments := make([]string, 0, len(defaults)*2+16)
 	defaultSet := map[string]bool{}
@@ -764,6 +780,11 @@ func runCodexAccount(ctx context.Context, launch codexLaunch, args []string, std
 	command := exec.Command(codexPath, append(arguments, args...)...)
 	command.Env = environment
 	command.Stdin, command.Stdout, command.Stderr = stdin, stdout, stderr
+	releaseGuard, err := launch.egress.BindCommand(account.NodeAccountID, command, stderr)
+	if err != nil {
+		return err
+	}
+	defer releaseGuard()
 	return runChild(command)
 }
 

@@ -7,6 +7,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"github.com/ssine/mira/node/internal/accountegress"
 	"math"
 	"os/exec"
 	"regexp"
@@ -139,7 +140,7 @@ func (l *limitedBuffer) Write(p []byte) (int, error) {
 	return l.buf.Write(p)
 }
 
-func readPlanUsage(ctx context.Context, binary string, env []string, cwd string) (planUsageResult, error) {
+func readPlanUsage(ctx context.Context, binary string, env []string, cwd string, egress *accountegress.Manager, id string) (planUsageResult, error) {
 	runCtx, cancel := context.WithTimeout(ctx, 25*time.Second)
 	defer cancel()
 	cmd := exec.CommandContext(runCtx, binary, "usage", "--json")
@@ -150,6 +151,11 @@ func readPlanUsage(ctx context.Context, binary string, env []string, cwd string)
 	cmd.WaitDelay = 2 * time.Second
 	out := &limitedBuffer{limit: 1 << 20}
 	cmd.Stdout = out
+	releaseGuard, err := egress.BindCommand(id, cmd, nil)
+	if err != nil {
+		return planUsageResult{}, err
+	}
+	defer releaseGuard()
 	if err := cmd.Run(); err != nil || out.over {
 		return planUsageResult{}, errors.New("Unable to read Antigravity plan usage from Google")
 	}

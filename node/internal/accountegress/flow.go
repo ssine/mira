@@ -23,19 +23,6 @@ import (
 // One record per completed TCP connection at the account's mixed proxy. Byte
 // counts include the proxy protocol. Raw requests and header values never
 // leave the forwarding path.
-type flowRecord struct {
-	Start     time.Time `json:"start"`
-	End       time.Time `json:"end"`
-	Account   string    `json:"account"`
-	Scope     string    `json:"scope"`
-	Transport string    `json:"transport"`
-	Host      string    `json:"host,omitempty"`
-	Port      uint16    `json:"port,omitempty"`
-	Source    string    `json:"hostSource"`
-	Sent      int64     `json:"txBytes"`
-	Received  int64     `json:"rxBytes"`
-	Error     string    `json:"error,omitempty"`
-}
 
 type firstProxyLine struct {
 	prefix       []byte
@@ -128,8 +115,11 @@ const flowFileLimit = 4 << 20
 
 // A Node and independent foreground launchers may append to the same account.
 // Keep two generations, serialize rotation across processes and report losses.
+func lockJournal(root string) (*hostlock.Lock, error) {
+	return hostlock.Acquire(context.Background(), filepath.Join(root, "connections.lock"), 500*time.Millisecond)
+}
 func appendFlows(root string, records []flowRecord) error {
-	lock, err := hostlock.Acquire(context.Background(), filepath.Join(root, "connections.lock"), 500*time.Millisecond)
+	lock, err := lockJournal(root)
 	if err != nil {
 		return err
 	}
@@ -158,11 +148,13 @@ func appendFlows(root string, records []flowRecord) error {
 }
 
 type flowRelay struct {
-	listener                 net.Listener
-	backend, account, logDir string
-	lost                     *atomic.Uint64
-	records                  chan flowRecord
-	done                     chan struct{}
+	classifyPeer                          bool
+	role                                  string
+	listener                              net.Listener
+	backend, toolBackend, account, logDir string
+	lost                                  *atomic.Uint64
+	records                               chan flowRecord
+	done                                  chan struct{}
 }
 
 func (r *flowRelay) serve(ctx context.Context) {
@@ -206,9 +198,38 @@ func (r *flowRelay) serve(ctx context.Context) {
 	close(r.records)
 	<-written
 }
+
+// Inspect only the status line of the proxy response. No header or payload is retained.
+type proxyStatus struct {
+	prefix []byte
+	done   bool
+	code   int
+}
+
+func (s *proxyStatus) Write(data []byte) (int, error) {
+	n := len(data)
+	if s.done {
+		return n, nil
+	}
+	sample := data[:min(len(data), 96-len(s.prefix))]
+	end := bytes.IndexByte(sample, '\n')
+	if end >= 0 {
+		sample = sample[:end]
+	}
+	s.prefix = append(s.prefix, sample...)
+	if end >= 0 || len(s.prefix) >= 96 {
+		fields := strings.Fields(string(s.prefix))
+		if len(fields) >= 2 && strings.HasPrefix(fields[0], "HTTP/1.") {
+			s.code, _ = strconv.Atoi(fields[1])
+		}
+		s.done = true
+		s.prefix = nil
+	}
+	return n, nil
+}
 func (r *flowRelay) forward(ctx context.Context, client net.Conn) {
 	defer client.Close()
-	rec := flowRecord{Start: time.Now().UTC(), Account: r.account, Scope: "account-gateway", Transport: "tcp", Source: "unknown"}
+	rec := flowRecord{Start: time.Now().UTC(), Account: r.account, Scope: "account-gateway", Role: r.role, Transport: "tcp", Source: "unknown"}
 	defer func() {
 		rec.End = time.Now().UTC()
 		select {
@@ -218,8 +239,27 @@ func (r *flowRelay) forward(ctx context.Context, client net.Conn) {
 		}
 	}()
 	dial := net.Dialer{Timeout: 3 * time.Second}
-	backend, err := dial.DialContext(ctx, "tcp4", r.backend)
+	addr := r.backend
+	if r.classifyPeer && r.toolBackend != "" && verifiedToolPeer(client) {
+		rec.Role = "tool"
+		addr = r.toolBackend
+	}
+	backend, err := dial.DialContext(ctx, "tcp4", addr)
 	if err != nil {
+		first := new(firstProxyLine)
+		client.SetReadDeadline(time.Now().Add(250 * time.Millisecond))
+		var buf [1024]byte
+		for !first.done {
+			n, readErr := client.Read(buf[:])
+			rec.Sent += int64(n)
+			first.Write(buf[:n])
+			if readErr != nil {
+				break
+			}
+		}
+		if first.source != "" {
+			rec.Host, rec.Port, rec.Source = first.host, first.port, first.source
+		}
 		rec.Error = "gateway_unavailable"
 		return
 	}
@@ -237,7 +277,8 @@ func (r *flowRelay) forward(ctx context.Context, client net.Conn) {
 		_ = backend.(*net.TCPConn).CloseWrite()
 		sent <- count{n, e}
 	}()
-	n, readErr := io.Copy(client, backend)
+	status := new(proxyStatus)
+	n, readErr := io.Copy(client, io.TeeReader(backend, status))
 	_ = client.(*net.TCPConn).CloseWrite()
 	if readErr != nil {
 		client.Close()
@@ -250,5 +291,8 @@ func (r *flowRelay) forward(ctx context.Context, client net.Conn) {
 	}
 	if tx.err != nil || readErr != nil {
 		rec.Error = "connection_closed"
+	}
+	if first.source == "http-connect" && (status.code == 0 || status.code/100 != 2) {
+		rec.Error = "upstream_failed"
 	}
 }

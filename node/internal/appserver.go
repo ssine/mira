@@ -168,13 +168,17 @@ func inspectCodex(parent context.Context, path string) codexInstallation {
 }
 
 func supportsRemoteThreadStore(ctx context.Context, path string) bool {
+	return remoteStoreProbe(ctx, path).Run() == nil
+}
+
+func remoteStoreProbe(ctx context.Context, path string) *exec.Cmd {
 	probe := exec.CommandContext(ctx, path,
 		"-c", `experimental_thread_store.type="remote_http"`,
 		"-c", `experimental_thread_store.endpoint="http://127.0.0.1:9"`,
 		"-c", `experimental_thread_store.store_id="mira-probe"`,
 		"features", "list",
 	)
-	return backgroundCommand(probe).Run() == nil
+	return backgroundCommand(probe)
 }
 
 func (manager *appServerManager) installationsView() []codexInstallation {
@@ -537,6 +541,7 @@ func (manager *appServerManager) startLocked(ctx context.Context, desired desire
 	}
 	if desired.CodexHome != "" {
 		if err := os.MkdirAll(desired.CodexHome, 0700); err != nil {
+			releaseOnError()
 			manager.lastError = fmt.Sprintf("create Codex home: %v", err)
 			return fmt.Errorf("%s", manager.lastError)
 		}
@@ -561,6 +566,13 @@ func (manager *appServerManager) startLocked(ctx context.Context, desired desire
 	}
 	command.Stdout = streamWriter{buffer: &instance.output, stream: "stdout"}
 	command.Stderr = streamWriter{buffer: &instance.output, stream: "stderr"}
+	releaseGuard, err := manager.egress.BindCommand(manager.bindingID, command, command.Stderr)
+	if err != nil {
+		manager.lastError = err.Error()
+		releaseOnError()
+		return err
+	}
+	defer releaseGuard()
 	if err := command.Start(); err != nil {
 		manager.lastError = err.Error()
 		releaseOnError()
@@ -699,7 +711,7 @@ func (manager *appServerManager) report() map[string]any {
 		"runtimeId": instance.runtimeID, "busy": len(manager.activeThreads) > 0 || len(manager.pendingTurns) > 0 || manager.managementSession != "" || len(manager.threadManagement) > 0,
 		"provider":         manager.providerView,
 		"plaintextContext": manager.plaintextContext,
-		"codexPath": instance.codex.Path, "codexVersion": instance.codex.Version,
+		"codexPath":        instance.codex.Path, "codexVersion": instance.codex.Version,
 		"miraCliPath": miraCLIPath,
 		"codexHome":   instance.codexHome, "configOverrideCount": len(instance.configOverrides),
 		"startedAt": instance.startedAt.Format(time.RFC3339Nano), "lastError": manager.lastError,

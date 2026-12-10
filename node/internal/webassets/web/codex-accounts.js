@@ -1,3 +1,4 @@
+import { AccountConnections } from "./account-connections.js";
 import { engineLabel, isNativeEngine } from "./engines.js";
 import { weeklyQuota } from "./account-quota.js";
 import { compareThreadsByRecency } from "./thread-list.js";
@@ -71,6 +72,7 @@ export class CodexAccounts {
     this.root = root; this.api = api; this.refreshNodes = refreshNodes; this.notice = notice; this.nodes = [];
     this.dialog = document.querySelector("#codexAccountDialog");
     this.form = document.querySelector("#codexAccountForm");
+    this.connections = new AccountConnections(this.dialog.querySelector("[data-account-connections]"), api);
     this.filter = root.querySelector("[data-accounts-node]");
     root.querySelector("[data-accounts-refresh]").addEventListener("click", () => this.refresh().catch(error => notice(error.message)));
     root.querySelector("[data-accounts-new]").addEventListener("click", () => this.edit());
@@ -78,6 +80,7 @@ export class CodexAccounts {
     this.form.addEventListener("submit", event => { event.preventDefault(); void this.run(() => this.save()); });
     this.form.elements.mode.addEventListener("change", () => this.modeChanged());
     this.form.elements.engine.addEventListener("change", () => this.engineChanged());
+    this.form.elements.node.addEventListener("change", () => this.egressChanged());
     this.form.elements.egressEnabled.addEventListener("change", () => this.egressChanged());
     this.dialog.querySelector("[data-account-close]").addEventListener("click", () => this.dialog.close());
     this.dialog.addEventListener("close", () => { this.clearSecrets(); void this.cancelLogin(); });
@@ -152,12 +155,24 @@ export class CodexAccounts {
     this.form.elements.region.value = account?.reportedAppServer?.provider?.region || "us-east-1";
     const egress = account?.egress || {};
     this.form.elements.egressEnabled.checked = Boolean(account?.egressConfigured || egress.server);
+    this.form.elements.egressEnforcement.value = egress.enforcement || "auto";
+    this.form.elements.egressEnforcement.disabled = !node?.capabilities?.accountEgressGuardV1;
     this.form.elements.egressType.value = egress.type || "socks5";
     this.form.elements.egressServer.value = egress.server || "";
     this.form.elements.egressPort.value = egress.port || "";
     this.form.elements.egressUsername.value = egress.username || "";
     this.form.elements.egressProfile.value = egress.profile || (account?.engine === "antigravity" ? "google" : account?.engine === "claude" ? "claude" : account?.authType === "providerConfig" ? "mafia" : "openai");
     this.dialog.querySelector("[data-account-egress-status]").textContent = account?.egressConfigured ? "节点已配置托管出口；密码留空会保留。" : "尚未配置托管出口。";
+    if (account?.egressConfigured && node?.capabilities?.accountEgressGuardV1) {
+      const viewed = this.current;
+      this.api(`/v1/accounts/${account.engine || "codex"}/${account.nodeAccountId}/egress`).then(status => {
+        if (viewed !== this.current) return;
+        const launch = status.reported?.lastLaunch;
+        if (launch) this.dialog.querySelector("[data-account-egress-status]").textContent =
+          `最近启动 · ${new Date(launch.start).toLocaleString()} · ${({ enforced: "系统拦截已启用", proxy_only: "仅代理配置，直连可能绕过记录", blocked: "已阻止启动" })[launch.mode] || "状态未知"}`;
+      }).catch(() => {});
+    }
+    this.connections.bind(account, this.nodes);
     this.dialog.querySelector("[data-account-egress]").hidden = !node?.capabilities?.accountEgressV1;
     this.egressChanged();
     this.dialog.querySelector("[data-account-actions]").hidden = !account;
@@ -220,6 +235,9 @@ export class CodexAccounts {
   }
 
   egressChanged() {
+    const node = this.nodes.find(n => n.nodeId === this.form.elements.node.value);
+    this.form.elements.egressEnforcement.disabled = !node?.capabilities?.accountEgressGuardV1;
+    this.dialog.querySelector("[data-account-egress]").hidden = !node?.capabilities?.accountEgressV1;
     const enabled = this.form.elements.egressEnabled.checked;
     for (const name of ["egressServer", "egressPort", "egressProfile"]) this.form.elements[name].required = enabled;
   }
@@ -363,6 +381,7 @@ export class CodexAccounts {
       username: fields.egressUsername.value.trim(),
       password: fields.egressPassword.value,
       profile: fields.egressProfile.value,
+      ...(fields.egressEnforcement.disabled ? {} : { enforcement: fields.egressEnforcement.value }),
     };
     await this.api(endpoint, { method: "POST", body: JSON.stringify(body) });
   }

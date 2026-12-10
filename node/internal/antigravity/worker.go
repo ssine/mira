@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/ssine/mira/node/internal/accountegress"
 	"io"
 	"os"
 	"os/exec"
@@ -45,6 +46,8 @@ var (
 )
 
 type workerSpec struct {
+	AccountID    string           `json:"accountId"`
+	IdentityDir  string           `json:"identityDir"`
 	Action       string           `json:"action"`
 	Dir          string           `json:"dir"`
 	Cwd          string           `json:"cwd"`
@@ -94,17 +97,17 @@ type queuedEvent struct {
 }
 
 type agyWorker struct {
-	ctx        context.Context
-	cancel     context.CancelFunc
-	spec       workerSpec
-	store      *agyStoreClient
-	home       string
-	nativeDir  string
-	cwd        string
-	titleMode  bool
-	outMu      sync.Mutex
-	stdout     io.Writer
-	login      *googleLoginSync
+	ctx       context.Context
+	cancel    context.CancelFunc
+	spec      workerSpec
+	store     *agyStoreClient
+	home      string
+	nativeDir string
+	cwd       string
+	titleMode bool
+	outMu     sync.Mutex
+	stdout    io.Writer
+	login     *googleLoginSync
 
 	childMu   sync.Mutex
 	child     *exec.Cmd
@@ -1315,10 +1318,11 @@ func (w *agyWorker) run() error {
 		return err
 	}
 
+	network := accountegress.New(w.spec.IdentityDir)
 	env := w.buildChildEnv()
 	if w.login != nil {
 		refreshed, err := w.login.RefreshExpired(w.ctx, func() (any, error) {
-			u, uErr := readPlanUsage(w.ctx, w.spec.Binary, env, w.cwd)
+			u, uErr := readPlanUsage(w.ctx, w.spec.Binary, env, w.cwd, network, w.spec.AccountID)
 			if uErr != nil {
 				if w.spec.Action == "usage" {
 					return nil, uErr
@@ -1336,7 +1340,7 @@ func (w *agyWorker) run() error {
 				usage = u
 			} else {
 				var uErr error
-				usage, uErr = readPlanUsage(w.ctx, w.spec.Binary, env, w.cwd)
+				usage, uErr = readPlanUsage(w.ctx, w.spec.Binary, env, w.cwd, network, w.spec.AccountID)
 				if uErr != nil {
 					return uErr
 				}
@@ -1348,7 +1352,7 @@ func (w *agyWorker) run() error {
 			return nil
 		}
 	} else if w.spec.Action == "usage" {
-		usage, err := readPlanUsage(w.ctx, w.spec.Binary, env, w.cwd)
+		usage, err := readPlanUsage(w.ctx, w.spec.Binary, env, w.cwd, network, w.spec.AccountID)
 		if err != nil {
 			return err
 		}
@@ -1384,6 +1388,11 @@ func (w *agyWorker) run() error {
 	if err != nil {
 		return err
 	}
+	releaseGuard, err := network.BindCommand(w.spec.AccountID, cmd, nil)
+	if err != nil {
+		return err
+	}
+	defer releaseGuard()
 	if err := cmd.Start(); err != nil {
 		return err
 	}

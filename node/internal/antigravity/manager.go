@@ -49,16 +49,16 @@ type Manager struct {
 	workerExe                                         string
 	workerArgs                                        []string
 	cancel                                            context.CancelFunc
-	ctx                                                       context.Context
-	lastPrepare                                               time.Time
-	preparation                                               chan struct{}
-	closed                                                    bool
-	egress                                                    *accountegress.Manager
-	running                                                   map[string]*process
-	activeSessions                                            map[string]string
-	unreaped                                                  bool
-	logins                                                    map[string]*login
-	wg                                                        sync.WaitGroup
+	ctx                                               context.Context
+	lastPrepare                                       time.Time
+	preparation                                       chan struct{}
+	closed                                            bool
+	egress                                            *accountegress.Manager
+	running                                           map[string]*process
+	activeSessions                                    map[string]string
+	unreaped                                          bool
+	logins                                            map[string]*login
+	wg                                                sync.WaitGroup
 }
 
 func New(identity string, egress *accountegress.Manager) *Manager {
@@ -421,6 +421,8 @@ func (m *Manager) run(id string, p *process, b map[string]any, a account, result
 		return
 	}
 	b["dir"], b["binary"], b["profile"] = dir, m.binary, m.profile(p.account)
+	b["accountId"] = p.account
+	b["identityDir"] = filepath.Dir(m.accounts)
 	b["cacheEnabled"] = cacheEnabled
 	b["config"] = a
 	env, release, e := m.egress.Acquire(p.account)

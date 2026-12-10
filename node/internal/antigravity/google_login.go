@@ -283,7 +283,7 @@ func (m *Manager) refreshLocalLogin(ctx context.Context, id, binary string, env 
 	if expired, err := due(); err != nil || !expired {
 		return err
 	}
-	_, err = readPlanUsage(ctx, binary, env, "")
+	_, err = readPlanUsage(ctx, binary, env, "", m.egress, id)
 	if err != nil {
 		// Usage reporting can be unavailable even after native OAuth renewal.
 		if stillDue, checkErr := due(); checkErr == nil && !stillDue {

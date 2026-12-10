@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"runtime"
 	"time"
 )
 
@@ -55,6 +56,13 @@ func runConfigured(ctx context.Context, configuration config, status *desktopSta
 		status.attach(client)
 	}
 	defer client.close()
+	if runtime.GOOS != "android" {
+		stopBroker, err := client.egress.ServeLocal(ctx)
+		if err != nil {
+			return fmt.Errorf("start local account proxy broker: %w", err)
+		}
+		defer stopBroker()
+	}
 	stopResidency := client.startCodexResidency(ctx)
 	defer stopResidency()
 	for ctx.Err() == nil {
@@ -72,7 +80,19 @@ func runConfigured(ctx context.Context, configuration config, status *desktopSta
 		if err := client.reconcile(ctx); err != nil {
 			Log("initial App Server reconciliation failed", map[string]any{"error": err.Error()})
 		}
-		if err := client.serve(ctx); err != nil && ctx.Err() == nil {
+		syncCtx, stopSync := context.WithCancel(ctx)
+		syncDone := make(chan struct{})
+		go func() {
+			defer close(syncDone)
+			if runtime.GOOS == "android" {
+				return
+			}
+			client.syncAccountConnections(syncCtx)
+		}()
+		err := client.serve(ctx)
+		stopSync()
+		<-syncDone
+		if err != nil && ctx.Err() == nil {
 			Log("reverse channel disconnected", map[string]any{"error": err.Error()})
 		}
 		if !sleepContext(ctx, 2*time.Second) {

@@ -103,6 +103,9 @@ func (server *Server) route(ctx context.Context, response http.ResponseWriter, r
 	if handled, err := server.routeClaude(ctx, response, request); handled || err != nil {
 		return err
 	}
+	if handled, err := server.routeAccountConnections(ctx, response, request); handled || err != nil {
+		return err
+	}
 	if handled, err := server.routeAccountEgress(ctx, response, request); handled || err != nil {
 		return err
 	}

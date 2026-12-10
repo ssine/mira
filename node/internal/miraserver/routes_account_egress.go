@@ -89,6 +89,9 @@ func (server *Server) routeAccountEgress(ctx context.Context, response http.Resp
 	if err != nil {
 		return true, foundation.WriteErrorJSON(response, http.StatusBadRequest, err.Error(), "invalid_egress")
 	}
+	if spec.Enforcement == "required" && node.Capabilities["accountEgressGuardV1"] != true {
+		return true, foundation.WriteErrorJSON(response, http.StatusConflict, "update this Node before requiring the system egress guard", "guard_unavailable")
+	}
 	if _, err := server.channel.Invoke(ctx, nodeID, "egress", map[string]any{"action": "configure", "nodeAccountId": accountID, "egress": spec}, 30*time.Second); err != nil {
 		return true, err
 	}

@@ -155,9 +155,11 @@ func (m *Manager) KeepLogin(id string) (string, error) {
 	defer release()
 	proxy := http.ProxyFromEnvironment
 	if value := env["HTTPS_PROXY"]; value != "" {
-		if parsed, err := url.Parse(value); err == nil {
-			proxy = http.ProxyURL(parsed)
+		parsed, err := url.Parse(value)
+		if err != nil || parsed.Scheme != "http" || parsed.Hostname() != "127.0.0.1" || parsed.Port() == "" {
+			return "", errors.New("invalid local renewal gateway")
 		}
+		proxy = http.ProxyURL(parsed)
 	}
 	renewed, err := m.keeper.refresh(locked, proxy)
 	if err != nil {

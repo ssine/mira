@@ -211,6 +211,13 @@ func (m *Manager) startLogin(params map[string]any) (any, error) {
 	command.Env = env
 	command.Dir = m.dir
 	procgroup.Configure(command)
+	releaseGuard, err := m.egress.BindCommand(id, command, nil)
+	if err != nil {
+		release()
+		m.mu.Unlock()
+		return nil, err
+	}
+	defer releaseGuard()
 	input, err := command.StdinPipe()
 	if err != nil {
 		release()
@@ -397,6 +404,11 @@ func (m *Manager) logoutAccount(params map[string]any) (any, error) {
 		command.Stderr = output
 		command.Cancel = func() error { procgroup.Kill(command); return nil }
 		command.WaitDelay = 2 * time.Second
+		releaseGuard, err := m.egress.BindCommand(id, command, nil)
+		if err != nil {
+			return nil, err
+		}
+		defer releaseGuard()
 		if err = command.Run(); err != nil {
 			return nil, errors.New("Claude logout failed: " + strings.TrimSpace(terminalEscapePattern.ReplaceAllString(string(output.Bytes()), "")))
 		}

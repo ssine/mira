@@ -881,4 +881,5 @@ CREATE INDEX codex_thread_events_provider_idx
 	{Version: 55, Name: "native-turn-fork", SQL: nativeForkSQL, Checksum: "262b72569552483f01f6adf3a4271c287b3b3be819cd84bba49960d4c303df7f"},
 	{Version: 56, Name: "antigravity-checkpoint-delta", SQL: antigravityDeltaSQL, Checksum: "2cd99e909966298c8cdd55ab152308c4c602383febe6309235817f811199966f"},
 	{Version: 57, Name: "antigravity-subagents", SQL: antigravitySubagentsSQL, Checksum: "4d50a0662f2ab7e7e23aba98724597a09316a170dd83f259075007474ad6298c"},
+	{Version: 58, Name: "account-connection-history", SQL: accountConnectionsSQL, Checksum: "5170f44115595072adfb3be9000d7d1e40532fd9a9ac5a587379df3b2739f7c0"},
 }

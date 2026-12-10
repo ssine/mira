@@ -289,12 +289,23 @@ func (m *Manager) describe(accountID string) (any, error) {
 	cmd.WaitDelay = 5 * time.Second
 	output := &boundedOutput{limit: 4 * 1024 * 1024}
 	cmd.Stdout = output
+	releaseGuard, err := m.bindWorker(accountID, cmd)
+	if err != nil {
+		return nil, err
+	}
+	defer releaseGuard()
 	if err = cmd.Run(); err != nil {
 		return nil, errors.New("Could not read Claude models or Node-local authentication")
 	}
 	var value any
 	err = json.Unmarshal(output.Bytes(), &value)
 	return value, err
+}
+
+// bindWorker covers both the SDK host and the native Claude executable it starts.
+func (m *Manager) bindWorker(accountID string, cmd *exec.Cmd) (func(), error) {
+	binary, _ := m.claudeBinary()
+	return m.egress.BindCommand(accountID, cmd, nil, binary)
 }
 
 // startRejectedLocked holds every fencing and admission check for a start. A
@@ -357,6 +368,12 @@ func (m *Manager) start(params map[string]any) (any, error) {
 	cmd.Env = append(env, m.debugLogEnv("turn", accountID, id)...)
 	cmd.Dir = m.dir
 	procgroup.Configure(cmd)
+	releaseGuard, err := m.bindWorker(accountID, cmd)
+	if err != nil {
+		release()
+		return nil, err
+	}
+	defer releaseGuard()
 	input, err := cmd.StdinPipe()
 	if err != nil {
 		release()
@@ -459,6 +476,11 @@ func (m *Manager) oneShot(params map[string]any) (any, error) {
 	cmd.WaitDelay = 5 * time.Second
 	output := &boundedOutput{limit: 64 * 1024}
 	cmd.Stdout = output
+	releaseGuard, err := m.bindWorker(accountID, cmd)
+	if err != nil {
+		return nil, err
+	}
+	defer releaseGuard()
 	err = cmd.Run()
 	procgroup.Settle(cmd, processSettleGrace) // Before the deferred egress release.
 	if err != nil {
