@@ -130,6 +130,9 @@ func (server *Server) route(ctx context.Context, response http.ResponseWriter, r
 	if handled, err := server.routeAgentGraph(ctx, response, request); handled || err != nil {
 		return err
 	}
+	if handled, err := server.routeBatches(ctx, response, request); handled || err != nil {
+		return err
+	}
 	if handled, err := server.routeViews(ctx, response, request); handled || err != nil {
 		return err
 	}

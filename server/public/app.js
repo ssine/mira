@@ -36,6 +36,7 @@ import { collectCodexTranscript, collectImages, embedDiagrams, exportedImages, e
 import { invalidateModelCatalog, readModelCatalog } from "/thread-model.js";
 import { buildThreadTree, splitProjectThreads } from "/thread-list.js";
 import { ThreadPager, mergeThreadPages } from "/thread-pages.js";
+import { ConversationBatches, groupAdjacentBatchEntries } from "/conversation-batches.js";
 
 const $ = (selector) => document.querySelector(selector);
 const composerDrafts = new ComposerDrafts();
@@ -78,13 +79,16 @@ let resetAgentDrawerDrag = () => {};
 let resetSidebarResize = () => {};
 let browserRouteEpoch = 0;
 
-function writeBrowserRoute(view, threadId = null, { replace = false } = {}) {
+function writeBrowserRoute(view, threadId = null, { replace = false, compare = false } = {}) {
   const url = new URL(window.location.href);
   url.searchParams.delete("thread");
   url.searchParams.delete("claude");
   url.searchParams.delete("view");
-  if (view === "agent" && threadId) url.searchParams.set("thread", threadId);
-  else if (view !== "nodes") url.searchParams.set("view", view);
+  url.searchParams.delete("compare");
+  if (view === "agent" && threadId) {
+    url.searchParams.set("thread", threadId);
+    if (compare) url.searchParams.set("compare", "1");
+  } else if (view !== "nodes") url.searchParams.set("view", view);
   if (url.href === window.location.href) return;
   browserRouteEpoch++;
   window.history[replace ? "replaceState" : "pushState"](null, "", url);
@@ -95,10 +99,11 @@ async function restoreBrowserRoute() {
   const epoch = ++browserRouteEpoch;
   const url = new URL(window.location.href);
   const threadId = url.searchParams.get("thread") || url.searchParams.get("claude");
+  const wantCompare = url.searchParams.get("compare") === "1";
   const view = threadId || url.searchParams.get("view") === "claude" ? "agent" : url.searchParams.get("view");
   rememberAppRoute();
   if (agent.sendPromise) {
-    writeBrowserRoute("agent", agent.threadId, { replace: true });
+    writeBrowserRoute("agent", agent.threadId, { replace: true, compare: conversationBatches.comparing });
     return;
   }
   if (view === "agent") {
@@ -121,6 +126,10 @@ async function restoreBrowserRoute() {
         return;
       }
       await resumeAgentThread(threadId, { updateRoute: false });
+      if (wantCompare && epoch === browserRouteEpoch) {
+        const batchId = await conversationBatches.ensureForThread(threadId);
+        if (batchId && epoch === browserRouteEpoch) await conversationBatches.enterCompare(batchId, { focusThreadId: threadId, updateRoute: false });
+      }
     } else {
       let project = null;
       try { project = await composerDrafts.read("personal:new-project"); } catch { /* The composer reports storage failures. */ }
@@ -128,10 +137,12 @@ async function restoreBrowserRoute() {
       newAgentThread({ updateRoute: false, project });
     }
   } else if (view === "runtime") {
+    conversationBatches.exitCompare({ updateRoute: false });
     show("runtimeView");
     await restoreClientSnapshots();
     await Promise.all([refreshAgentNodes({ maxAgeMs: 15_000 }), loadAgentThreads()]);
   } else {
+    conversationBatches.exitCompare({ updateRoute: false });
     stopAgentRecovery();
     show("dashboardView");
     await loadDashboard();
@@ -364,6 +375,98 @@ const conversationSearch = new ConversationSearch({
 const newConversationSuggestions = new NewConversationSuggestions({
   root: $("#newConversationSuggest"), api, context: newConversationContext,
   onPick: retargetNewConversation, onContinue: hit => void continueFromSuggestion(hit),
+});
+const conversationBatches = new ConversationBatches({
+  api,
+  getNode: nodeId => dashboardNodes.get(nodeId) ?? null,
+  setNode: node => { if (node?.nodeId) dashboardNodes.set(node.nodeId, node); },
+  getCurrentNodeId: () => $("#agentRuntimeNode").value,
+  getCurrentCwd: () => $("#conversationCwd").value.trim(),
+  getCurrentThreadId: () => agent.threadId,
+  getThread: threadId => agent.threads.find(t => t.threadId === threadId) ?? null,
+  upsertThread: summary => {
+    if (!summary?.threadId) return;
+    if (isNativeEngine(summary.engine)) acceptClaudeSummary(summary);
+    else {
+      agent.pendingThreadSummaries.set(summary.threadId, summary);
+      agent.threads = [...agent.threads.filter(t => t.threadId !== summary.threadId), summary];
+      acceptThreadActivity(summary, Date.now());
+      if (summary.readState) acceptThreadReadState(summary.threadId, summary.readState);
+    }
+  },
+  readConversation,
+  threadActivityState: threadId => {
+    const activity = threadActivity(threadId);
+    const read = agent.readStates.get(threadId);
+    return { ...activity, unread: Boolean(read && read.latestItemSeq > read.readItemCount) };
+  },
+  prepareTurnInput,
+  interruptCodexThread: interruptThread,
+  renderMarkdown: source => DOMPurify.sanitize(marked.parse(String(source ?? ""))),
+  onOpenThread: threadId => resumeAgentThread(threadId),
+  onCompareChange: (active, focusThreadId, { updateRoute = false } = {}) => {
+    if (updateRoute && (focusThreadId || agent.threadId)) {
+      writeBrowserRoute("agent", focusThreadId || agent.threadId, { replace: false, compare: active });
+    }
+    syncConversationSendUi();
+    renderThreadStates();
+  },
+  onMultiModeChange: () => {
+    syncConversationSendUi();
+  },
+  onRenderThreads: () => {
+    renderAgentThreads();
+  },
+  onThreadCreated: (summary, firstMessage, turnId) => {
+    if (turnId) {
+      agent.activeTurns.set(summary.threadId, turnId);
+      if (!isNativeEngine(summary.engine)) recordLiveActivity(summary.threadId, turnId, "running");
+    }
+    if (firstMessage?.trim()) {
+      agent.untitledNewThreadIds.add(summary.threadId);
+      void regenerateThreadTitle(summary.threadId, { automatic: true, firstMessage });
+    }
+  },
+  onMarkRead: threadId => {
+    const read = agent.readStates.get(threadId);
+    if (!read || !(read.latestItemSeq > read.readItemCount)) return;
+    const thread = agent.threads.find(t => t.threadId === threadId);
+    const generation = isNativeEngine(thread?.engine) ? 1 : (thread?.generation ?? read.generation ?? 1);
+    const itemCount = thread?.itemCount ?? read.latestItemSeq ?? 0;
+    if (!(itemCount > 0)) return;
+    const url = isNativeEngine(thread?.engine)
+      ? `/v1/${thread.engine}/sessions/${encodeURIComponent(thread.sessionId || threadId)}/read`
+      : `/v1/codex/threads/${encodeURIComponent(threadId)}/read?storeId=personal`;
+    void api(url, { method: "POST", body: JSON.stringify({ generation, itemCount }), signal: AbortSignal.timeout(12_000) })
+      .then(saved => { acceptThreadReadState(threadId, saved); renderThreadStates(); })
+      .catch(() => {});
+  },
+  onAfterBatchSend: async ({ primaryThreadId }) => {
+    agent.threadId = primaryThreadId;
+    agent.draftProject = null;
+    const primary = agent.threads.find(t => t.threadId === primaryThreadId);
+    if (primary) {
+      agent.projectOpen.set(projectForThread(primary).key, true);
+      setConversationTitle(primary.title || "新会话");
+      setConversationMeta(primary.cwd, primary.model);
+    }
+    composerDraftRemoveKey = composerDraftKey;
+    composerDraftKey = `personal:thread:${primaryThreadId}`;
+    saveComposerDraft();
+    renderAgentThreads();
+    void loadAgentThreads().catch(() => {});
+  },
+  toast,
+  cardEl: $(".conversation-card"),
+  batchBarEl: $("#conversationBatchBar"),
+  comparePaneEl: $("#conversationComparePane"),
+  multiTrayEl: $("#multiSendTray"),
+  multiToggleBtn: $("#conversationMultiSend"),
+  followupBarEl: $("#compareFollowupBar"),
+  presetDialog: $("#agentPresetDialog"),
+  presetForm: $("#agentPresetForm"),
+  presetNameInput: $("#agentPresetName"),
+  presetPreviewEl: $("#agentPresetPreview"),
 });
 let accountNodesTimer = null, accountNodesController = null, accountNodesNextAt = 0;
 const codexAccounts = new CodexAccounts($("#codexAccountsPanel"), { api, refreshNodes: refreshAgentNodes, notice: toast });
@@ -1064,7 +1167,13 @@ function renderTurnActivity(entry) {
 
 function syncComposerPlaceholder() {
   const input = $("#conversationInput");
-  const placeholder = agent.statusPlaceholder || `给 ${engineLabel(conversationEngine())} 发消息…`;
+  const placeholder = conversationBatches.comparing
+    ? (conversationBatches.compareFollowupTargets.size
+      ? `向已勾选的 ${conversationBatches.compareFollowupTargets.size} 个对话继续追问…`
+      : "请先在上方勾选至少 1 个要追问的对话")
+    : (!agent.threadId && conversationBatches.multiEnabled)
+      ? `输入一条消息，同时发给 ${conversationBatches.targets.length} 个 Agent…`
+      : (agent.statusPlaceholder || `给 ${engineLabel(conversationEngine())} 发消息…`);
   if (input.placeholder !== placeholder) input.placeholder = placeholder;
 }
 
@@ -1312,6 +1421,7 @@ function renderThreadStates() {
   }
   scheduleThreadRead();
   scheduleSidebarCosts();
+  conversationBatches.renderBatchBar();
 }
 
 function rememberThreadCost(thread) {
@@ -3387,15 +3497,22 @@ function syncConversationSendUi() {
   $("#threadDelete").disabled = busy;
   syncTitleMenu();
   const running = agent.activeTurns.has(agent.threadId);
-  const native = isNativeEngine(conversationEngine()), child = !!currentAgentThread()?.subpath;
+  const comparing = conversationBatches.comparing;
+  const multiSend = !agent.threadId && conversationBatches.multiEnabled;
+  const native = isNativeEngine(conversationEngine()), child = !comparing && !!currentAgentThread()?.subpath;
   const stopping = agent.interruptRequests.has(JSON.stringify([agent.threadId, agent.turnId]));
-  $("#conversationSend").classList.toggle("hidden", running);
-  $("#conversationSend").disabled = busy || !composerDraftKey || composerDraftLoading || !selectedNode || native && (running || child);
-  $("#conversationInput").disabled = !composerDraftKey || composerDraftLoading || child;
+  $("#conversationForm").classList.toggle("multi-send-active", multiSend || comparing);
+  conversationBatches.syncNewConversationAvailability({ isNew: !agent.threadId && !comparing, busy });
+  $("#conversationSend").classList.toggle("hidden", !comparing && running);
+  $("#conversationSend").disabled = busy || !composerDraftKey || composerDraftLoading || !selectedNode ||
+    (comparing ? conversationBatches.compareFollowupTargets.size === 0
+      : multiSend ? conversationBatches.targets.length < 2
+        : native && (running || child));
+  $("#conversationInput").disabled = !composerDraftKey || composerDraftLoading || child || (comparing && conversationBatches.compareFollowupTargets.size === 0);
   syncComposerPlaceholder();
-  $("#conversationInput").setAttribute("aria-label", `给 ${engineLabel(conversationEngine())} 发消息`);
+  $("#conversationInput").setAttribute("aria-label", multiSend ? "给多个 Agent 发消息" : comparing ? "向同批对话追问" : `给 ${engineLabel(conversationEngine())} 发消息`);
   const stop = $("#agentInterrupt");
-  stop.classList.toggle("hidden", !running);
+  stop.classList.toggle("hidden", comparing || !running);
   stop.disabled = stopping || !agent.turnId;
   stop.title = stopping ? "正在停止…" : !agent.turnId ? "正在确认运行状态…" : "停止 Agent";
   stop.setAttribute("aria-label", stop.title);
@@ -6273,8 +6390,31 @@ function renderAgentThreads(revealSelection = false) {
     conversations.setAttribute("role", "group");
     conversations.setAttribute("aria-label", `${name} · ${location} 的对话`);
     if (!total) conversations.append(element("p", "thread-project-empty", "发送第一条消息，开始项目对话"));
+    const appendGroupedBranches = (container, entries) => {
+      for (const item of groupAdjacentBatchEntries(entries, id => conversationBatches.batchIdOf(id))) {
+        if (item.type === "single") {
+          container.append(renderAgentThreadBranch(item.entry, selectedAncestors));
+          continue;
+        }
+        const cluster = element("div", "sidebar-batch-cluster");
+        cluster.dataset.batchId = item.batchId;
+        const head = element("div", "sidebar-batch-cluster-head");
+        head.append(element("span", "", `同批 · ${item.entries.length}`));
+        const compareBtn = element("button", "sidebar-batch-compare-btn", "并排看");
+        compareBtn.type = "button";
+        compareBtn.dataset.batchCompare = item.batchId;
+        compareBtn.addEventListener("click", () => {
+          closeAgentThreadDrawerIfOverlaid();
+          void conversationBatches.enterCompare(item.batchId, { focusThreadId: item.entries[0]?.threadId, updateRoute: true });
+        });
+        head.append(compareBtn);
+        cluster.append(head);
+        for (const entry of item.entries) cluster.append(renderAgentThreadBranch(entry, selectedAncestors));
+        container.append(cluster);
+      }
+    };
     const { visible, hidden } = splitProjectThreads(group.threads, renderedAt);
-    for (const entry of visible) conversations.append(renderAgentThreadBranch(entry, selectedAncestors));
+    appendGroupedBranches(conversations, visible);
     const hiddenCount = total - visible.length;
     if (hiddenCount) {
       const historyKey = JSON.stringify([agent.showArchived, group.key]);
@@ -6293,7 +6433,7 @@ function renderAgentThreads(revealSelection = false) {
       updateHistoryLabel();
       historySummary.append(historyLabel);
       const historyThreads = element("div", "thread-project-history-threads");
-      for (const entry of hidden) historyThreads.append(renderAgentThreadBranch(entry, selectedAncestors));
+      appendGroupedBranches(historyThreads, hidden);
       if (paged) {
         const more = threadPageFallback("roots", group.key);
         if (more) historyThreads.append(more);
@@ -7213,6 +7353,9 @@ async function loadAgentThreads() {
   if (title) setConversationTitle(title);
   renderReplyProgress();
   scheduleThreadActivity();
+  void conversationBatches.loadRecent().then(() => {
+    if (document.body.dataset.view === "agentView") renderAgentThreads();
+  });
 }
 
 // Expanding a list is one action: read every remaining page, then render once.
@@ -7642,6 +7785,10 @@ async function refreshActiveTurn(threadId, socket) {
 
 async function resumeAgentThread(threadId, { updateRoute = true } = {}) {
   if (agent.sendPromise) return;
+  const batches = typeof conversationBatches !== "undefined" ? conversationBatches : null;
+  if (batches?.comparing && batches.batchIdOf(threadId) !== batches.compareBatchId) {
+    batches.exitCompare({ updateRoute: false });
+  }
   saveOpenTranscript();
   void clientCache.flush(); // Settle the previous conversation's pending copy first.
   const cachedTranscript = clientCache.read(transcriptCacheKey(threadId));
@@ -7689,6 +7836,16 @@ async function resumeAgentThread(threadId, { updateRoute = true } = {}) {
     }
   }
   conversationTimeline.select(threadId);
+  if (batches) {
+    batches.renderBatchBar();
+    void batches.ensureForThread(threadId).then(batchId => {
+      if (epoch !== agent.selectionEpoch || agent.threadId !== threadId) return;
+      if (batchId) {
+        batches.renderBatchBar();
+        renderAgentThreads();
+      }
+    });
+  }
   void (async () => {
     const pager = threadPager();
     if (!pager.state("roots").checkedAt) { await pager.load("roots", "", true); settleCachedThreads(); }
@@ -7772,7 +7929,9 @@ function newAgentThread({ updateRoute = true, project = null, force = false, cho
   void clientCache.flush();
   agent.selectionEpoch++;
   closeClaudeLive();
+  conversationBatches.exitCompare({ updateRoute: false });
   agent.threadId = null;
+  conversationBatches.renderBatchBar();
   clearTimeout(claudePollTimer); claudeRuntime.reset(); antigravityRuntime.reset(); refreshAccountChoices(preferredAccount);
   accountRecovery.select(null, "");
   agent.modelChoice = null;
@@ -7911,10 +8070,11 @@ async function continueFromSuggestion(hit) {
   if (agent.threadId === hit.threadId) focusComposer();
 }
 
-function openNewConversation() {
+function openNewConversation({ multi = false } = {}) {
   if (agent.sendPromise || agent.forkPromise || agent.threadActionPromise) return;
   closeSidebarPopovers();
   if (agent.threadId || !agent.draftProject) newAgentThread();
+  if (multi) conversationBatches.setMultiEnabled(true);
   closeAgentThreadDrawerIfOverlaid();
   focusComposer();
 }
@@ -7939,13 +8099,16 @@ function modalDialogOpen() {
   catch { return Boolean(document.querySelector("dialog[open]")); } // engines without :modal
 }
 document.addEventListener("keydown", event => {
-  if (event.isComposing || event.keyCode === 229 || event.repeat || event.shiftKey) return;
+  if (event.isComposing || event.keyCode === 229 || event.repeat) return;
   if (document.body.dataset.view !== "agentView" || modalDialogOpen()) return;
-  const primary = event[primaryModifier] && !event.altKey && event.ctrlKey !== event.metaKey;
   const alt = event.altKey && !event.ctrlKey && !event.metaKey;
+  if (alt && event.shiftKey && event.code === "KeyN") { event.preventDefault(); openNewConversation({ multi: true }); return; }
+  if (event.shiftKey) return;
+  const primary = event[primaryModifier] && !event.altKey && event.ctrlKey !== event.metaKey;
   if (primary && event.code === "KeyK") { event.preventDefault(); focusConversationSearch(); }
   else if ((alt || primary) && event.code === "KeyN") { event.preventDefault(); openNewConversation(); }
   else if (alt && /^Digit[1-3]$/.test(event.code) && newConversationSuggestions.pickIndex(Number(event.code.slice(5)) - 1)) event.preventDefault();
+  else if (alt && /^Digit[1-6]$/.test(event.code) && !newConversationSuggestions.visible && conversationBatches.pickSiblingIndex(Number(event.code.slice(5)) - 1)) event.preventDefault();
 });
 
 function setComposerDraftStatus(text = "", failed = false, pending = false) {
@@ -8084,7 +8247,7 @@ async function prepareUploadDirectory(nodeId, cwd) {
   throw new Error(`无法在运行节点创建附件暂存目录：${lastError?.message ?? "没有可写目录"}`);
 }
 
-async function prepareTurnInput(text, attachments, progress) {
+async function prepareTurnInput(text, attachments, progress, options = {}) {
   const controller = new AbortController();
   agent.uploadController = controller;
   const signal = controller.signal;
@@ -8093,12 +8256,12 @@ async function prepareTurnInput(text, attachments, progress) {
   let directory = null;
   let uploaded = 0;
   const total = attachments.reduce((sum, file) => sum + file.size, 0);
-  const nodeId = isNativeEngine(conversationEngine()) ? $("#agentRuntimeNode").value : agent.socketNodeId;
+  const nodeId = options.nodeId ?? (isNativeEngine(conversationEngine()) ? $("#agentRuntimeNode").value : agent.socketNodeId);
   const nativeAttachments = [];
   if (attachments.length) agent.uploadState = { attachments, index: 0, offset: 0 };
   try {
     if (attachments.length) {
-      const cwd = $("#conversationCwd").value.trim();
+      const cwd = options.cwd ?? $("#conversationCwd").value.trim();
       directory = await prepareUploadDirectory(nodeId, cwd);
       signal.throwIfAborted();
       const staged = [];
@@ -8207,6 +8370,25 @@ function addComposerFiles(files) {
 }
 
 async function sendAgentMessage(text, attachments = [], progress = null) {
+  const batches = typeof conversationBatches !== "undefined" ? conversationBatches : null;
+  if (batches?.comparing) {
+    try {
+      await batches.sendCompareFollowup(text, attachments, progress, phase => updateReplyProgress(progress, { phase }));
+    } finally {
+      replyProgress.finish(progress);
+      renderReplyProgress();
+    }
+    return;
+  }
+  if (!agent.threadId && batches?.multiEnabled) {
+    try {
+      await batches.sendNewBatch(text, attachments, progress, phase => updateReplyProgress(progress, { phase }));
+    } finally {
+      replyProgress.finish(progress);
+      renderReplyProgress();
+    }
+    return;
+  }
   if (isNativeEngine(conversationEngine())) return sendClaudeMessage(text, attachments, progress);
   await loadLastAccountSettings();
   const tier = selectedConversationTier();
@@ -8724,12 +8906,13 @@ $("#conversationForm").addEventListener("submit", async (event) => {
   agent.replySubmission = progress;
   renderReplyProgress();
   const sentNodeId = $("#agentRuntimeNode").value, sentAccount = $("#conversationAccount").value;
+  const wasSingleSend = !conversationBatches.comparing && !(!agent.threadId && conversationBatches.multiEnabled);
   const operation = sendAgentMessage(text, attachments, progress);
   agent.sendPromise = operation;
   syncConversationSendUi();
   try {
     await operation;
-    rememberSendAccount(sentNodeId, sentAccount);
+    if (wasSingleSend) rememberSendAccount(sentNodeId, sentAccount);
     if ($("#conversationInput").value === submittedText) {
       $("#conversationInput").value = "";
       agent.composerValue = "";

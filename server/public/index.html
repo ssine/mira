@@ -247,6 +247,7 @@
               <ol class="nav-list" data-nav-list></ol>
             </div>
             <div class="conversation-notices">
+            <nav id="conversationBatchBar" class="conversation-batch-bar" hidden aria-label="同批对比切换"></nav>
             <section id="conversationTimeline" class="conversation-timeline" aria-label="会话时间线" hidden>
               <header class="timeline-head"><strong>时间线</strong><span data-timeline-summary class="timeline-summary"></span><span data-timeline-inline-info class="timeline-inline-info"></span><span data-timeline-controls class="timeline-controls"></span><button type="button" class="chat-icon-button" data-timeline-close aria-label="收起时间线" title="收起">×</button></header>
               <div data-timeline-info class="timeline-info" hidden></div>
@@ -270,8 +271,11 @@
             <div id="conversationTrace" class="conversation-trace" aria-live="polite"><div class="conversation-empty">连接一个运行节点，然后选择会话。</div></div>
             <div id="newConversationSuggest" class="new-conversation-suggest" aria-label="新对话的目录与相关对话" hidden></div>
             </div>
+            <section id="conversationComparePane" class="conversation-compare-pane" hidden aria-label="同批并排对比"></section>
             <nav id="conversationRail" class="message-rail" aria-label="跳转到你的消息" hidden></nav>
             <div id="conversationComposer" class="conversation-compose-area">
+            <section id="multiSendTray" class="multi-send-tray" hidden aria-label="多 Agent 同时发送配置"></section>
+            <div id="compareFollowupBar" class="compare-followup-bar" hidden aria-label="选择继续追问的对话"></div>
             <aside id="claudePersistence" class="claude-persistence" hidden aria-label="历史保存状态">
               <strong>部分历史可能未保存</strong>
               <p id="claudePersistenceHelp">Claude 将以已保存的记录继续，缺失内容不会自动恢复。确认后仅在发生新的保存问题时再次提示。</p>
@@ -317,6 +321,7 @@
                     <div id="conversationEffortMenu" class="composer-choice-menu composer-effort-menu" popover="auto" role="listbox" aria-label="选择思考强度"></div>
                   </div>
                   <button id="conversationFast" class="composer-choice-toggle hidden" type="button" aria-pressed="false" title="Fast 会消耗更多额度；新对话沿用此账号上一次对话的设置">Fast · 关</button>
+                  <button id="conversationMultiSend" class="composer-choice-toggle composer-multi-toggle hidden" type="button" aria-pressed="false" title="同时发给多个 Agent，作为一批一起对比结果">＋ 多发</button>
                   </div>
                   <div class="composer-submit-slot">
                     <button id="conversationSend" class="primary composer-icon composer-send" type="submit" aria-label="发送消息" title="发送消息" disabled><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M10 16V4"></path><path d="m5.5 8.5 4.5-4.5 4.5 4.5"></path></svg></button>
@@ -680,6 +685,18 @@
         <p data-account-error class="error" role="alert"></p>
         <div class="actions"><button class="primary" type="submit">保存账号配置</button></div>
         <div data-account-actions class="actions" hidden><button data-account-start class="approve" type="button">启动</button><button data-account-stop class="secondary" type="button">停止</button><button data-account-login class="secondary" type="button">登录</button><button data-account-cancel-login class="ghost" type="button">取消登录</button><button data-account-logout class="danger" type="button">退出账号</button><button data-account-delete class="danger" type="button">删除账号</button></div>
+      </form>
+    </dialog>
+    <dialog id="agentPresetDialog" class="chat-edit-dialog" aria-labelledby="agentPresetTitle">
+      <h2 id="agentPresetTitle">存为常用 Agent 组合</h2>
+      <p class="muted">保存后可在任意设备的新对话「＋ 多发」中一键复用这组引擎、账号与模型配置。</p>
+      <form id="agentPresetForm">
+        <label>组合名称<input id="agentPresetName" type="text" required maxlength="120" placeholder="例如：三引擎主力对比"></label>
+        <div id="agentPresetPreview" class="multi-preset-preview"></div>
+        <div class="chat-edit-actions">
+          <button type="button" class="secondary" data-preset-cancel>取消</button>
+          <button type="submit" class="primary">保存组合</button>
+        </div>
       </form>
     </dialog>
     <div id="toast" class="toast hidden" role="status"></div>

@@ -76,6 +76,7 @@ var specs = map[string]assetSpec{
 	"/conversation-nav.js":       {"web/conversation-nav.js", "text/javascript; charset=utf-8"},
 	"/conversation-search.js":    {"web/conversation-search.js", "text/javascript; charset=utf-8"},
 	"/new-conversation.js":       {"web/new-conversation.js", "text/javascript; charset=utf-8"},
+	"/conversation-batches.js":   {"web/conversation-batches.js", "text/javascript; charset=utf-8"},
 	"/conversation-timeline.js":  {"web/conversation-timeline.js", "text/javascript; charset=utf-8"},
 	"/conversation-export.js":    {"web/conversation-export.js", "text/javascript; charset=utf-8"},
 	"/theme.js":                  {"web/theme.js", "text/javascript; charset=utf-8"},

@@ -883,4 +883,5 @@ CREATE INDEX codex_thread_events_provider_idx
 	{Version: 57, Name: "antigravity-subagents", SQL: antigravitySubagentsSQL, Checksum: "4d50a0662f2ab7e7e23aba98724597a09316a170dd83f259075007474ad6298c"},
 	{Version: 58, Name: "account-connection-history", SQL: accountConnectionsSQL, Checksum: "5170f44115595072adfb3be9000d7d1e40532fd9a9ac5a587379df3b2739f7c0"},
 	{Version: 59, Name: "claude-session-fast-mode", SQL: claudeFastModeSQL, Checksum: "97e4b8420d9fa6229d29bbd23b5f78940c4ebac84252fb4d00c853f90a25a52e"},
+	{Version: 60, Name: "conversation-batches", SQL: conversationBatchesSQL, Checksum: "3b545227b6fe60a6226b91eca3bb46b27bc2417777eabeec0ef55440c9656675"},
 }
