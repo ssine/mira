@@ -303,6 +303,10 @@ func baseAccountEnv(key string) bool {
 }
 
 func writeProtectedAccountFile(path string, data []byte) error {
+	return writeAccountFile(path, data, protectIdentityFile)
+}
+
+func writeAccountFile(path string, data []byte, protect func(*os.File) error) error {
 	if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
 		return err
 	}
@@ -311,7 +315,7 @@ func writeProtectedAccountFile(path string, data []byte) error {
 		return err
 	}
 	defer os.Remove(file.Name())
-	if err = protectIdentityFile(file); err == nil {
+	if err = protect(file); err == nil {
 		_, err = file.Write(data)
 	}
 	if err == nil {

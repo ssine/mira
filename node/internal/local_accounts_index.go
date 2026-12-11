@@ -163,7 +163,8 @@ func (client *controlClient) recordLocalAccountIndex(accounts []desiredCodexAcco
 	if err != nil {
 		return
 	}
-	if writeProtectedAccountFile(path, append(data, '\n')) == nil {
+	protect := func(f *os.File) error { return protectLauncherIndex(f, client.configuration.IdentityFile) }
+	if writeAccountFile(path, append(data, '\n'), protect) == nil {
 		client.localIndexDigest = encoded
 	}
 }

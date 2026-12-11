@@ -72,7 +72,7 @@ Server 可达时，启动器向 `GET /v1/nodes/{本机 Node ID}/launcher-instruc
 
 账号名称、启用状态以及 Codex 的 desired 配置（config overrides、环境文件、继承变量、Codex 路径）
 保存在 Server。Node 每次收到 Server 确认的 desired state 后，把启动所需的部分写入
-`<identity-dir>/accounts/local-index.json`（0600，仅在内容变化时重写）。
+`<identity-dir>/accounts/local-index.json`（Unix 权限为 0600，仅在内容变化时重写）。Windows LocalSystem 写入时，为受保护的安装身份 ACL 中明确获准读取的个人用户提供索引只读权限。
 
 - 它是可丢弃的缓存，不是权威数据；Server 不可达时不会被改写。
 - Server 在注册和心跳响应中附带 `claudeAccounts` 和 `antigravityAccounts`（仅 ID、名称、启用状态），用于给 Claude 账号显示名称。
