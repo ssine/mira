@@ -117,6 +117,12 @@ func TestLocalAccountIndexFromDesiredState(t *testing.T) {
 	}
 }
 
+var cachedAppServerStoreSettings = []string{
+	`experimental_thread_store.type="remote_http"`,
+	`experimental_thread_store.endpoint="https://cached.example.test"`,
+	`experimental_thread_store.store_id="cached"`,
+}
+
 func TestCodexLauncherRunsSelectedAccountOffline(t *testing.T) {
 	directory := t.TempDir()
 	identityFile := filepath.Join(directory, "identity.json")
@@ -129,7 +135,7 @@ func TestCodexLauncherRunsSelectedAccountOffline(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(directory, "accounts", id, "profile.json"), profile, 0600); err != nil {
 		t.Fatal(err)
 	}
-	index, _ := json.Marshal(localAccountIndex{SchemaVersion: 1, Codex: []localCodexAccount{{NodeAccountID: id, Name: "Mafia", Enabled: true, CodexHome: home}}})
+	index, _ := json.Marshal(localAccountIndex{SchemaVersion: 1, Codex: []localCodexAccount{{NodeAccountID: id, Name: "Mafia", Enabled: true, CodexHome: home, ConfigOverrides: cachedAppServerStoreSettings}}})
 	if err := os.WriteFile(filepath.Join(directory, "accounts", localAccountIndexName), index, 0600); err != nil {
 		t.Fatal(err)
 	}
@@ -194,13 +200,13 @@ func TestCodexLauncherSendsAccountAndRuntimeContextOnline(t *testing.T) {
 	record := filepath.Join(directory, "record")
 	script := `#!/bin/sh
 case "$*" in *"features list"*) exit 0 ;; esac
-{ echo "ACCOUNT=$MIRA_NODE_CODEX_ACCOUNT_ID"; echo "RUNTIME=$MIRA_NODE_CODEX_RUNTIME_ID"; } > "` + record + `"
+{ printf "%s\n" "$@"; echo "ACCOUNT=$MIRA_NODE_CODEX_ACCOUNT_ID"; echo "RUNTIME=$MIRA_NODE_CODEX_RUNTIME_ID"; } > "` + record + `"
 `
 	if err := os.WriteFile(binary, []byte(script), 0700); err != nil {
 		t.Fatal(err)
 	}
 	client := &cliClient{identity: &persistedNodeState{ServerURL: "https://mira.example.test", Token: "node-token"}}
-	launch := codexLaunch{account: localCodexAccount{NodeAccountID: id, Name: "Mafia", Enabled: true, CodexHome: home},
+	launch := codexLaunch{account: localCodexAccount{NodeAccountID: id, Name: "Mafia", Enabled: true, CodexHome: home, ConfigOverrides: cachedAppServerStoreSettings},
 		client: client, identityFile: filepath.Join(directory, "identity.json"), binary: binary}
 	var stderr bytes.Buffer
 	if err := runCodexAccount(context.Background(), launch, []string{"exec", "hi"}, bytes.NewReader(nil), &bytes.Buffer{}, &stderr); err != nil {
@@ -211,6 +217,9 @@ case "$*" in *"features list"*) exit 0 ;; esac
 		t.Fatal(err)
 	}
 	output := string(data)
+	if strings.Contains(output, "cached") || !strings.Contains(output, `experimental_thread_store.endpoint="https://mira.example.test"`) {
+		t.Fatal("online CLI storage was overridden by cached App Server settings")
+	}
 	runtimeLine := regexp.MustCompile(`(?m)^RUNTIME=([0-9a-f-]{36})$`).FindStringSubmatch(output)
 	if !strings.Contains(output, "ACCOUNT="+id+"\n") || runtimeLine == nil || !nodeUUIDPattern.MatchString(runtimeLine[1]) {
 		t.Fatalf("online launch must send a valid account binding and runtime instance:\n%s", output)

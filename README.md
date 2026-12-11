@@ -6,7 +6,7 @@ Mira 把 Windows、WSL、Linux、NAS 和 Android 组织成一个由用户批准�
 顺序和热历史；可选的对象存储只保存不可变、按哈希校验的冷历史正文（见
 [冷历史](docs/cold-history.md)）。
 
-1.0.168 在 Linux、WSL 与原生 Windows 上提供账号级出站限制。Claude Code、Codex 与 AGY 的命令行和托管会话复用本机账号网关。Claude 托管会话通过本地管道把消息和历史交给 Node 写入 Mira Server。账号详情的「网络连接」显示已同步的网关连接、系统拒绝及实际拦截状态。
+1.0.169 在 Linux、WSL 与原生 Windows 上提供账号级出站限制。Claude Code、Codex 与 AGY 的命令行和托管会话复用本机账号网关。Claude 托管会话通过本地管道把消息和历史交给 Node 写入 Mira Server。账号详情的「网络连接」显示已同步的网关连接、系统拒绝及实际拦截状态。
 
 1.0.160 补全 Codex 对话中 GPT-6.2 Astra、GPT-6.2 Sol 与自托管 DeepSeek-V4.1-Flash-Alt 的 API 费用估算。升级 Server 后会按已有 token 记录自动重算历史费用。
 
@@ -309,13 +309,13 @@ Supervisor 和 Web 已合并进同一个原生 Mira 镜像，运行时不需要 
 Linux（也适用于 WSL，支持 amd64/arm64）：
 
 ```sh
-curl -fsSL https://raw.githubusercontent.com/ssine/mira/main/scripts/install.sh | sh -s -- --role node --server https://mira.example.com --version 1.0.168
+curl -fsSL https://raw.githubusercontent.com/ssine/mira/main/scripts/install.sh | sh -s -- --role node --server https://mira.example.com --version 1.0.169
 ```
 
 Windows x64（在管理员 PowerShell 中运行）：
 
 ```powershell
-powershell.exe -NoProfile -ExecutionPolicy Bypass -Command "& ([scriptblock]::Create((irm 'https://raw.githubusercontent.com/ssine/mira/main/scripts/install.ps1'))) -Role node -Server 'https://mira.example.com' -Version '1.0.168'"
+powershell.exe -NoProfile -ExecutionPolicy Bypass -Command "& ([scriptblock]::Create((irm 'https://raw.githubusercontent.com/ssine/mira/main/scripts/install.ps1'))) -Role node -Server 'https://mira.example.com' -Version '1.0.169'"
 ```
 
 命令会下载并校验指定 Release、安装并启动 Node，然后向 Server 提交注册申请。显式版本可以避免查询

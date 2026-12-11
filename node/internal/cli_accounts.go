@@ -734,7 +734,18 @@ func runCodexAccount(ctx context.Context, launch codexLaunch, args []string, std
 	if err != nil {
 		return err
 	}
-	overrides := append(append([]string(nil), account.ConfigOverrides...), managed...)
+	// The local index also caches App Server transport settings. Select the
+	// CLI's storage from its launch mode, including with a pre-upgrade index.
+	overrides := make([]string, 0, len(account.ConfigOverrides)+len(managed))
+	for _, override := range account.ConfigOverrides {
+		key, _, _ := strings.Cut(override, "=")
+		key = strings.TrimSpace(key)
+		if key == "experimental_thread_store" || strings.HasPrefix(key, "experimental_thread_store.") {
+			continue
+		}
+		overrides = append(overrides, override)
+	}
+	overrides = append(overrides, managed...)
 	environment, providerView, err := prepareAccountEnvironment(configuration, desiredAppServer{
 		CodexHome: account.CodexHome, ConfigOverrides: overrides,
 		EnvironmentFiles: account.EnvironmentFiles, InheritEnv: account.InheritEnv,

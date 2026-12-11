@@ -108,3 +108,4 @@ Linux 与 WSL 使用 cgroup v2、BPF LSM、BTF、bpffs，以及 IPv4、IPv6 和 
 配置账号代理时，在线 Codex CLI 与 App Server 通过同一个账号网关回传历史。
 每个运行实例使用自己的短期凭据，退出后撤销。Node 按原来的网络配置连接 Mira Server。
 离线 Codex CLI 仍使用本地历史。Claude 的原生订阅模型别名由 Claude Code 解析。
+账号索引可以包含 App Server 上一次使用的存储配置。CLI 读取索引时会跳过这些存储项，并按本次在线或离线模式选择历史存储。
