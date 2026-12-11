@@ -3,6 +3,7 @@
 package accountegress
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -17,6 +18,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/cilium/ebpf"
 	"golang.org/x/net/dns/dnsmessage"
 )
 
@@ -24,6 +26,56 @@ func dnsReply(question dnsmessage.Question, ttl uint32) ([]byte, error) {
 	m := dnsmessage.Message{Header: dnsmessage.Header{Response: true}, Questions: []dnsmessage.Question{question}, Answers: []dnsmessage.Resource{{Header: dnsmessage.ResourceHeader{Name: question.Name, Type: dnsmessage.TypeA, Class: dnsmessage.ClassINET, TTL: ttl}, Body: &dnsmessage.AResource{A: [4]byte{192, 0, 2, 11}}}}}
 	return m.Pack()
 }
+func TestLinuxGuardBPFSpecAndEngineResolution(t *testing.T) {
+	spec, err := ebpf.LoadCollectionSpecFromReader(bytes.NewReader(guardObject))
+	if err != nil {
+		t.Fatalf("load embedded guard.bpf: %v", err)
+	}
+	if spec.Maps["engines"] == nil || spec.Maps["config"] == nil || spec.Maps["events"] == nil || spec.Maps["lost"] == nil || spec.Maps["resolvers"] == nil {
+		t.Fatalf("missing expected maps in guard.bpf: %v", spec.Maps)
+	}
+	if spec.Maps["images"] != nil {
+		t.Fatal("legacy tool-allowlist images map must not remain in guard.bpf")
+	}
+	for _, prog := range []string{"connect4", "connect6", "send4", "send6", "local_connect", "local_send", "family", "dns_answer"} {
+		if spec.Programs[prog] == nil {
+			t.Fatalf("missing BPF program %s", prog)
+		}
+	}
+	if guardPolicyDigest() == "" {
+		t.Fatal("empty guard policy digest")
+	}
+
+	dir := t.TempDir()
+	elfPath := filepath.Join(dir, "agy-1.5.25")
+	if err := os.WriteFile(elfPath, []byte("\x7fELFfixture"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	wrapper := filepath.Join(dir, "agy")
+	if err := os.WriteFile(wrapper, []byte("#!/bin/sh\n# pinned\nexport AGY_CLI_DISABLE_AUTO_UPDATE=true\nexec \"${0%/*}/agy-1.5.25\" \"$@\"\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	got, err := resolveLinuxEngineImage(wrapper)
+	if err != nil || got != elfPath {
+		t.Fatalf("resolveLinuxEngineImage(wrapper) = %q, %v; want %q", got, err, elfPath)
+	}
+	linkPath := filepath.Join(dir, "agy-link")
+	if err := os.Symlink(elfPath, linkPath); err != nil {
+		t.Fatal(err)
+	}
+	got, err = resolveLinuxEngineImage(linkPath)
+	if err != nil || got != elfPath {
+		t.Fatalf("resolveLinuxEngineImage(symlink) = %q, %v; want %q", got, err, elfPath)
+	}
+	badScript := filepath.Join(dir, "bad.sh")
+	if err := os.WriteFile(badScript, []byte("#!/bin/sh\necho hi\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := resolveLinuxEngineImage(badScript); !errors.Is(err, errGuardUnsupported) {
+		t.Fatalf("arbitrary script error = %v, want errGuardUnsupported", err)
+	}
+}
+
 func TestScopedDNSEvidence(t *testing.T) {
 	cache := dnsAnswers{}
 	at := time.Now()

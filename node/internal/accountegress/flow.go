@@ -240,7 +240,7 @@ func (r *flowRelay) forward(ctx context.Context, client net.Conn) {
 	}()
 	dial := net.Dialer{Timeout: 3 * time.Second}
 	addr := r.backend
-	if r.classifyPeer && r.toolBackend != "" && verifiedToolPeer(client) {
+	if r.classifyPeer && r.toolBackend != "" && verifiedToolPeer(client, r.logDir) {
 		rec.Role = "tool"
 		addr = r.toolBackend
 	}

@@ -23,6 +23,10 @@ import (
 )
 
 func winGuardID(value string) windows.GUID {
+	h := sha256.Sum256([]byte("mira-account-guard-v3/" + strings.ToLower(value)))
+	return windows.GUID{Data1: binary.BigEndian.Uint32(h[0:4]), Data2: binary.BigEndian.Uint16(h[4:6]), Data3: binary.BigEndian.Uint16(h[6:8]), Data4: [8]byte(h[8:16])}
+}
+func legacyV2GuardID(value string) windows.GUID {
 	h := sha256.Sum256([]byte("mira-account-guard-v2/" + strings.ToLower(value)))
 	return windows.GUID{Data1: binary.BigEndian.Uint32(h[0:4]), Data2: binary.BigEndian.Uint16(h[4:6]), Data3: binary.BigEndian.Uint16(h[6:8]), Data4: [8]byte(h[8:16])}
 }
@@ -30,7 +34,11 @@ func windowsBinding(root, id, user string, port int) string {
 	return fmt.Sprintf("%s/%s/%s/%d", brokerName(root), id, user, port)
 }
 func markerSID(binding string) string {
-	h := sha256.Sum256([]byte("Mira restricted egress SID/" + binding))
+	h := sha256.Sum256([]byte("Mira restricted egress SID v3/" + binding))
+	return fmt.Sprintf("S-1-5-21-%d-%d-%d-%d", binary.BigEndian.Uint32(h[:4]), binary.BigEndian.Uint32(h[4:8]), binary.BigEndian.Uint32(h[8:12]), binary.BigEndian.Uint32(h[12:16]))
+}
+func probeMarkerSID(binding string) string {
+	h := sha256.Sum256([]byte("Mira restricted egress probe SID v3/" + binding))
 	return fmt.Sprintf("S-1-5-21-%d-%d-%d-%d", binary.BigEndian.Uint32(h[:4]), binary.BigEndian.Uint32(h[4:8]), binary.BigEndian.Uint32(h[8:12]), binary.BigEndian.Uint32(h[12:16]))
 }
 
@@ -80,17 +88,71 @@ func windowsTools() []string {
 	return []string{filepath.Join(system, "cmd.exe"), filepath.Join(system, "curl.exe"), filepath.Join(system, "WindowsPowerShell", "v1.0", "powershell.exe"), filepath.Join(system, "OpenSSH", "ssh.exe"), filepath.Join(pf, "Git", "mingw64", "bin", "git.exe"), filepath.Join(pf, "Git", "cmd", "git.exe"), filepath.Join(pf, "PowerShell", "7", "pwsh.exe")}
 }
 
-// Each account owns a sublayer. The two descriptors differ only in the account
-// marker. An unrelated restricted token that fails both tests never hits the
-// block. An ordinary token that passes both receives a soft permit within this
-// sublayer, preserving block decisions from other providers.
+func isOrdinaryWindowsTool(path string) bool {
+	clean := filepath.Clean(path)
+	for _, tool := range windowsTools() {
+		if strings.EqualFold(clean, filepath.Clean(tool)) {
+			return true
+		}
+	}
+	return false
+}
+
+func validateWindowsExecutable(path string, allowTools bool) (string, error) {
+	if path == "" {
+		return "", errors.New("empty executable path")
+	}
+	clean := filepath.Clean(path)
+	if !filepath.IsAbs(clean) || strings.HasPrefix(clean, `\\`) {
+		return "", errors.New("executable path must be a local absolute path")
+	}
+	if resolved, err := filepath.EvalSymlinks(clean); err == nil && filepath.IsAbs(resolved) && !strings.HasPrefix(resolved, `\\`) {
+		clean = filepath.Clean(resolved)
+	}
+	info, err := os.Stat(clean)
+	if err != nil {
+		return "", err
+	}
+	if !info.Mode().IsRegular() {
+		return "", errors.New("executable path is not a regular file")
+	}
+	if !allowTools && isOrdinaryWindowsTool(clean) {
+		return "", errors.New("ordinary tool image cannot serve as a protected engine")
+	}
+	return clean, nil
+}
+
+func cleanupLegacyV2Rules(s *wf.Session, binding string) {
+	sub := wf.SublayerID(legacyV2GuardID(binding))
+	rules, err := s.Rules()
+	if err == nil {
+		for _, r := range rules {
+			if r.Sublayer == sub {
+				_ = s.DeleteRule(r.ID)
+			}
+		}
+	}
+	_ = s.DeleteSublayer(sub)
+}
+
+// Each account owns a sublayer. Only the bound engine executable(s) carrying
+// markerSID (and the guard probe executable carrying probeMarkerSID) are
+// blocked from direct connections; all other child tool processes run freely.
 func installAccountRules(s *wf.Session, binding, user string, port int, scope [](*wf.Match), persistent bool) (wf.SublayerID, []wf.RuleID, error) {
+	return installAccountEngineRules(s, binding, user, port, scope, nil, "", persistent)
+}
+
+func installAccountEngineRules(s *wf.Session, binding, user string, port int, scope [](*wf.Match), engines []string, probeExe string, persistent bool) (wf.SublayerID, []wf.RuleID, error) {
 	sub := wf.SublayerID(winGuardID(binding))
-	baseline, e := windows.SecurityDescriptorFromString("O:SYG:SYD:(A;;CC;;;" + user + ")")
+	unmarked, e := windows.SecurityDescriptorFromString("O:SYG:SYD:(D;;CC;;;" + markerSID(binding) + ")(D;;CC;;;" + probeMarkerSID(binding) + ")(A;;CC;;;" + user + ")")
 	if e != nil {
 		return sub, nil, e
 	}
-	unmarked, e := windows.SecurityDescriptorFromString("O:SYG:SYD:(D;;CC;;;" + markerSID(binding) + ")(A;;CC;;;" + user + ")")
+	notProbe, e := windows.SecurityDescriptorFromString("O:SYG:SYD:(D;;CC;;;" + probeMarkerSID(binding) + ")(A;;CC;;;" + user + ")")
+	if e != nil {
+		return sub, nil, e
+	}
+	notEngine, e := windows.SecurityDescriptorFromString("O:SYG:SYD:(D;;CC;;;" + markerSID(binding) + ")(A;;CC;;;" + user + ")")
 	if e != nil {
 		return sub, nil, e
 	}
@@ -117,32 +179,41 @@ func installAccountRules(s *wf.Session, binding, user string, port int, scope []
 		if e = add("other processes", layer, 100, wf.ActionPermit, equal(wf.FieldALEUserID, unmarked)); e != nil {
 			return sub, ids, e
 		}
-		if len(scope) == 0 {
-			for _, path := range windowsTools() {
-				if _, e := os.Stat(path); e != nil {
-					continue
-				}
-				app, e := wf.AppID(path)
-				if e != nil {
-					return sub, ids, e
-				}
-				if e = add("tool "+filepath.Base(path)+" "+fmt.Sprintf("%x", winGuardID(path).Data1), layer, 90, wf.ActionPermit, equal(wf.FieldALEAppID, app)); e != nil {
-					return sub, ids, e
-				}
-			}
-		}
 		if layer == wf.LayerALEAuthConnectV4 {
 			if e = add("bound gateway", layer, 80, wf.ActionPermit, equal(wf.FieldIPRemoteAddress, netip.MustParseAddr("127.0.0.1")), equal(wf.FieldIPRemotePort, uint16(port)), equal(wf.FieldIPProtocol, uint8(6))); e != nil {
 				return sub, ids, e
 			}
 		}
-		if e = add("deny direct", layer, 10, wf.ActionBlock, equal(wf.FieldALEUserID, baseline)); e != nil {
-			return sub, ids, e
+		if len(scope) > 0 {
+			if e = add("deny direct", layer, 10, wf.ActionBlock, equal(wf.FieldALEUserID, notProbe)); e != nil {
+				return sub, ids, e
+			}
+		} else {
+			for _, enginePath := range engines {
+				app, err := wf.AppID(enginePath)
+				if err != nil {
+					return sub, ids, err
+				}
+				tag := fmt.Sprintf("deny engine %x", winGuardID(enginePath).Data1)
+				if e = add(tag, layer, 10, wf.ActionBlock, equal(wf.FieldALEUserID, notProbe), equal(wf.FieldALEAppID, app)); e != nil {
+					return sub, ids, e
+				}
+			}
+		}
+		if probeExe != "" {
+			app, err := wf.AppID(probeExe)
+			if err != nil {
+				return sub, ids, err
+			}
+			tag := fmt.Sprintf("deny probe %x", winGuardID(probeExe).Data1)
+			if e = add(tag, layer, 10, wf.ActionBlock, equal(wf.FieldALEUserID, notEngine), equal(wf.FieldALEAppID, app)); e != nil {
+				return sub, ids, e
+			}
 		}
 	}
 	return sub, ids, nil
 }
-func prepareBrokerGuard(c net.Conn, root, id string, port int) error {
+func prepareBrokerGuard(c net.Conn, root, id string, port int, engines []string, probeExe string) error {
 	fd, ok := c.(interface{ Fd() uintptr })
 	if !ok {
 		return errors.New("cannot identify gateway client")
@@ -165,13 +236,36 @@ func prepareBrokerGuard(c net.Conn, root, id string, port int) error {
 	if e != nil {
 		return e
 	}
-	e = prepareWindows(root, id, u.User.Sid.String(), port)
+	if probeExe == "" {
+		var name [32768]uint16
+		length := uint32(len(name))
+		if windows.QueryFullProcessImageName(h, 0, &name[0], &length) == nil {
+			probeExe = windows.UTF16ToString(name[:length])
+		}
+	}
+	var validEngines []string
+	for _, engine := range engines {
+		clean, err := validateWindowsExecutable(engine, false)
+		if err != nil {
+			return err
+		}
+		validEngines = append(validEngines, clean)
+	}
+	validProbe := ""
+	if probeExe != "" {
+		clean, err := validateWindowsExecutable(probeExe, true)
+		if err != nil {
+			return err
+		}
+		validProbe = clean
+	}
+	e = prepareWindows(root, id, u.User.Sid.String(), port, validEngines, validProbe)
 	if errors.Is(e, errGuardPermission) {
 		return nil
 	} // The actual launch applies the selected fallback policy.
 	return e
 }
-func prepareWindows(root, id, user string, port int) error {
+func prepareWindows(root, id, user string, port int, engines []string, probeExe string) error {
 	if !windows.GetCurrentProcessToken().IsElevated() {
 		return errGuardPermission
 	}
@@ -183,18 +277,62 @@ func prepareWindows(root, id, user string, port int) error {
 		return e
 	}
 	defer s.Close()
-	_, _, e = installAccountRules(s, windowsBinding(root, id, user, port), user, port, nil, true)
+	binding := windowsBinding(root, id, user, port)
+	cleanupLegacyV2Rules(s, binding)
+	_, _, e = installAccountEngineRules(s, binding, user, port, nil, engines, probeExe, true)
 	if e != nil {
 		return e
+	}
+	if len(engines) > 0 {
+		_ = recordAccountEngines(filepath.Join(root, id), engines...)
 	}
 	return writeAtomic(filepath.Join(root, id, fmt.Sprintf("guard-user-%x.sid", sha256.Sum256([]byte(user)))), []byte(user), 0600)
 }
 func usePreparedPort(root, id string) bool { return false }
 
 func bindPlatform(root, id string, port int, cmd *exec.Cmd, companions []string, foreground bool) (func(), error) {
-	for _, tool := range windowsTools() {
-		if strings.EqualFold(tool, cmd.Path) {
-			return nil, errors.New("ordinary tool image cannot serve as a protected engine")
+	resolvedCmd := cmd.Path
+	if !filepath.IsAbs(resolvedCmd) {
+		if found, err := exec.LookPath(resolvedCmd); err == nil {
+			resolvedCmd = found
+		}
+	}
+	cmdImage, err := validateWindowsExecutable(resolvedCmd, false)
+	if err != nil {
+		return nil, err
+	}
+	exe, e := os.Executable()
+	if e != nil {
+		return nil, e
+	}
+	probeExe, err := validateWindowsExecutable(exe, true)
+	if err != nil {
+		return nil, err
+	}
+	var companionImages []string
+	for _, comp := range companions {
+		if comp == "" {
+			continue
+		}
+		resolvedComp := comp
+		if !filepath.IsAbs(resolvedComp) {
+			if found, err := exec.LookPath(resolvedComp); err == nil {
+				resolvedComp = found
+			}
+		}
+		clean, err := validateWindowsExecutable(resolvedComp, false)
+		if err != nil {
+			return nil, err
+		}
+		companionImages = append(companionImages, clean)
+	}
+	isProbeCmd := len(cmd.Args) >= 2 && cmd.Args[1] == "egress-guard-probe"
+	var targets []string
+	if !isProbeCmd {
+		if len(companionImages) > 0 {
+			targets = companionImages
+		} else {
+			targets = []string{cmdImage}
 		}
 	}
 	if cmd.SysProcAttr == nil {
@@ -212,30 +350,45 @@ func bindPlatform(root, id string, port int, cmd *exec.Cmd, companions []string,
 		return nil, e
 	}
 	user := u.User.Sid.String()
-	setup := prepareWindows(root, id, user, port)
+	binding := windowsBinding(root, id, user, port)
+	setup := prepareWindows(root, id, user, port, targets, probeExe)
+	if errors.Is(setup, errGuardPermission) {
+		if regErr := registerBrokerEngines(root, id, targets, probeExe); regErr == nil {
+			setup = nil
+		} else if !brokerAbsent(regErr) {
+			setup = regErr
+		}
+	}
 	if setup != nil && !errors.Is(setup, errGuardPermission) {
 		return nil, setup
 	}
-	token, e := restrictNetworkToken(base, markerSID(windowsBinding(root, id, user, port)))
-	if e != nil {
-		return nil, e
+	if len(targets) > 0 {
+		_ = recordAccountEngines(filepath.Join(root, id), targets...)
 	}
-	exe, e := os.Executable()
+	probeToken, e := restrictNetworkToken(base, probeMarkerSID(binding))
 	if e != nil {
-		token.Close()
 		return nil, e
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 4*time.Second)
 	defer cancel()
 	probe := exec.CommandContext(ctx, exe, "egress-guard-probe", strconv.Itoa(port))
-	probe.SysProcAttr = &syscall.SysProcAttr{Token: syscall.Token(token), HideWindow: true}
+	probe.SysProcAttr = &syscall.SysProcAttr{Token: syscall.Token(probeToken), HideWindow: true}
 	if e = probe.Run(); e != nil {
-		token.Close()
+		probeToken.Close()
 		manifest := filepath.Join(root, id, fmt.Sprintf("guard-user-%x.sid", sha256.Sum256([]byte(user))))
 		if _, statErr := os.Stat(manifest); errors.Is(setup, errGuardPermission) && os.IsNotExist(statErr) {
 			return nil, errGuardPermission
 		}
 		return nil, fmt.Errorf("live Windows guard check failed: %w", e)
+	}
+	if isProbeCmd {
+		cmd.SysProcAttr.Token = syscall.Token(probeToken)
+		return func() { probeToken.Close() }, nil
+	}
+	probeToken.Close()
+	token, e := restrictNetworkToken(base, markerSID(binding))
+	if e != nil {
+		return nil, e
 	}
 	cmd.SysProcAttr.Token = syscall.Token(token)
 	return func() { token.Close() }, nil

@@ -12,9 +12,14 @@ import (
 	"strings"
 )
 
-// Probe only a local TCP endpoint. If the OS hides the socket owner or the
-// caller exits, leave the connection on the account upstream.
-func verifiedToolPeer(client net.Conn) bool {
+// Probe only a local TCP endpoint. If the account has recorded its protected
+// engine binaries, any other local executable is classified as a tool; if the
+// OS hides the socket owner, no engine is registered yet, or the caller exits,
+// leave the connection on the account upstream.
+func verifiedToolPeer(client net.Conn, accountDir string) bool {
+	if len(loadAccountEngines(accountDir)) == 0 {
+		return false
+	}
 	remote, ok := client.RemoteAddr().(*net.TCPAddr)
 	if !ok || !remote.IP.IsLoopback() {
 		return false
@@ -51,23 +56,27 @@ func verifiedToolPeer(client net.Conn) bool {
 			continue
 		}
 		path := filepath.Join("/proc", entry.Name())
-		image, err := os.Readlink(filepath.Join(path, "exe"))
-		if err != nil {
-			continue
-		}
-		if !isKnownTool(image) {
-			continue
-		}
 		fds, err := os.ReadDir(filepath.Join(path, "fd"))
 		if err != nil {
 			continue
 		}
+		owns := false
 		for _, fd := range fds {
 			target, _ := os.Readlink(filepath.Join(path, "fd", fd.Name()))
 			if target == inode {
-				return true
+				owns = true
+				break
 			}
 		}
+		if !owns {
+			continue
+		}
+		image, err := os.Readlink(filepath.Join(path, "exe"))
+		if err != nil {
+			return false
+		}
+		known, match := isRegisteredEngine(accountDir, image)
+		return known && !match
 	}
 	return false
 }

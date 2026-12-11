@@ -263,7 +263,7 @@ func processMarker(h windows.Handle, markers map[string]bool) bool {
 	}
 	return false
 }
-func dnsProcesses(markers map[string]bool) (map[uint32]tracedProcess, error) {
+func dnsProcesses(accountDir string, markers map[string]bool) (map[uint32]tracedProcess, error) {
 	snap, e := windows.CreateToolhelp32Snapshot(windows.TH32CS_SNAPPROCESS, 0)
 	if e != nil {
 		return nil, e
@@ -288,15 +288,9 @@ func dnsProcesses(markers map[string]bool) (map[uint32]tracedProcess, error) {
 			continue
 		}
 		path := windows.UTF16ToString(exe[:l])
-		ordinary := false
-		for _, tool := range windowsTools() {
-			if strings.EqualFold(path, tool) {
-				ordinary = true
-				break
-			}
-		}
+		known, match := isRegisteredEngine(accountDir, path)
 		var born, x, y, z windows.Filetime
-		if ordinary || windows.GetProcessTimes(h, &born, &x, &y, &z) != nil {
+		if (known && !match) || windows.GetProcessTimes(h, &born, &x, &y, &z) != nil {
 			windows.CloseHandle(h)
 			continue
 		}
@@ -351,7 +345,7 @@ func watchDNS(ctx context.Context, root, id string, port int) {
 			if len(markers) == 0 {
 				continue
 			}
-			owners, e := dnsProcesses(markers)
+			owners, e := dnsProcesses(dir, markers)
 			if e != nil {
 				gap()
 				return

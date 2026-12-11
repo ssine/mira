@@ -1,6 +1,9 @@
 // SPDX-License-Identifier: Dual BSD/GPL
 // Programs attach only to a dedicated account cgroup. The socket-family LSM
 // hook first checks the cgroup ID before reading any process metadata.
+// Only registered engine binaries (and root-only host/probe wrappers) are
+// enforced; all other tool subprocesses get normal network access, with
+// connections to the account gateway redirected to the tool listener.
 #include <linux/bpf.h>
 #define SEC(s) __attribute__((section(s), used))
 #define CORE __attribute__((preserve_access_index))
@@ -77,7 +80,7 @@ struct {
   int (*max_entries)[64];
   struct key *key;
   u32 *value;
-} images SEC(".maps");
+} engines SEC(".maps");
 struct {
   int (*type)[BPF_MAP_TYPE_HASH];
   int (*max_entries)[16];
@@ -142,26 +145,37 @@ static __always_inline struct cfg *policy(void) {
   u32 k = 0;
   return lookup(&config, &k);
 }
-// Only recognized tool images get normal network access. An engine under a
-// shell and an unknown helper both retain the bound account policy.
-static __always_inline int tool(struct cfg *c) {
-  if (!c)
-    return 0;
-  struct task_struct *t = current()->group_leader;
+// Enforce only the bound engine executable itself (value 1) and root-only
+// host/probe wrappers whose parent sits outside this cgroup (value 2).
+// All other subprocesses and tool invocations run with normal network access.
+static __always_inline int is_cgroup_root(struct task_struct *t, struct cfg *c) {
   struct task_struct *parent = t->real_parent;
   if (!parent || !parent->cgroups || !parent->cgroups->dfl_cgrp ||
-      !parent->cgroups->dfl_cgrp->kn ||
-      parent->cgroups->dfl_cgrp->kn->id != c->cgid)
-    return 0;
+      !parent->cgroups->dfl_cgrp->kn)
+    return 1;
+  return parent->cgroups->dfl_cgrp->kn->id != c->cgid;
+}
+static __always_inline int enforced(struct cfg *c) {
+  if (!c)
+    return 1;
+  struct task_struct *t = current()->group_leader;
+  if (!t)
+    return 1;
   struct mm_struct *m = t->mm;
   if (!m || !m->exe_file)
-    return 0;
+    return 1;
   struct dentry *d = m->exe_file->f_path.dentry;
   if (!d || !d->d_inode || !d->d_inode->i_sb)
-    return 0;
+    return 1;
   struct key k = {.ino = d->d_inode->i_ino, .dev = d->d_inode->i_sb->s_dev};
-  u32 *r = lookup(&images, &k);
-  return r && *r == 1;
+  u32 *r = lookup(&engines, &k);
+  if (!r)
+    return 0;
+  if (*r == 1)
+    return 1;
+  if (*r == 2)
+    return is_cgroup_root(t, c);
+  return 0;
 }
 static __always_inline int check(struct bpf_sock_addr *a, int v6) {
   struct cfg *c = policy();
@@ -172,7 +186,7 @@ static __always_inline int check(struct bpf_sock_addr *a, int v6) {
     __builtin_memcpy(addr.words, a->user_ip6, 16);
   else
     addr.words[0] = a->user_ip4;
-  if (tool(c)) {
+  if (!enforced(c)) {
     if (!v6 && a->protocol == 6 &&
         a->user_ip4 == __builtin_bswap32(0x7f000001) && a->user_port == c->port)
       a->user_ip4 = __builtin_bswap32(0x7f000002);
@@ -208,10 +222,10 @@ SEC("cgroup/sendmsg6") int send6(struct bpf_sock_addr *a) {
   return check(a, 1);
 }
 SEC("cgroup/connect_unix") int local_connect(struct bpf_sock_addr *a) {
-  return tool(policy()) ? 1 : audit(1, 0, 0, 0);
+  return enforced(policy()) ? audit(1, 0, 0, 0) : 1;
 }
 SEC("cgroup/sendmsg_unix") int local_send(struct bpf_sock_addr *a) {
-  return tool(policy()) ? 1 : audit(1, 0, 0, 0);
+  return enforced(policy()) ? audit(1, 0, 0, 0) : 1;
 }
 static __always_inline long denied(void) {
   long v;
@@ -228,7 +242,7 @@ SEC("lsm/socket_create") long family(u64 *args) {
     return previous;
   }
   struct cfg *c = policy();
-  if (!c || cgid() != c->cgid || tool(c))
+  if (!c || cgid() != c->cgid || !enforced(c))
     return 0;
   int f = args[0], t = args[1] & 15, p = args[2];
   if (f == 1 && (t == 1 || t == 5))

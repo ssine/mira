@@ -139,7 +139,7 @@ func GuardSetupCommand(args []string) error {
 		configured := e == nil
 		a, e := readAdmission(*root, id)
 		if e == nil {
-			if configured && a.Port == port {
+			if configured && a.Port == port && a.Policy == guardPolicyDigest() {
 				var st unix.Stat_t
 				if unix.Stat(a.Group, &st) == nil && st.Ino == a.Inode {
 					continue

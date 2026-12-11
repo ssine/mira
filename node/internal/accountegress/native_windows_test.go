@@ -111,11 +111,19 @@ func TestWindowsServiceAndInteractiveRuntime(t *testing.T) {
 		t.Fatal(e)
 	}
 	defer f.Close()
-	_, _, e = installAccountRules(f, windowsBinding(m.root, id, sid, port), sid, port, nil, false)
+	var engineMap map[string]string
+	if e := json.Unmarshal([]byte(os.Getenv("MIRA_TEST_WINDOWS_ENGINES")), &engineMap); e != nil {
+		t.Fatal(e)
+	}
+	enginePaths := make([]string, 0, len(engineMap))
+	for _, p := range engineMap {
+		enginePaths = append(enginePaths, p)
+	}
+	path, _ := os.Executable()
+	_, _, e = installAccountEngineRules(f, windowsBinding(m.root, id, sid, port), sid, port, nil, enginePaths, path, false)
 	if e != nil {
 		t.Fatal(e)
 	}
-	path, _ := os.Executable()
 	t.Setenv("GO_WANT_EGRESS_HELPER", "1")
 	m.binary = path
 	m.checkHealth = func(ctx context.Context, c storedConfig) error {

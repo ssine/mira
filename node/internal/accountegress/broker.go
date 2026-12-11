@@ -33,6 +33,11 @@ type brokerReply struct {
 	Error      string
 }
 
+type brokerGuardRequest struct {
+	Engines []string `json:"engines,omitempty"`
+	Probe   string   `json:"probe,omitempty"`
+}
+
 func brokerMAC(key []byte, role string, parts ...[]byte) []byte {
 	m := hmac.New(sha256.New, key)
 	io.WriteString(m, role)
@@ -108,10 +113,42 @@ func (m *Manager) serveLease(c net.Conn, key []byte) {
 	}
 	id := string(request[:36])
 	storeLease := hmac.Equal(request[68:], brokerMAC(key, "codex-store", nonce[:], request[:68]))
-	if !accountIDPattern.MatchString(id) || !storeLease && !hmac.Equal(request[68:], brokerMAC(key, "lease", nonce[:], request[:68])) {
+	guardRegs := hmac.Equal(request[68:], brokerMAC(key, "guard-engines", nonce[:], request[:68]))
+	if !accountIDPattern.MatchString(id) || (!storeLease && !guardRegs && !hmac.Equal(request[68:], brokerMAC(key, "lease", nonce[:], request[:68]))) {
 		return
 	}
 	reply := brokerReply{}
+	if guardRegs {
+		var size uint16
+		if binary.Read(c, binary.BigEndian, &size) != nil || size == 0 || size > 4096 {
+			return
+		}
+		data := make([]byte, int(size)+32)
+		if _, err := io.ReadFull(c, data); err != nil || !hmac.Equal(data[size:], brokerMAC(key, "guard-fields", nonce[:], request[:68], data[:size])) {
+			return
+		}
+		var req brokerGuardRequest
+		if json.Unmarshal(data[:size], &req) != nil {
+			return
+		}
+		stored, err := readStored(filepath.Join(m.root, id, "config.json"))
+		if err != nil {
+			reply.Error = "account gateway unavailable"
+		} else if m.preparePeer != nil {
+			if e := m.preparePeer(c, m.root, id, stored.ListenPort, req.Engines, req.Probe); e != nil {
+				reply.Error = "local gateway guard preparation failed"
+			}
+		}
+		if len(reply.Error) > 512 {
+			reply.Error = "local gateway guard preparation failed"
+		}
+		out, _ := json.Marshal(reply)
+		buf := binary.BigEndian.AppendUint16(nil, uint16(len(out)))
+		buf = append(buf, out...)
+		buf = append(buf, brokerMAC(key, "reply", nonce[:], request[:68], out)...)
+		_, _ = c.Write(buf)
+		return
+	}
 	var binding *StoreBinding
 	if storeLease {
 		var size uint16
@@ -147,7 +184,7 @@ func (m *Manager) serveLease(c net.Conn, key []byte) {
 			}
 			reply.Port = uint16(port)
 			if m.preparePeer != nil {
-				if e = m.preparePeer(c, m.root, id, int(port)); e != nil {
+				if e = m.preparePeer(c, m.root, id, int(port), nil, ""); e != nil {
 					reply.Port = 0
 					reply.Error = "local gateway guard preparation failed"
 				}
@@ -249,6 +286,59 @@ func (m *Manager) borrow(id string, config storedConfig, store *StoreBinding) (m
 		env["MIRA_NODE_TOKEN"] = reply.StoreToken
 	}
 	return env, func() { c.Close() }, true, nil
+}
+
+func registerBrokerEngines(root, id string, engines []string, probe string) error {
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	c, err := dialBroker(ctx, root)
+	if err != nil {
+		return err
+	}
+	defer c.Close()
+	c.SetDeadline(time.Now().Add(brokerTimeout))
+	key, err := os.ReadFile(filepath.Join(root, brokerKeyFile))
+	if err != nil || len(key) != 32 {
+		return errors.New("cannot authenticate local gateway broker")
+	}
+	var nonce [32]byte
+	if _, err = io.ReadFull(c, nonce[:]); err != nil {
+		return err
+	}
+	var clientNonce [32]byte
+	rand.Read(clientNonce[:])
+	request := append([]byte(id), clientNonce[:]...)
+	proof := brokerMAC(key, "guard-engines", nonce[:], request)
+	data, err := json.Marshal(brokerGuardRequest{Engines: engines, Probe: probe})
+	if err != nil || len(data) > 4096 {
+		return errors.New("invalid guard registration")
+	}
+	frame := append(append([]byte(nil), request...), proof...)
+	frame = binary.BigEndian.AppendUint16(frame, uint16(len(data)))
+	frame = append(frame, data...)
+	frame = append(frame, brokerMAC(key, "guard-fields", nonce[:], request, data)...)
+	if _, err = c.Write(frame); err != nil {
+		return err
+	}
+	var size uint16
+	if err = binary.Read(c, binary.BigEndian, &size); err != nil || size == 0 || size > 1024 {
+		return errors.New("invalid local gateway reply")
+	}
+	resp := make([]byte, int(size)+32)
+	if _, err = io.ReadFull(c, resp); err != nil {
+		return err
+	}
+	if !hmac.Equal(resp[size:], brokerMAC(key, "reply", nonce[:], request, resp[:size])) {
+		return errors.New("invalid local gateway authenticator")
+	}
+	var reply brokerReply
+	if err = json.Unmarshal(resp[:size], &reply); err != nil {
+		return err
+	}
+	if reply.Error != "" {
+		return errors.New(reply.Error)
+	}
+	return nil
 }
 
 func brokerName(root string) string {

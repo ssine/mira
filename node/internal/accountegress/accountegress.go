@@ -216,7 +216,7 @@ type entry struct {
 type Manager struct {
 	stores                         storeRelay
 	storeEndpoint, storeCredential string
-	preparePeer                    func(net.Conn, string, string, int) error
+	preparePeer                    func(net.Conn, string, string, int, []string, string) error
 	upstreams                      map[Spec]*upstream
 	idleTimeout                    time.Duration
 	changing                       map[string]bool

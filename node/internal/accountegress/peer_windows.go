@@ -3,7 +3,6 @@ package accountegress
 import (
 	"net"
 	"path/filepath"
-	"strings"
 	"unsafe"
 
 	"golang.org/x/sys/windows"
@@ -11,7 +10,10 @@ import (
 
 var tcpOwners = windows.NewLazySystemDLL("iphlpapi.dll").NewProc("GetExtendedTcpTable")
 
-func verifiedToolPeer(c net.Conn) bool {
+func verifiedToolPeer(c net.Conn, accountDir string) bool {
+	if len(loadAccountEngines(accountDir)) == 0 {
+		return false
+	}
 	remote, ok := c.RemoteAddr().(*net.TCPAddr)
 	if !ok || !remote.IP.IsLoopback() {
 		return false
@@ -51,12 +53,8 @@ func verifiedToolPeer(c net.Conn) bool {
 			return false
 		}
 		exe := filepath.Clean(windows.UTF16ToString(name[:length]))
-		for _, path := range windowsTools() {
-			if strings.EqualFold(exe, path) {
-				return true
-			}
-		}
-		return false
+		known, match := isRegisteredEngine(accountDir, exe)
+		return known && !match
 	}
 	return false
 }

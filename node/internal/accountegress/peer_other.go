@@ -4,4 +4,4 @@ package accountegress
 
 import "net"
 
-func verifiedToolPeer(net.Conn) bool { return false }
+func verifiedToolPeer(net.Conn, string) bool { return false }

@@ -25,4 +25,4 @@ func brokerAbsent(err error) bool {
 	return errors.Is(err, os.ErrNotExist) || errors.Is(err, syscall.ECONNREFUSED)
 }
 
-func prepareBrokerGuard(net.Conn, string, string, int) error { return nil }
+func prepareBrokerGuard(net.Conn, string, string, int, []string, string) error { return nil }
