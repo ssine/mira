@@ -126,8 +126,8 @@ func (service *Service) DesiredAccounts(ctx context.Context, nodeID string) ([]m
 
 // launcherLabels returns only the fields needed for offline account selection.
 func (service *Service) launcherLabels(ctx context.Context, nodeID string) (claude, agy []map[string]any, err error) {
-	rows, err := service.db.Query(ctx, `(SELECT 'claude', node_account_id::text, name, enabled FROM mira_claude_accounts WHERE node_id = $1::uuid ORDER BY node_account_id LIMIT 256)
- UNION ALL (SELECT 'antigravity', node_account_id::text, name, enabled FROM mira_agy_accounts WHERE node_id = $1::uuid ORDER BY node_account_id LIMIT 256) ORDER BY 1,2`, nodeID)
+	rows, err := service.db.Query(ctx, `(SELECT 'claude', node_account_id::text, name, enabled FROM mira_claude_accounts WHERE node_id = $1::uuid AND deleted_at IS NULL ORDER BY node_account_id LIMIT 256)
+ UNION ALL (SELECT 'antigravity', node_account_id::text, name, enabled FROM mira_agy_accounts WHERE node_id = $1::uuid AND deleted_at IS NULL ORDER BY node_account_id LIMIT 256) ORDER BY 1,2`, nodeID)
 	if err != nil {
 		return nil, nil, fmt.Errorf("list launcher labels: %w", err)
 	}

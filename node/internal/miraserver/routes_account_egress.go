@@ -43,11 +43,15 @@ func (server *Server) routeAccountEgress(ctx context.Context, response http.Resp
 		return true, foundation.WriteErrorJSON(response, http.StatusNotFound, "account not found", "not_found")
 	}
 	var nodeID string
-	query := `SELECT node_id::text FROM ` + table + ` WHERE node_account_id=$1`
-	if err := server.pool.QueryRow(ctx, query, accountID).Scan(&nodeID); err == pgx.ErrNoRows {
+	var deleted bool
+	query := `SELECT node_id::text, deleted_at IS NOT NULL FROM ` + table + ` WHERE node_account_id=$1`
+	if err := server.pool.QueryRow(ctx, query, accountID).Scan(&nodeID, &deleted); err == pgx.ErrNoRows {
 		return true, foundation.WriteErrorJSON(response, http.StatusNotFound, "account not found", "not_found")
 	} else if err != nil {
 		return true, err
+	}
+	if deleted && request.Method == http.MethodPost {
+		return true, foundation.WriteErrorJSON(response, http.StatusConflict, "cannot configure egress for a deleted account", "account_deleted")
 	}
 	node, err := server.nodes.Get(ctx, nodeID, false)
 	if err != nil {

@@ -407,7 +407,7 @@ func (server *Server) samplePlanUsage(ctx context.Context, provider planProvider
    WHERE s.node_account_id=a.node_account_id`+generation+`
    ORDER BY s.sampled_at DESC LIMIT 1
  ) latest ON true
- WHERE a.auth_type=$1 AND a.configured AND a.enabled AND n.approval_status='approved'
+ WHERE a.auth_type=$1 AND a.configured AND a.enabled AND a.deleted_at IS NULL AND n.approval_status='approved'
  AND n.capabilities->>$2='true' AND n.last_seen_at>now()-interval '15 seconds'
  AND (n.channel_status->>'connected')::boolean IS TRUE
  AND (

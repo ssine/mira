@@ -6,6 +6,8 @@ Mira 把 Windows、WSL、Linux、NAS 和 Android 组织成一个由用户批准�
 顺序和热历史；可选的对象存储只保存不可变、按哈希校验的冷历史正文（见
 [冷历史](docs/cold-history.md)）。
 
+1.0.173 为 Claude Code 与 Antigravity 账号补齐软删除能力（schema 61，增量新增 `mira_claude_accounts.deleted_at` 与 `mira_agy_accounts.deleted_at`，与 Codex 账号软删除保持一致）：停用后可通过管理界面或 `DELETE /v1/{claude,antigravity}/accounts/:id` 删除账号，在完整保留历史对话、轮次和归属的同时从账号列表、侧边栏、下拉选择器与离线启动标签中隐藏，并停止用量轮询与新会话使用。升级 Server 并刷新页面生效。
+
 1.0.172 新增多 Agent 同发与并排对比功能（schema 60，仅增量新增 `mira_conversation_batches` 与 `mira_agent_presets` 两张表，完全复用现有 Codex / Claude Code / Antigravity 普通对话）：新对话工具栏提供 `＋ 多发`（`Alt+Shift+N`）托盘，可自定义 2–6 个跨节点/引擎/账号/模型/思考档位/Fast 目标、保存复用预设并共享附件；同批会话顶部显示轻量切换栏（`Alt+1..6`）并可切换至并排对比视图（`?compare=1`），支持 `完整过程 / 仅看结论`、列内问答与部分失败单独重试、勾选追问广播及侧边栏相邻分组连线；同时包含 Linux 出站拦截容忍缺失旧版 engines BPF pin 的修复。升级 Server 并刷新页面生效。
 
 1.0.171 将文件预览的文本可读性识别从固定后缀白名单改为基于内容字节流解码探测：支持 UTF-8（含 BOM）、UTF-16LE/BE 与 GB18030/GBK，兼容跨 128 KiB 分块边界的多字节字符与流式截断检测，同时准确拦截含 NUL 或密集控制字符的二进制文件（含无后缀可执行文件）；设备文件面板同步复用同一解码逻辑。升级 Server 并刷新页面生效（无数据库迁移）。
@@ -315,13 +317,13 @@ Supervisor 和 Web 已合并进同一个原生 Mira 镜像，运行时不需要 
 Linux（也适用于 WSL，支持 amd64/arm64）：
 
 ```sh
-curl -fsSL https://raw.githubusercontent.com/ssine/mira/main/scripts/install.sh | sh -s -- --role node --server https://mira.example.com --version 1.0.172
+curl -fsSL https://raw.githubusercontent.com/ssine/mira/main/scripts/install.sh | sh -s -- --role node --server https://mira.example.com --version 1.0.173
 ```
 
 Windows x64（在管理员 PowerShell 中运行）：
 
 ```powershell
-powershell.exe -NoProfile -ExecutionPolicy Bypass -Command "& ([scriptblock]::Create((irm 'https://raw.githubusercontent.com/ssine/mira/main/scripts/install.ps1'))) -Role node -Server 'https://mira.example.com' -Version '1.0.172'"
+powershell.exe -NoProfile -ExecutionPolicy Bypass -Command "& ([scriptblock]::Create((irm 'https://raw.githubusercontent.com/ssine/mira/main/scripts/install.ps1'))) -Role node -Server 'https://mira.example.com' -Version '1.0.173'"
 ```
 
 命令会下载并校验指定 Release、安装并启动 Node，然后向 Server 提交注册申请。显式版本可以避免查询

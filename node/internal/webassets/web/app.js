@@ -990,9 +990,10 @@ function refreshAccountChoices(preferred) {
   const engine = agent.threadId ? engineOf(agent.threadId) : null;
   const previous = preferred ?? agent.accountSelections.get(node?.nodeId) ?? "";
   const codex = (node?.capabilities?.appServer ? node.codexAccounts?.length ? node.codexAccounts : node.capabilities?.codexAccountsV1 ? [] : [{ name: "默认账号", nodeAccountId: "", enabled: true, isDefault: true }] : []).filter(a => !a.deletedAt);
-  const claude = node?.capabilities?.claudeRuntimeV1 ? (node.claudeAccounts || []) : [];
+  const claude = (node?.capabilities?.claudeRuntimeV1 ? (node.claudeAccounts || []) : []).filter(a => !a.deletedAt);
+  const agy = (node?.antigravityAccounts || []).filter(a => !a.deletedAt);
   for (const select of [$("#conversationAccount"), $("#agentRuntimeAccount"), $("#conversationDetailsAccount")]) {
-    const accounts = select.id === "agentRuntimeAccount" ? codex : [...codex, ...claude, ...(node?.antigravityAccounts || [])].filter(a => !engine || (a.engine || "codex") === engine);
+    const accounts = select.id === "agentRuntimeAccount" ? codex : [...codex, ...claude, ...agy].filter(a => !engine || (a.engine || "codex") === engine);
     select.replaceChildren(...accounts.map(account => {
       const option = new Option(`${engineLabel(account.engine)} · ${account.name}`, account.nodeAccountId);
       option.disabled = !account.enabled || isNativeEngine(account.engine) && !account.configured; return option;
@@ -2058,7 +2059,8 @@ function renderNodes(nodes) {
         const refreshModels = actionButton("刷新模型", "refresh-models", node.nodeId, "secondary");
         refreshModels.disabled = node.status !== "online";
         refreshModels.title = node.status === "online" ? "刷新此节点的 Codex 模型目录" : "节点离线，无法刷新模型";
-        actions.append(refreshModels, actionButton(`账号 (${(node.codexAccounts?.length ?? 1) + (node.claudeAccounts?.length ?? 0)})`, "accounts", node.nodeId, "secondary"));
+        const accountCount = [...(node.codexAccounts ?? []), ...(node.claudeAccounts ?? []), ...(node.antigravityAccounts ?? [])].filter(a => !a.deletedAt).length;
+        actions.append(refreshModels, actionButton(`账号 (${node.codexAccounts ? accountCount : 1})`, "accounts", node.nodeId, "secondary"));
       }
       actions.append(actionButton("撤销设备", "revoke", node.nodeId, "danger"));
     }

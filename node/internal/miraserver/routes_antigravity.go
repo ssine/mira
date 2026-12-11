@@ -235,7 +235,7 @@ func (s *Server) agyAccountReady(ctx context.Context, q agyQuery, node, id strin
 		return claudeError(400, "Choose an Antigravity Node and account")
 	}
 	var ok bool
-	err := q.QueryRow(ctx, `SELECT enabled AND configured FROM mira_agy_accounts WHERE node_account_id=$1 AND node_id=$2 FOR SHARE`, id, node).Scan(&ok)
+	err := q.QueryRow(ctx, `SELECT enabled AND configured AND deleted_at IS NULL FROM mira_agy_accounts WHERE node_account_id=$1 AND node_id=$2 FOR SHARE`, id, node).Scan(&ok)
 	if errors.Is(err, pgx.ErrNoRows) || err == nil && !ok {
 		return claudeError(409, "Antigravity account unavailable on this Node")
 	}

@@ -7,6 +7,7 @@ export function accountNode(node, bindingId = "") {
   if (!node) return null;
   if (bindingId === "claude-default") return { ...node, engine: "claude", nodeAccountId: "", accountName: "Node 默认配置", reportedAppServer: { status: "ready" } };
   const claude = [...(node.claudeAccounts || []), ...(node.antigravityAccounts || [])].find(a => a.nodeAccountId === bindingId);
+  if (claude?.deletedAt) return null;
   if (claude) return { ...node, engine: claude.engine || "claude", nodeAccountId: claude.nodeAccountId, accountName: claude.name, accountRevision: claude.loginGeneration ?? claude.credentialRevision, authType: claude.authType,
     reportedAppServer: claude.reportedAppServer, accountSnapshot: null };
   const account = (node.codexAccounts ?? []).find(value => bindingId ? value.nodeAccountId === bindingId : value.isDefault);
@@ -224,7 +225,7 @@ export class CodexAccounts {
     this.dialog.querySelector("[data-account-region]").hidden = !claude || mode !== "bedrock";
     this.dialog.querySelector("[data-account-environment]").hidden = claude || agy;
     this.dialog.querySelector("[data-account-start]").textContent = claude || agy ? "启用" : "启动";
-    this.dialog.querySelector("[data-account-delete]").hidden = claude || agy;
+    this.dialog.querySelector("[data-account-delete]").hidden = false;
     this.dialog.querySelector("[data-account-stop]").textContent = claude || agy ? "停用" : "停止";
     this.dialog.querySelector("[data-account-login]").textContent = google ? "登录 Google" : subscription ? "登录 Claude.ai" : "登录";
     const provider = this.current?.account.reportedAppServer?.provider?.id;
@@ -390,8 +391,9 @@ export class CodexAccounts {
     if (action === "cancel-login") { await this.cancelLogin(); return; }
     if (!this.current) return;
     if (action === "delete") {
-      if (!confirm(`删除账号「${this.current.account.name}」？历史会话与节点上的原始凭据会保留。请先停止账号。`)) return;
-      await this.api(this.endpoint(""), { method: "DELETE" });
+      const native = isNativeEngine(this.current.account.engine);
+      if (!confirm(`删除账号「${this.current.account.name}」？历史会话与节点上的原始凭据会保留。请先${native ? "停用" : "停止"}账号。`)) return;
+      await this.api(native ? `/v1/${this.current.account.engine}/accounts/${this.current.account.nodeAccountId}` : this.endpoint(""), { method: "DELETE" });
       this.dialog.close(); this.current = null; await this.refresh(); this.notice("账号已删除，历史会话保留"); return;
     }
     if (isNativeEngine(this.current.account.engine)) {

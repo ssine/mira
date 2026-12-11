@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { accountGroups, recentAccountKeys } from "../server/public/codex-accounts.js";
+import { accountGroups, accountNode, recentAccountKeys } from "../server/public/codex-accounts.js";
 import { spendingSeries, spendProjectionStatus, spendCacheLifetime } from "../server/public/account-spend.js";
 import { AccountSidebar } from "../server/public/account-status.js";
 
@@ -202,4 +202,25 @@ test("one Claude account on several Nodes uses the login that can be read", asyn
     sidebar = start([member("win"), member("wsl")]); await settle();
     assert.equal(chosen(sidebar), "wsl");
   } finally { for (const sidebar of sidebars) { sidebar.summariesActive = false; sidebar.stopSummaries(); } globalThis.fetch = originalFetch; }
+});
+
+test("soft-deleted Claude and Antigravity accounts are excluded from groups and selection", () => {
+  const node = {
+    nodeId: "n1",
+    status: "online",
+    claudeAccounts: [
+      { engine: "claude", nodeAccountId: "c-live", name: "Mafia", enabled: true, configured: true, deletedAt: null },
+      { engine: "claude", nodeAccountId: "c-del", name: "Old Claude", enabled: false, configured: false, deletedAt: "2026-12-12T00:00:00Z" },
+    ],
+    antigravityAccounts: [
+      { engine: "antigravity", nodeAccountId: "a-live", name: "AGY-B", enabled: true, configured: true, deletedAt: null },
+      { engine: "antigravity", nodeAccountId: "a-del", name: "AGY-A", enabled: false, configured: false, deletedAt: "2026-12-12T00:00:00Z" },
+    ],
+  };
+  const groups = accountGroups([node]);
+  assert.deepEqual(groups.map(group => [group.engine, group.name]), [["antigravity", "AGY-B"], ["claude", "Mafia"]]);
+  assert.equal(accountNode(node, "c-live")?.accountName, "Mafia");
+  assert.equal(accountNode(node, "c-del"), null);
+  assert.equal(accountNode(node, "a-live")?.accountName, "AGY-B");
+  assert.equal(accountNode(node, "a-del"), null);
 });

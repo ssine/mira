@@ -14,8 +14,8 @@ func TestMigrationChecksumsMatchReleasedServer(t *testing.T) {
 	if err := validateMigrations(); err != nil {
 		t.Fatal(err)
 	}
-	if CurrentSchemaVersion() != 60 {
-		t.Fatalf("CurrentSchemaVersion() = %d, want 60", CurrentSchemaVersion())
+	if CurrentSchemaVersion() != 61 {
+		t.Fatalf("CurrentSchemaVersion() = %d, want 61", CurrentSchemaVersion())
 	}
 	copyOfMigrations := Migrations()
 	copyOfMigrations[0].Name = "changed"

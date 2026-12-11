@@ -61,7 +61,7 @@ func (server *Server) routeClaudeAccounts(ctx context.Context, w http.ResponseWr
 	if len(parts) < 2 || !claudeUUID(parts[1]) {
 		return claudeError(404, "Unknown Claude account")
 	}
-	if r.Method != "GET" && r.Method != "POST" && r.Method != "PATCH" {
+	if r.Method != "GET" && r.Method != "POST" && r.Method != "PATCH" && r.Method != "DELETE" {
 		return claudeError(405, "Unsupported account operation")
 	}
 	r.Body = http.MaxBytesReader(w, r.Body, 256*1024)
@@ -93,6 +93,43 @@ func (server *Server) routeClaudeAccounts(ctx context.Context, w http.ResponseWr
 			return server.logoutClaudeAccount(ctx, w, r, actor, id)
 		}
 	}
+	if len(parts) == 2 && r.Method == "DELETE" {
+		tx, err := server.pool.Begin(ctx)
+		if err != nil {
+			return err
+		}
+		defer tx.Rollback(ctx)
+		var nodeID string
+		var enabled, deleted bool
+		if err = tx.QueryRow(ctx, `SELECT node_id::text,enabled,deleted_at IS NOT NULL FROM mira_claude_accounts WHERE node_account_id=$1 FOR UPDATE`, id).Scan(&nodeID, &enabled, &deleted); err == pgx.ErrNoRows {
+			return claudeError(404, "Claude account not found")
+		} else if err != nil {
+			return err
+		}
+		if deleted {
+			return writeJSON(w, 200, map[string]any{"ok": true})
+		}
+		var active bool
+		if err = tx.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM mira_claude_sessions WHERE node_account_id=$1 AND active_turn IS NOT NULL)`, id).Scan(&active); err != nil {
+			return err
+		}
+		if active {
+			return claudeError(409, "Claude account is running a turn; stop or finish it before deleting")
+		}
+		if enabled {
+			return &foundation.HTTPError{Status: 409, Code: "account_busy", Message: "请先停用此账号，再删除账号；历史会话会保留"}
+		}
+		if _, err = tx.Exec(ctx, `UPDATE mira_claude_accounts SET deleted_at=now(),enabled=false WHERE node_account_id=$1`, id); err != nil {
+			return err
+		}
+		if err = foundation.AppendAudit(ctx, tx, foundation.AuditEvent{Action: "claude_account.deleted", Principal: actor, TargetNodeID: nodeID, Request: r, Metadata: map[string]any{"nodeAccountId": id}}, server.config.Foundation.TrustProxyHeaders); err != nil {
+			return err
+		}
+		if err = tx.Commit(ctx); err != nil {
+			return err
+		}
+		return writeJSON(w, 200, map[string]any{"ok": true})
+	}
 	b, err := server.readBody(r)
 	if err != nil {
 		return err
@@ -103,10 +140,14 @@ func (server *Server) routeClaudeAccounts(ctx context.Context, w http.ResponseWr
 	}
 	defer tx.Rollback(ctx)
 	var nodeID string
-	if err = tx.QueryRow(ctx, `SELECT node_id::text FROM mira_claude_accounts WHERE node_account_id=$1 FOR UPDATE`, id).Scan(&nodeID); err == pgx.ErrNoRows {
+	var deleted bool
+	if err = tx.QueryRow(ctx, `SELECT node_id::text,deleted_at IS NOT NULL FROM mira_claude_accounts WHERE node_account_id=$1 FOR UPDATE`, id).Scan(&nodeID, &deleted); err == pgx.ErrNoRows {
 		return claudeError(404, "Claude account not found")
 	} else if err != nil {
 		return err
+	}
+	if deleted {
+		return &foundation.HTTPError{Status: 409, Code: "account_deleted", Message: "此账号已删除"}
 	}
 	var active bool
 	if err = tx.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM mira_claude_sessions WHERE node_account_id=$1 AND active_turn IS NOT NULL)`, id).Scan(&active); err != nil {
@@ -228,7 +269,7 @@ func (server *Server) claudeLoginAccount(ctx context.Context, id string) (claude
 	var account claudeLoginAccount
 	err := server.pool.QueryRow(ctx, `SELECT node_id::text,auth_type,login_email,
 	  EXISTS(SELECT 1 FROM mira_claude_sessions WHERE node_account_id=$1 AND active_turn IS NOT NULL)
-	  FROM mira_claude_accounts WHERE node_account_id=$1`, id).
+	  FROM mira_claude_accounts WHERE node_account_id=$1 AND deleted_at IS NULL`, id).
 		Scan(&account.nodeID, &account.authType, &account.email, &account.activeTurn)
 	if err == pgx.ErrNoRows {
 		return account, claudeError(404, "Claude account not found")
@@ -377,7 +418,7 @@ func claudeAccountForTurn(ctx context.Context, tx pgx.Tx, nodeID, accountID stri
 	var owner string
 	var enabled, configured, egressConfigured bool
 	var raw, egress []byte
-	err := tx.QueryRow(ctx, `SELECT node_id::text,enabled,configured,egress_configured,provider,egress FROM mira_claude_accounts WHERE node_account_id=$1 FOR UPDATE`, accountID).Scan(&owner, &enabled, &configured, &egressConfigured, &raw, &egress)
+	err := tx.QueryRow(ctx, `SELECT node_id::text,enabled,configured,egress_configured,provider,egress FROM mira_claude_accounts WHERE node_account_id=$1 AND deleted_at IS NULL FOR UPDATE`, accountID).Scan(&owner, &enabled, &configured, &egressConfigured, &raw, &egress)
 	if err == pgx.ErrNoRows {
 		return provider, claudeError(409, "Claude account is unavailable on this Node")
 	}

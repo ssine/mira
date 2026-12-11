@@ -67,12 +67,42 @@ func (s *Server) agyAccounts(ctx context.Context, w http.ResponseWriter, r *http
 	}
 	defer tx.Rollback(ctx)
 	var node, auth string
-	e = tx.QueryRow(ctx, "SELECT node_id::text,auth_type FROM mira_agy_accounts WHERE node_account_id=$1 FOR UPDATE", id).Scan(&node, &auth)
+	var enabled, deleted bool
+	e = tx.QueryRow(ctx, "SELECT node_id::text,auth_type,enabled,deleted_at IS NOT NULL FROM mira_agy_accounts WHERE node_account_id=$1 FOR UPDATE", id).Scan(&node, &auth, &enabled, &deleted)
 	if errors.Is(e, pgx.ErrNoRows) {
 		return claudeError(404, "Account not found")
 	}
 	if e != nil {
 		return e
+	}
+	if len(p) == 1 && r.Method == "DELETE" {
+		if deleted {
+			return writeJSON(w, 200, map[string]bool{"ok": true})
+		}
+		var busy bool
+		e = tx.QueryRow(ctx, "SELECT EXISTS(SELECT 1 FROM mira_agy_turns WHERE account_id=$1 AND status='running')", id).Scan(&busy)
+		if e != nil {
+			return e
+		}
+		if busy {
+			return claudeError(409, "This account has an active turn")
+		}
+		if enabled {
+			return &foundation.HTTPError{Status: 409, Code: "account_busy", Message: "请先停用此账号，再删除账号；历史会话会保留"}
+		}
+		if _, e = tx.Exec(ctx, "UPDATE mira_agy_accounts SET deleted_at=now(),enabled=false,revision=revision+1 WHERE node_account_id=$1", id); e != nil {
+			return e
+		}
+		if e = foundation.AppendAudit(ctx, tx, foundation.AuditEvent{Action: "antigravity_account.deleted", Principal: actor, TargetNodeID: node, Request: r, Metadata: map[string]any{"nodeAccountId": id}}, s.config.Foundation.TrustProxyHeaders); e != nil {
+			return e
+		}
+		if e = tx.Commit(ctx); e != nil {
+			return e
+		}
+		return writeJSON(w, 200, map[string]bool{"ok": true})
+	}
+	if deleted {
+		return &foundation.HTTPError{Status: 409, Code: "account_deleted", Message: "此账号已删除"}
 	}
 	var busy bool
 	e = tx.QueryRow(ctx, "SELECT EXISTS(SELECT 1 FROM mira_agy_turns WHERE account_id=$1 AND status='running')", id).Scan(&busy)

@@ -204,7 +204,7 @@ func (server *Server) routeClaude(ctx context.Context, w http.ResponseWriter, r 
 			if !claudeUUID(accountID) {
 				return true, claudeError(400, "Invalid Claude account")
 			}
-			if err = server.pool.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM mira_claude_accounts WHERE node_account_id=$1 AND node_id=$2 AND enabled AND configured)`, accountID, parts[1]).Scan(&valid); err != nil {
+			if err = server.pool.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM mira_claude_accounts WHERE node_account_id=$1 AND node_id=$2 AND enabled AND configured AND deleted_at IS NULL)`, accountID, parts[1]).Scan(&valid); err != nil {
 				return true, err
 			}
 			if !valid {
@@ -289,7 +289,7 @@ func (server *Server) routeClaude(ctx context.Context, w http.ResponseWriter, r 
 				if !claudeUUID(accountID) {
 					return true, claudeError(400, "Invalid Claude account")
 				}
-				if err = server.pool.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM mira_claude_accounts WHERE node_account_id=$1 AND node_id=$2)`, accountID, nodeID).Scan(&valid); err != nil {
+				if err = server.pool.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM mira_claude_accounts WHERE node_account_id=$1 AND node_id=$2 AND deleted_at IS NULL)`, accountID, nodeID).Scan(&valid); err != nil {
 					return true, err
 				}
 				if !valid {
