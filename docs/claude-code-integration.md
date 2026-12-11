@@ -124,7 +124,15 @@ The Go Server and normal Node install remain independent of Node.js and Claude.
 An execution Node needs **Node.js 22+ and npm** when Claude is selected. Mira runs
 `npm ci --ignore-scripts` against an embedded lockfile only on demand. SDK
 **0.3.341**, bundled Claude Code **2.1.341**, and MCP SDK **1.30.0** are pinned.
-The account editor can enable Fast Mode for Anthropic accounts. Managed conversations pass the native SDK setting. Local launches pass the matching CLI setting unless the caller supplies `--settings`. Enabling it allows native eligibility checks and keeps telemetry and error reporting disabled. Anthropic determines availability and billing.
+The account editor can allow Fast Mode for Anthropic accounts. Allowing it lets the
+account's processes run the native eligibility check and keeps telemetry and error
+reporting disabled. Each managed conversation then turns Fast Mode on or off with the
+composer's Fast toggle, as Codex conversations do: the account setting is the default,
+a conversation keeps its own choice, and a new conversation starts from the account's
+most recent one. The worker passes the turn's choice as the native SDK setting. The
+toggle needs a Node advertising `claudeFastModeV1`; older Nodes run every turn of an
+allowed account fast. Local launches pass the matching CLI setting unless the caller
+supplies `--settings`. Anthropic determines availability and billing.
 The cache lives under `<identity-directory>/runtimes/claude/<asset-hash>/`; a
 completed installation is reused offline. Partial installs are staged and removed.
 A Node runs at most eight active Claude turn processes. Preparation is asynchronous

@@ -31,7 +31,7 @@ const (
 
 var (
 	workerEnvStripRE = regexp.MustCompile(`(?i)^(MIRA_|GOOGLE_|GEMINI_|CLOUDSDK_|ANTIGRAVITY_|AGY_|OPENAI_API_KEY$|ANTHROPIC_API_KEY$)`)
-	effortStripRE    = regexp.MustCompile(`(?i)-(low|medium|high|xhigh|max)$`)
+	effortStripRE    = regexp.MustCompile(`(?i)-(minimal|low|medium|high|xhigh|max)$`)
 	effortNameRE     = regexp.MustCompile(`(?i)effort|thinking|thought`)
 	manualCompactRE  = regexp.MustCompile(`(?i)^/compact(?:\s|$)`)
 	secretRedactRE   = regexp.MustCompile(`(?i)(Bearer\s+|AIza)[^\s"]+`)
@@ -1169,6 +1169,110 @@ func (w *agyWorker) stopChild() {
 	}
 }
 
+func findConfigOptions(raw any) (modelOpt, effortOpt map[string]any) {
+	rawOpts, _ := raw.([]any)
+	for _, item := range rawOpts {
+		opt, _ := item.(map[string]any)
+		if opt == nil {
+			continue
+		}
+		cat, _ := opt["category"].(string)
+		oid, _ := opt["id"].(string)
+		if modelOpt == nil && (cat == "model" || oid == "model") {
+			modelOpt = opt
+		}
+		if effortOpt == nil && (cat == "thought_level" || effortNameRE.MatchString(oid)) {
+			effortOpt = opt
+		}
+	}
+	return modelOpt, effortOpt
+}
+
+func effortValues(opt map[string]any) []string {
+	levels := []string{}
+	for _, x := range scalarOptions(opt) {
+		if v, _ := x["value"].(string); v != "" {
+			levels = append(levels, v)
+		}
+	}
+	return levels
+}
+
+func splitVariantModel(model string, modelOpt map[string]any) (string, string) {
+	if model == "" || modelOpt == nil {
+		return "", ""
+	}
+	offered := map[string]bool{}
+	for _, o := range scalarOptions(modelOpt) {
+		if v, _ := o["value"].(string); v != "" {
+			offered[v] = true
+		}
+	}
+	if offered[model] {
+		return "", ""
+	}
+	match := effortStripRE.FindStringSubmatch(model)
+	if len(match) != 2 {
+		return "", ""
+	}
+	base := model[:len(model)-len(match[0])]
+	if !offered[base] {
+		return "", ""
+	}
+	return base, strings.ToLower(match[1])
+}
+
+func variantEffortsFromAvailable(session map[string]any, baseIDs map[string]bool) (map[string][]string, bool) {
+	modelsObj, _ := session["models"].(map[string]any)
+	if modelsObj == nil {
+		return nil, false
+	}
+	avail, _ := modelsObj["availableModels"].([]any)
+	if len(avail) == 0 {
+		return nil, false
+	}
+	found := map[string]map[string]bool{}
+	anyVariant := false
+	for _, item := range avail {
+		m, _ := item.(map[string]any)
+		if m == nil {
+			continue
+		}
+		mid, _ := m["modelId"].(string)
+		if mid == "" || baseIDs[mid] {
+			continue
+		}
+		match := effortStripRE.FindStringSubmatch(mid)
+		if len(match) != 2 {
+			continue
+		}
+		base := mid[:len(mid)-len(match[0])]
+		if !baseIDs[base] {
+			continue
+		}
+		if found[base] == nil {
+			found[base] = map[string]bool{}
+		}
+		found[base][strings.ToLower(match[1])] = true
+		anyVariant = true
+	}
+	if !anyVariant {
+		return nil, false
+	}
+	order := []string{"minimal", "low", "medium", "high", "xhigh", "max"}
+	out := make(map[string][]string, len(found))
+	for base, set := range found {
+		levels := make([]string, 0, len(set))
+		for _, lv := range order {
+			if set[lv] {
+				levels = append(levels, lv)
+			}
+		}
+		out[base] = levels
+	}
+	return out, true
+}
+
 func scalarOptions(opt map[string]any) []map[string]any {
 	if opt == nil {
 		return nil
@@ -1484,30 +1588,16 @@ func (w *agyWorker) run() error {
 	w.sessionID = sid
 	w.mu.Unlock()
 
-	var modelOpt, effortOpt map[string]any
-	if rawOpts, _ := session["configOptions"].([]any); len(rawOpts) > 0 {
-		for _, item := range rawOpts {
-			opt, _ := item.(map[string]any)
-			if opt == nil {
-				continue
-			}
-			cat, _ := opt["category"].(string)
-			oid, _ := opt["id"].(string)
-			if modelOpt == nil && (cat == "model" || oid == "model") {
-				modelOpt = opt
-			}
-			if effortOpt == nil && (cat == "thought_level" || effortNameRE.MatchString(oid)) {
-				effortOpt = opt
-			}
-		}
-	}
+	modelOpt, effortOpt := findConfigOptions(session["configOptions"])
 
 	sessionCurrentModel := ""
-	if modelsObj, _ := session["models"].(map[string]any); modelsObj != nil {
-		sessionCurrentModel, _ = modelsObj["currentModelId"].(string)
-	}
-	if sessionCurrentModel == "" && modelOpt != nil {
+	if modelOpt != nil {
 		sessionCurrentModel, _ = modelOpt["currentValue"].(string)
+	}
+	if sessionCurrentModel == "" {
+		if modelsObj, _ := session["models"].(map[string]any); modelsObj != nil {
+			sessionCurrentModel, _ = modelsObj["currentModelId"].(string)
+		}
 	}
 
 	if w.titleMode {
@@ -1515,7 +1605,17 @@ func (w *agyWorker) run() error {
 		if chosen != "" && chosen != sessionCurrentModel {
 			var setErr error
 			if modelOpt != nil {
-				_, setErr = w.rpc("session/set_config_option", map[string]any{"sessionId": sid, "configId": modelOpt["id"], "value": chosen}, 30*time.Second)
+				var res map[string]any
+				res, setErr = w.rpc("session/set_config_option", map[string]any{"sessionId": sid, "configId": modelOpt["id"], "value": chosen}, 30*time.Second)
+				if setErr == nil {
+					if rawOpts, _ := res["configOptions"].([]any); len(rawOpts) > 0 {
+						nextModel, nextEffort := findConfigOptions(rawOpts)
+						if nextModel != nil {
+							modelOpt = nextModel
+						}
+						effortOpt = nextEffort
+					}
+				}
 			} else {
 				_, setErr = w.rpc("session/set_model", map[string]any{"sessionId": sid, "modelId": chosen}, 30*time.Second)
 			}
@@ -1559,49 +1659,112 @@ func (w *agyWorker) run() error {
 	}
 
 	if w.store == nil {
-		var effortLevels []string
-		for _, x := range scalarOptions(effortOpt) {
-			if v, _ := x["value"].(string); v != "" {
-				effortLevels = append(effortLevels, v)
+		initialEfforts := effortValues(effortOpt)
+		defaultEffort := ""
+		if effortOpt != nil {
+			defaultEffort, _ = effortOpt["currentValue"].(string)
+		}
+		var models []map[string]any
+		if baseModels := scalarOptions(modelOpt); len(baseModels) > 0 {
+			baseIDs := make(map[string]bool, len(baseModels))
+			for _, m := range baseModels {
+				if mid, _ := m["value"].(string); mid != "" {
+					baseIDs[mid] = true
+				}
 			}
-		}
-		if effortLevels == nil {
-			effortLevels = []string{}
-		}
-		var rawModels []map[string]any
-		if modelsObj, _ := session["models"].(map[string]any); modelsObj != nil {
-			if avail, _ := modelsObj["availableModels"].([]any); len(avail) > 0 {
-				for _, item := range avail {
-					if m, ok := item.(map[string]any); ok {
-						rawModels = append(rawModels, m)
+			variantEfforts, hasVariants := variantEffortsFromAvailable(session, baseIDs)
+			models = make([]map[string]any, 0, len(baseModels))
+			for _, m := range baseModels {
+				mid, _ := m["value"].(string)
+				if mid == "" {
+					continue
+				}
+				dn, _ := m["name"].(string)
+				if dn == "" {
+					dn = mid
+				}
+				levels := []string{}
+				modelDefaultEffort := ""
+				if mid == sessionCurrentModel {
+					levels = initialEfforts
+					modelDefaultEffort = defaultEffort
+				} else {
+					res, err := w.rpc("session/set_config_option", map[string]any{"sessionId": sid, "configId": modelOpt["id"], "value": mid}, 10*time.Second)
+					if err == nil {
+						if rawOpts, _ := res["configOptions"].([]any); len(rawOpts) > 0 {
+							_, nextEffort := findConfigOptions(rawOpts)
+							levels = effortValues(nextEffort)
+							if nextEffort != nil {
+								modelDefaultEffort, _ = nextEffort["currentValue"].(string)
+							}
+						} else if hasVariants {
+							if v := variantEfforts[mid]; len(v) > 0 {
+								levels = v
+							}
+						} else {
+							levels = initialEfforts
+						}
+					} else if hasVariants {
+						if v := variantEfforts[mid]; len(v) > 0 {
+							levels = v
+						}
+					} else {
+						levels = initialEfforts
+					}
+				}
+				entry := map[string]any{
+					"id":                    mid,
+					"displayName":           dn,
+					"supportsEffort":        len(levels) > 0,
+					"supportedEffortLevels": levels,
+				}
+				if modelDefaultEffort != "" && len(levels) > 0 {
+					entry["defaultEffort"] = modelDefaultEffort
+				}
+				models = append(models, entry)
+			}
+		} else {
+			var rawModels []map[string]any
+			if modelsObj, _ := session["models"].(map[string]any); modelsObj != nil {
+				if avail, _ := modelsObj["availableModels"].([]any); len(avail) > 0 {
+					for _, item := range avail {
+						if m, ok := item.(map[string]any); ok {
+							rawModels = append(rawModels, m)
+						}
 					}
 				}
 			}
-		}
-		if len(rawModels) == 0 {
-			rawModels = scalarOptions(modelOpt)
-		}
-		models := make([]map[string]any, 0, len(rawModels))
-		for _, m := range rawModels {
-			mid, _ := m["modelId"].(string)
-			if mid == "" {
-				mid, _ = m["value"].(string)
+			models = make([]map[string]any, 0, len(rawModels))
+			for _, m := range rawModels {
+				mid, _ := m["modelId"].(string)
+				if mid == "" {
+					mid, _ = m["value"].(string)
+				}
+				dn, _ := m["name"].(string)
+				if dn == "" {
+					dn = mid
+				}
+				entry := map[string]any{
+					"id":                    mid,
+					"displayName":           dn,
+					"supportsEffort":        len(initialEfforts) > 0,
+					"supportedEffortLevels": initialEfforts,
+				}
+				if defaultEffort != "" && len(initialEfforts) > 0 {
+					entry["defaultEffort"] = defaultEffort
+				}
+				models = append(models, entry)
 			}
-			dn, _ := m["name"].(string)
-			if dn == "" {
-				dn = mid
-			}
-			models = append(models, map[string]any{
-				"id":                    mid,
-				"displayName":           dn,
-				"supportedEffortLevels": effortLevels,
-			})
 		}
-		w.emit(map[string]any{
+		desc := map[string]any{
 			"kind":         "description",
 			"models":       models,
 			"defaultModel": sessionCurrentModel,
-		})
+		}
+		if defaultEffort != "" {
+			desc["defaultEffort"] = defaultEffort
+		}
+		w.emit(desc)
 		return nil
 	}
 
@@ -1609,24 +1772,45 @@ func (w *agyWorker) run() error {
 	if model == "" {
 		model = w.spec.Config.Model
 	}
+	effort := w.spec.Effort
+	targetModel := model
+	if baseModel, inferredEffort := splitVariantModel(model, modelOpt); baseModel != "" {
+		targetModel = baseModel
+		if effort == "" {
+			effort = inferredEffort
+		}
+	}
 	activeModel := sessionCurrentModel
-	if model != "" && model != sessionCurrentModel {
+	if targetModel != "" && targetModel != sessionCurrentModel {
 		if modelOpt != nil {
-			if _, err := w.rpc("session/set_config_option", map[string]any{"sessionId": sid, "configId": modelOpt["id"], "value": model}, 30*time.Second); err != nil {
+			res, err := w.rpc("session/set_config_option", map[string]any{"sessionId": sid, "configId": modelOpt["id"], "value": targetModel}, 30*time.Second)
+			if err != nil {
 				return err
+			}
+			if rawOpts, _ := res["configOptions"].([]any); len(rawOpts) > 0 {
+				nextModel, nextEffort := findConfigOptions(rawOpts)
+				if nextModel != nil {
+					modelOpt = nextModel
+				}
+				effortOpt = nextEffort
+			}
+			if cv, _ := modelOpt["currentValue"].(string); cv != "" {
+				activeModel = cv
+			} else {
+				activeModel = targetModel
 			}
 		} else {
-			if _, err := w.rpc("session/set_model", map[string]any{"sessionId": sid, "modelId": model}, 30*time.Second); err != nil {
+			if _, err := w.rpc("session/set_model", map[string]any{"sessionId": sid, "modelId": targetModel}, 30*time.Second); err != nil {
 				return err
 			}
+			activeModel = targetModel
 		}
-		activeModel = model
 	}
-	if activeModel == "" && model != "" {
-		activeModel = model
+	if activeModel == "" && targetModel != "" {
+		activeModel = targetModel
 	}
-	if w.spec.Effort != "" && effortOpt != nil {
-		if _, err := w.rpc("session/set_config_option", map[string]any{"sessionId": sid, "configId": effortOpt["id"], "value": w.spec.Effort}, 30*time.Second); err != nil {
+	if effort != "" && effortOpt != nil {
+		if _, err := w.rpc("session/set_config_option", map[string]any{"sessionId": sid, "configId": effortOpt["id"], "value": effort}, 30*time.Second); err != nil {
 			return err
 		}
 	}

@@ -208,6 +208,18 @@ const claudeLatestProse = `coalesce((SELECT seq FROM mira_claude_events e WHERE 
   WHERE b->>'type'='text' AND json_typeof(b->'text')='string' AND (b->'text')::text !~ '^"(\s|\\[nrt])*"$')
  ORDER BY seq DESC LIMIT 1),0)`
 
+// claudeServiceTier reports a conversation's own Fast Mode choice in the
+// vocabulary shared with Codex summaries. nil means it follows the account.
+func claudeServiceTier(fastMode *bool) any {
+	if fastMode == nil {
+		return nil
+	}
+	if *fastMode {
+		return "fast"
+	}
+	return "default"
+}
+
 func (server *Server) claudeSummary(ctx context.Context, s claudeSession) (map[string]any, error) {
 	live, err := server.claudeLiveUsage(ctx, s)
 	if err != nil {
@@ -225,6 +237,7 @@ func (server *Server) claudeSummary(ctx context.Context, s claudeSession) (map[s
 	result["cwd"] = s.Cwd
 	result["model"] = s.Model
 	result["reasoningEffort"] = s.Effort
+	result["serviceTier"] = claudeServiceTier(s.FastMode)
 	result["nodeAccountId"] = s.AccountID
 	result["runtimeNodeId"] = s.NodeID
 	result["sourceNodeId"] = s.NodeID
@@ -292,7 +305,7 @@ func (server *Server) claudeChild(ctx context.Context, id string) (map[string]an
 	var s claudeSession
 	err := server.pool.QueryRow(ctx, `SELECT t.session_id::text,t.subpath,t.started_at,t.updated_at,`+claudeSessionColumnsQualified+`
  FROM mira_claude_transcripts t JOIN mira_claude_sessions s USING(session_id) WHERE t.thread_id=$1 AND t.subpath<>''`, id).Scan(
-		&sessionID, &subpath, &started, &updated, &s.ID, &s.NodeID, &s.Cwd, &s.Title, &s.Model, &s.Effort, &s.Archived, &s.Revision, &s.ActiveTurn, &s.Persistence, &s.CreatedAt, &s.UpdatedAt, &s.AccountID, &s.ForkedFromSessionID, &s.ForkedFromTurnID)
+		&sessionID, &subpath, &started, &updated, &s.ID, &s.NodeID, &s.Cwd, &s.Title, &s.Model, &s.Effort, &s.Archived, &s.Revision, &s.ActiveTurn, &s.Persistence, &s.CreatedAt, &s.UpdatedAt, &s.AccountID, &s.ForkedFromSessionID, &s.ForkedFromTurnID, &s.FastMode)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, claudeError(404, "Claude conversation not found")
 	}
@@ -313,7 +326,7 @@ func (server *Server) claudeChild(ctx context.Context, id string) (map[string]an
 	return map[string]any{
 		"threadId": id, "sessionId": sessionID, "subpath": subpath, "engine": "claude",
 		"title": "子 Agent · " + strings.TrimSuffix(strings.TrimPrefix(subpath, "subagents/agent-"), ".jsonl"),
-		"cwd":   s.Cwd, "model": s.Model, "reasoningEffort": s.Effort, "nodeAccountId": s.AccountID,
+		"cwd":   s.Cwd, "model": s.Model, "reasoningEffort": s.Effort, "serviceTier": claudeServiceTier(s.FastMode), "nodeAccountId": s.AccountID,
 		"runtimeNodeId": s.NodeID, "sourceNodeId": s.NodeID, "archived": s.Archived, "generation": int64(1),
 		"createdAt": createdAt, "updatedAt": updatedAt, "persistence": s.Persistence,
 		// Group native subpaths beneath their owning session without asserting native parentage.

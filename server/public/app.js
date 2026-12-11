@@ -399,6 +399,7 @@ function acceptClaudeSummary(thread) {
   if (thread.engine === "claude" || Object.hasOwn(thread, "costEstimate")) rememberThreadCost(thread);
   if (thread.threadId === agent.threadId) {
     agent.threadRuntimeNodeId = thread.runtimeNodeId;
+    agent.threadReasoningEffort = typeof thread.reasoningEffort === "string" && thread.reasoningEffort ? thread.reasoningEffort : null;
     setConversationTitle(thread.title || engineLabel(thread.engine) + " 会话");
   }
 }
@@ -808,13 +809,16 @@ async function sendClaudeMessage(text, attachments, progress) {
   if (!node || node.status !== "online") throw new Error("请选择在线的执行节点");
   const cwd = $("#conversationCwd").value.trim();
   if (!cwd) throw new Error("请填写执行节点上的项目目录");
+  const requestedModel = selectedConversationModel() || "";
+  const requestedEffort = selectedConversationEffort() || "";
+  const requestedFast = conversationSupportsFast() ? conversationIsFast() : undefined;
   stopAgentRecovery(); closeAgentSocket({ preserveSubmission: true });
   updateReplyProgress(progress, { phase: `正在准备 ${engineLabel(runtime.engine)}…` });
   await runtime.prepare(nodeId, phase => updateReplyProgress(progress, { phase }));
   if (!agent.threadId) {
     if (!agent.newThreadRequestId) {
       agent.newThreadRequestId = crypto.randomUUID();
-      agent.newThreadRequestSignature = JSON.stringify({ requestId: agent.newThreadRequestId, nodeId, nodeAccountId, cwd, title: text.slice(0, 100), model: selectedConversationModel() || "" });
+      agent.newThreadRequestSignature = JSON.stringify({ requestId: agent.newThreadRequestId, nodeId, nodeAccountId, cwd, title: text.slice(0, 100), model: requestedModel });
     }
     const session = await runtime.call("sessions", JSON.parse(agent.newThreadRequestSignature));
     const thread = await api(`${conversationPath(runtime.engine)}/${session.sessionId}`);
@@ -834,10 +838,22 @@ async function sendClaudeMessage(text, attachments, progress) {
   if (!body) {
     input ??= { text: text || "请查看附件。", attachments: (await prepareTurnInput(text, attachments, progress)).nativeAttachments };
     body = { ...input, nodeId, nodeAccountId, cwd,
-      model: selectedConversationModel() || "", effort: selectedConversationEffort() || "", continueAcknowledgedHistory: $("#claudeContinue").checked };
+      model: requestedModel, effort: requestedEffort, continueAcknowledgedHistory: $("#claudeContinue").checked,
+      ...(typeof requestedFast === "boolean" ? { fastMode: requestedFast } : {}) };
   }
   const result = await runtime.send(thread, body);
   agent.activeTurns.set(thread.threadId, result.turnId);
+  if (body.model) {
+    agent.modelChoice = body.model;
+    thread.model = body.model;
+  }
+  agent.effortChoice = body.effort || null;
+  agent.threadReasoningEffort = body.effort || null;
+  thread.reasoningEffort = body.effort || "";
+  if (typeof body.fastMode === "boolean") {
+    agent.fastChoice = body.fastMode ? "priority" : "default";
+    thread.serviceTier = body.fastMode ? "fast" : "default";
+  }
   updateReplyProgress(progress, { threadId: thread.threadId, turnId: result.turnId, phase: `${engineLabel(runtime.engine)} 正在处理，等待回复…` });
   $("#claudeContinue").checked = false;
   // Like Codex, the first message of a new conversation gets a generated title.
@@ -3409,6 +3425,15 @@ function lastUsedConversationSettings() {
     const settings = agent.lastAccountSettings.value;
     return { ...settings, model: catalog.models.some(item => item.model === settings.model) ? settings.model : null };
   }
+  const latest = lastUsedAccountThread(node);
+  if (!latest) return null;
+  const resolved = resolveCatalogModel(catalog, latest.model, latest.reasoningEffort || null, node.engine || "codex");
+  if (!resolved.model || !catalog.models.some(item => item.model === resolved.model)) return null;
+  return { model: resolved.model, effort: resolved.effort || null, serviceTier: latest.serviceTier };
+}
+
+// The account's most recently active root conversation among the listed ones.
+function lastUsedAccountThread(node) {
   const engine = node.engine || "codex", binding = node.nodeAccountId || "";
   let latest = null;
   for (const thread of agent.threads) {
@@ -3416,8 +3441,7 @@ function lastUsedConversationSettings() {
     if ((thread.nodeAccountId || "") !== binding || (thread.runtimeNodeId || thread.sourceNodeId) !== node.nodeId) continue;
     if (!latest || (Date.parse(thread.updatedAt) || 0) > (Date.parse(latest.updatedAt) || 0)) latest = thread;
   }
-  if (!latest || !catalog.models.some(item => item.model === latest.model)) return null;
-  return { model: latest.model, effort: latest.reasoningEffort || null, serviceTier: latest.serviceTier };
+  return latest;
 }
 
 async function loadLastAccountSettings() {
@@ -3441,7 +3465,13 @@ async function loadLastAccountSettings() {
 
 function conversationSupportsFast() {
   const node = selectedAccountNode();
-  if (!node || isNativeEngine(node.engine)) return false;
+  if (!node) return false;
+  // A Claude account allows Fast Mode; each conversation turns it on or off.
+  if (node.engine === "claude") {
+    return node.capabilities?.claudeFastModeV1 === true && node.reportedAppServer?.provider?.fastMode === true &&
+      !currentAgentThread()?.subpath;
+  }
+  if (isNativeEngine(node.engine)) return false;
   const provider = node.reportedAppServer?.provider;
   if (provider?.id && provider.id !== "openai") return false;
   const type = node.accountSnapshot?.account?.type;
@@ -3449,14 +3479,37 @@ function conversationSupportsFast() {
 }
 
 function selectedConversationTier() {
+  const node = selectedAccountNode();
+  if (node?.engine === "claude") {
+    // The account setting is the default until a conversation makes its own
+    // choice. None of this waits for the model catalog, which may still be
+    // loading when a message is sent.
+    const lastUsed = agent.threadId ? null : lastUsedAccountThread(node)?.serviceTier;
+    return agent.fastChoice ?? currentAgentThread()?.serviceTier ?? lastUsed ??
+      (node.reportedAppServer?.provider?.fastMode === true ? "fast" : "default");
+  }
   return agent.fastChoice ?? currentAgentThread()?.serviceTier ?? lastUsedConversationSettings()?.serviceTier ??
     modelCatalogForConversation()?.configuredServiceTier ?? "default";
 }
 function conversationIsFast() { return ["fast", "priority"].includes(selectedConversationTier()); }
 
+function resolveCatalogModel(catalog, model, effort = null, engine = conversationEngine()) {
+  if (!model) return { model: null, effort };
+  if (engine !== "antigravity" || !catalog || catalog.models.some(item => item.model === model)) return { model, effort };
+  const match = /^(.+)-(minimal|low|medium|high|xhigh|max)$/i.exec(model);
+  if (!match) return { model, effort };
+  const base = match[1], inferred = match[2].toLowerCase();
+  const definition = catalog.models.find(item => item.model === base);
+  if (!definition) return { model, effort };
+  const supported = definition.supportedReasoningEfforts ?? [];
+  if (!supported.some(item => item.reasoningEffort === inferred)) return { model, effort };
+  return { model: base, effort: effort || inferred };
+}
+
 function selectedConversationModel() {
   const catalog = modelCatalogForConversation();
-  return agent.modelChoice || currentAgentThread()?.model || lastUsedConversationSettings()?.model || catalog?.defaultModel || null;
+  const raw = agent.modelChoice || currentAgentThread()?.model || lastUsedConversationSettings()?.model || catalog?.defaultModel || null;
+  return resolveCatalogModel(catalog, raw).model;
 }
 
 const reasoningEffortLabels = {
@@ -3472,11 +3525,17 @@ function conversationModelDefinition(model = selectedConversationModel()) {
 }
 
 function conversationEffortOptions() {
-  const definition = conversationModelDefinition();
+  const catalog = modelCatalogForConversation(), definition = conversationModelDefinition();
+  if (definition?.supportsEffort === false) return [];
+  const model = selectedConversationModel();
+  const thread = currentAgentThread();
+  const resolvedThread = resolveCatalogModel(catalog, thread?.model, agent.threadReasoningEffort);
+  const threadEffort = !thread?.model || resolvedThread.model === model ? resolvedThread.effort : null;
   const options = [...(definition?.supportedReasoningEfforts ?? [])];
   const known = new Set(options.map(option => option.reasoningEffort));
-  for (const value of [agent.effortChoice, agent.threadReasoningEffort,
-    modelCatalogForConversation()?.configuredReasoningEffort, definition?.defaultReasoningEffort]) {
+  for (const value of [agent.effortChoice, threadEffort,
+    model === catalog?.defaultModel ? catalog?.configuredReasoningEffort : null,
+    definition?.defaultReasoningEffort]) {
     if (typeof value === "string" && value && !known.has(value)) {
       options.push({ reasoningEffort: value, description: "节点或当前会话使用的强度" });
       known.add(value);
@@ -3487,9 +3546,13 @@ function conversationEffortOptions() {
 
 function selectedConversationEffort() {
   const catalog = modelCatalogForConversation(), definition = conversationModelDefinition();
+  if (definition?.supportsEffort === false) return null;
   const supported = new Set(conversationEffortOptions().map(option => option.reasoningEffort));
   const model = selectedConversationModel(), lastUsed = lastUsedConversationSettings();
-  for (const value of [agent.effortChoice, agent.threadReasoningEffort,
+  const thread = currentAgentThread();
+  const resolvedThread = resolveCatalogModel(catalog, thread?.model, agent.threadReasoningEffort);
+  const threadEffort = !thread?.model || resolvedThread.model === model ? resolvedThread.effort : null;
+  for (const value of [agent.effortChoice, threadEffort,
     lastUsed?.model === model ? lastUsed.effort : null,
     model === catalog?.defaultModel ? catalog?.configuredReasoningEffort : null,
     definition?.defaultReasoningEffort]) {
@@ -3573,6 +3636,9 @@ function renderConversationModel() {
   fast.disabled = busy;
   fast.setAttribute("aria-pressed", String(conversationIsFast()));
   fast.textContent = `Fast · ${conversationIsFast() ? "开" : "关"}`;
+  fast.title = conversationEngine() !== "claude" ? "Fast 会消耗更多额度；新对话沿用此账号上一次对话的设置"
+    : conversationModelDefinition()?.supportsFastMode === false ? "当前模型不支持 Fast Mode，开启后仍按标准速度运行"
+    : "Fast Mode 按快速模式价格计费；每个对话单独开关，新对话沿用此账号上一次对话的设置";
   select.disabled = busy || !catalog?.models.length;
   const error = agent.modelCatalogError;
   $("#conversationModelLabel").textContent = conversationModelDefinition()?.displayName || model || placeholder;
@@ -3667,7 +3733,8 @@ async function loadConversationModels({ refresh = false } = {}) {
     const saved = modelCatalogSnapshots.get(key);
     agent.modelCatalog = saved?.catalog ?? null; agent.modelCatalogLoadedAt = saved?.at ?? 0; agent.modelCatalogError = "";
   }
-  if (!refresh && agent.modelCatalog && Date.now() - agent.modelCatalogLoadedAt < 300_000) { agent.modelCatalogKey = key; renderConversationModel(); return; }
+  const staleNativeCatalog = isNativeEngine(node?.engine) && (agent.modelCatalog?.catalogFormat || 0) < 2;
+  if (!refresh && agent.modelCatalog && !staleNativeCatalog && Date.now() - agent.modelCatalogLoadedAt < 300_000) { agent.modelCatalogKey = key; renderConversationModel(); return; }
   agent.modelCatalogKey = key;
   if (node?.status !== "online" || !isNativeEngine(node.engine) && node.reportedAppServer?.status !== "running") { renderConversationModel(); return; }
   const job = { key };
@@ -7620,7 +7687,7 @@ async function resumeAgentThread(threadId, { updateRoute = true } = {}) {
     agent.connectionWanted = false; agent.runtimePromise = null; closeAgentSocket();
   }
   agent.threadRuntimeNodeId = projected?.runtimeNodeId ?? null;
-  agent.threadReasoningEffort = typeof projected?.reasoningEffort === "string" ? projected.reasoningEffort : null;
+  agent.threadReasoningEffort = typeof projected?.reasoningEffort === "string" && projected.reasoningEffort ? projected.reasoningEffort : null;
   const preferredNode = projected?.runtimeNodeId ?? projected?.sourceNodeId;
   if (preferredNode && [...$("#agentRuntimeNode").options].some((option) => option.value === preferredNode)) {
     $("#agentRuntimeNode").value = preferredNode;

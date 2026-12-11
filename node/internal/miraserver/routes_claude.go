@@ -50,6 +50,7 @@ type claudeSession struct {
 	Title                          string    `json:"title"`
 	Model                          string    `json:"model"`
 	Effort                         string    `json:"effort"`
+	FastMode                       *bool     `json:"fastMode"` // This conversation's own choice; nil follows the account.
 	AccountID                      string    `json:"nodeAccountId"`
 	Archived                       bool      `json:"archived"`
 	Revision                       int64     `json:"revision"`
@@ -77,17 +78,36 @@ const claudeHistoryAcknowledgement = `CASE WHEN persistence='incomplete' THEN NO
    AND ack.request->>'continueAcknowledgedHistory'='true' ORDER BY ack.revision DESC LIMIT 1
 ),false) ELSE false END`
 
-const claudeSessionColumns = `session_id::text,node_id::text,cwd,title,model,effort,archived,revision,active_turn::text,persistence,created_at,updated_at,COALESCE(node_account_id::text,''),forked_from_session_id::text,forked_from_turn_id::text`
-const claudeSessionColumnsQualified = `s.session_id::text,s.node_id::text,s.cwd,s.title,s.model,s.effort,s.archived,s.revision,s.active_turn::text,s.persistence,s.created_at,s.updated_at,COALESCE(s.node_account_id::text,''),s.forked_from_session_id::text,s.forked_from_turn_id::text`
+const claudeSessionColumns = `session_id::text,node_id::text,cwd,title,model,effort,archived,revision,active_turn::text,persistence,created_at,updated_at,COALESCE(node_account_id::text,''),forked_from_session_id::text,forked_from_turn_id::text,fast_mode`
+const claudeSessionColumnsQualified = `s.session_id::text,s.node_id::text,s.cwd,s.title,s.model,s.effort,s.archived,s.revision,s.active_turn::text,s.persistence,s.created_at,s.updated_at,COALESCE(s.node_account_id::text,''),s.forked_from_session_id::text,s.forked_from_turn_id::text,s.fast_mode`
 const claudeColumns = claudeSessionColumns + `,` + claudeHistoryAcknowledgement
 
 func scanClaude(row pgx.Row) (claudeSession, error) {
 	var s claudeSession
-	err := row.Scan(&s.ID, &s.NodeID, &s.Cwd, &s.Title, &s.Model, &s.Effort, &s.Archived, &s.Revision, &s.ActiveTurn, &s.Persistence, &s.CreatedAt, &s.UpdatedAt, &s.AccountID, &s.ForkedFromSessionID, &s.ForkedFromTurnID, &s.HistoryAcknowledgementRequired)
+	err := row.Scan(&s.ID, &s.NodeID, &s.Cwd, &s.Title, &s.Model, &s.Effort, &s.Archived, &s.Revision, &s.ActiveTurn, &s.Persistence, &s.CreatedAt, &s.UpdatedAt, &s.AccountID, &s.ForkedFromSessionID, &s.ForkedFromTurnID, &s.FastMode, &s.HistoryAcknowledgementRequired)
 	if errors.Is(err, pgx.ErrNoRows) {
 		err = claudeError(404, "Claude session not found")
 	}
 	return s, err
+}
+
+// claudeTurnFastMode resolves Fast Mode for a turn. A conversation keeps its
+// own choice (nil follows the account); the account decides whether Fast Mode
+// may be used at all. It returns the choice to store and what the worker runs.
+func claudeTurnFastMode(body map[string]any, session *bool, accountAllows, nodeChooses bool) (*bool, bool, error) {
+	choice := session
+	if raw, provided := body["fastMode"]; provided {
+		value, valid := raw.(bool)
+		if !valid {
+			return nil, false, claudeError(400, "Invalid fastMode")
+		}
+		// Older Nodes apply the account setting to every turn.
+		if !nodeChooses {
+			return nil, false, claudeError(409, "Upgrade this Node to choose Claude Fast Mode per conversation")
+		}
+		choice = &value
+	}
+	return choice, accountAllows && (choice == nil || *choice), nil
 }
 func claudeSubpath(value string) bool {
 	return len(value) <= 1024 && !strings.ContainsAny(value, "\\\x00") && !strings.HasPrefix(value, "/") && (value == "" || path.Clean(value) == value && value != ".." && !strings.HasPrefix(value, "../"))
@@ -816,13 +836,17 @@ func (server *Server) claudeStartTurn(ctx context.Context, w http.ResponseWriter
 	if !clauderuntime.ValidEffort(effort) {
 		return claudeError(400, "Invalid effort")
 	}
+	fastChoice, fastMode, err := claudeTurnFastMode(b, s.FastMode, account.FastMode, node.Capabilities["claudeFastModeV1"] == true)
+	if err != nil {
+		return err
+	}
 
 	_, err = tx.Exec(ctx, `INSERT INTO mira_claude_turns(turn_id,session_id,node_id,revision,request,runtime_id,node_account_id,account_name)
  VALUES($1,$2,$3,$4,$5::json,$6,NULLIF($7,'')::uuid,(SELECT name FROM mira_claude_accounts WHERE node_account_id=NULLIF($7,'')::uuid))`, turnID, s.ID, nodeID, revision, request, state["runtimeId"], accountID)
 	if err != nil {
 		return err
 	}
-	_, err = tx.Exec(ctx, `UPDATE mira_claude_sessions SET active_turn=$2,node_id=$3,revision=$4,model=$5,effort=$6,cwd=$7,node_account_id=NULLIF($8,'')::uuid,persistence=CASE WHEN persistence='incomplete' THEN persistence ELSE 'pending' END,updated_at=now() WHERE session_id=$1`, s.ID, turnID, nodeID, revision, model, effort, cwd, accountID)
+	_, err = tx.Exec(ctx, `UPDATE mira_claude_sessions SET active_turn=$2,node_id=$3,revision=$4,model=$5,effort=$6,cwd=$7,node_account_id=NULLIF($8,'')::uuid,fast_mode=$9,persistence=CASE WHEN persistence='incomplete' THEN persistence ELSE 'pending' END,updated_at=now() WHERE session_id=$1`, s.ID, turnID, nodeID, revision, model, effort, cwd, accountID, fastChoice)
 	if err != nil {
 		return err
 	}
@@ -830,7 +854,7 @@ func (server *Server) claudeStartTurn(ctx context.Context, w http.ResponseWriter
 		return err
 	}
 
-	params := map[string]any{"runtimeId": state["runtimeId"], "action": "start", "sessionId": s.ID, "turnId": turnID, "revision": revision, "cwd": cwd, "model": model, "effort": effort, "text": text, "attachments": b["attachments"], "resume": saved, "instructions": instructions, "nodeAccountId": accountID,
+	params := map[string]any{"runtimeId": state["runtimeId"], "action": "start", "sessionId": s.ID, "turnId": turnID, "revision": revision, "cwd": cwd, "model": model, "effort": effort, "fastMode": fastMode, "text": text, "attachments": b["attachments"], "resume": saved, "instructions": instructions, "nodeAccountId": accountID,
 		// Workers batch events in order, relay deltas ephemerally and heartbeat.
 		"eventBatchV1": true}
 	result, err := server.channel.Invoke(ctx, nodeID, "claude", params, 30*time.Second)

@@ -81,6 +81,7 @@ jobs:
             tests/claude_lifecycle_test.mjs \
             tests/claude_credential_mirror_test.mjs \
             tests/claude_question_resume_test.mjs \
+            tests/claude_fast_mode_test.mjs \
             tests/antigravity_worker_test.mjs \
             tests/claude_cache_test.mjs \
             tests/account_recovery_test.mjs \

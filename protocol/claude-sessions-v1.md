@@ -16,7 +16,7 @@ Use Mira's existing administrator session; mutations require `X-Mira-CSRF`.
   the same creation; changed creation bodies conflict.
 - `GET sessions/{id}`: metadata, active turn, revision, and mirror state.
 - `PATCH sessions/{id}`: `{title?,archived?}`.
-- `POST sessions/{id}/turns`: `{requestId,text,nodeId?,cwd?,model?,effort?,attachments?,
+- `POST sessions/{id}/turns`: `{requestId,text,nodeId?,cwd?,model?,effort?,fastMode?,attachments?,
   continueAcknowledgedHistory?}`. Attachment entries have native `path`, `name`,
   and `mime`. The worker appends their names and paths to the user text; it does
   not inline file contents, so the agent reads attachments with its own tools. Request ID is the durable turn ID. Exact replay returns that ID,
@@ -200,8 +200,9 @@ The existing administrator account UI includes Claude bindings, exposed as
 from `nodeId`, `name`, optional `authType` (`api_key` default or `subscription`)
 and optional `loginEmail`; `PATCH /v1/claude/accounts/:id` changes `name` or
 `enabled`. `POST /v1/claude/accounts/:id/configure` sends a typed `provider`
-(`id`: `anthropic` or `bedrock`, `baseUrl`, `model`, Bedrock `region`, and optional
-default `effort`: `low`, `medium`, `high`, `xhigh` or `max`), optional `authType`
+(`id`: `anthropic` or `bedrock`, `baseUrl`, `model`, Bedrock `region`, optional
+default `effort`: `low`, `medium`, `high`, `xhigh` or `max`, and optional `fastMode`,
+which allows Fast Mode on an Anthropic provider), optional `authType`
 and optional `apiKey` through the private Node channel. Omit `apiKey` to retain
 it; an empty key clears it. Keys never enter PostgreSQL, account responses,
 desired state, or audit metadata.
@@ -235,6 +236,18 @@ When a turn resolves to the account's `model` and neither the request nor the se
 supplies an effort, the account's default `effort` is used; otherwise the SDK default
 applies. The account `model` is usually a full model ID while the native catalog lists
 aliases, so clients match it to catalog entries through `resolvedModel`.
+
+Fast Mode is allowed per account and chosen per conversation. The account's
+`provider.fastMode` lets its workers run the native eligibility check and is the
+default for conversations that have not chosen. A turn's boolean `fastMode` records
+the conversation's choice (schema 59, `mira_claude_sessions.fast_mode`; rebuildable
+from the latest accepted turn request); later turns and forks keep it when the field
+is omitted. A turn runs fast only when the account allows it and the choice is not
+`false`, and the worker passes that value as the SDK `fastMode` setting for the turn.
+Conversation summaries report the choice as `serviceTier`: `"fast"`, `"default"`, or
+`null` while the conversation follows the account. Nodes advertising
+`claudeFastModeV1` apply the per-turn value; older Nodes apply the account setting to
+every turn, so a turn that sends `fastMode` to one returns 409.
 
 Each turn appends the Node's `desiredAppServer.developerInstructionsFile`, shared with
 Codex, to the Claude Code system prompt. It uses the same bounded file-capability

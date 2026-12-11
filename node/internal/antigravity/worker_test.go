@@ -53,6 +53,8 @@ func runTestFixture(name string, args []string) {
 		fixtureGoogleTurn()
 	case "subagent":
 		fixtureSubagent()
+	case "catalog":
+		fixtureCatalog()
 	default:
 		fmt.Fprintf(os.Stderr, "unknown TEST_AGY_FIXTURE: %s\n", name)
 		os.Exit(2)
@@ -1955,6 +1957,281 @@ func TestLocalGoogleProfileSeesAtomicRotation(t *testing.T) {
 	}
 	if err := ensureNativeProfile(native, other); err == nil {
 		t.Fatal("accepted a different account's token directory")
+	}
+}
+
+func fixtureCatalog() {
+	effortsFor := map[string][]string{
+		"gemini-4-neon":                {"low", "medium", "high", "xhigh"},
+		"gemini-4-carbon":              {"low", "medium", "high"},
+		"gemini-pro-orchestrator-neon": nil,
+		"claude-opus-5-5":              {"low", "medium", "high"},
+	}
+	modelOptions := []any{
+		map[string]any{"value": "gemini-4-neon", "name": "Gemini 4 Neon"},
+		map[string]any{"value": "gemini-4-carbon", "name": "Gemini 4 Carbon"},
+		map[string]any{"value": "gemini-pro-orchestrator-neon", "name": "Orchestrator (Neon)"},
+		map[string]any{"value": "claude-opus-5-5", "name": "Claude Opus 5.5"},
+	}
+	availableModels := []any{
+		map[string]any{"modelId": "gemini-4-neon-high", "name": "Gemini 4 Neon (High)"},
+		map[string]any{"modelId": "gemini-4-neon-xhigh", "name": "Gemini 4 Neon (XHigh)"},
+		map[string]any{"modelId": "gemini-4-neon-medium", "name": "Gemini 4 Neon (Medium)"},
+		map[string]any{"modelId": "gemini-4-neon-low", "name": "Gemini 4 Neon (Low)"},
+		map[string]any{"modelId": "gemini-4-carbon-medium", "name": "Gemini 4 Carbon (Medium)"},
+		map[string]any{"modelId": "gemini-4-carbon-high", "name": "Gemini 4 Carbon (High)"},
+		map[string]any{"modelId": "gemini-4-carbon-low", "name": "Gemini 4 Carbon (Low)"},
+		map[string]any{"modelId": "gemini-pro-orchestrator-neon", "name": "Orchestrator (Neon)"},
+		map[string]any{"modelId": "claude-opus-5-5-low", "name": "Claude Opus 5.5 (Low)"},
+		map[string]any{"modelId": "claude-opus-5-5-medium", "name": "Claude Opus 5.5 (Medium)"},
+		map[string]any{"modelId": "claude-opus-5-5-high", "name": "Claude Opus 5.5 (High)"},
+	}
+	currentModel := "gemini-4-neon"
+	currentEffort := "high"
+	buildConfig := func() []any {
+		opts := []any{
+			map[string]any{"id": "model", "category": "model", "currentValue": currentModel, "options": modelOptions},
+		}
+		if levels := effortsFor[currentModel]; len(levels) > 0 {
+			if !slices.Contains(levels, currentEffort) {
+				currentEffort = "high"
+			}
+			eo := make([]any, 0, len(levels))
+			for _, lv := range levels {
+				eo = append(eo, map[string]any{"value": lv, "name": lv})
+			}
+			opts = append(opts, map[string]any{"id": "thought_level", "category": "thought_level", "currentValue": currentEffort, "options": eo})
+		}
+		return opts
+	}
+	omitSetConfigOptions := os.Getenv("FIXTURE_EMPTY_SET_CONFIG") == "1"
+	native := filepath.Join(os.Getenv("HOME"), ".gemini", "antigravity-cli", "conversations")
+	scanner := bufio.NewScanner(os.Stdin)
+	for scanner.Scan() {
+		var m map[string]any
+		if json.Unmarshal(scanner.Bytes(), &m) != nil {
+			continue
+		}
+		switch m["method"] {
+		case "initialize":
+			fixtureSend(map[string]any{"id": m["id"], "result": map[string]any{"protocolVersion": 1, "agentInfo": map[string]any{"version": "1.5.25"}}})
+		case "authenticate":
+			fixtureSend(map[string]any{"id": m["id"], "result": map[string]any{}})
+		case "session/new":
+			_ = os.MkdirAll(native, 0o700)
+			if db, err := sql.Open("sqlite", filepath.Join(native, testNativeID+".db")); err == nil {
+				_, _ = db.Exec("CREATE TABLE IF NOT EXISTS fixture (value TEXT)")
+				_ = db.Close()
+			}
+			fixtureSend(map[string]any{"id": m["id"], "result": map[string]any{
+				"sessionId": testNativeID,
+				"models": map[string]any{
+					"currentModelId":  "gemini-4-neon-high",
+					"availableModels": availableModels,
+				},
+				"configOptions": buildConfig(),
+			}})
+		case "session/set_config_option":
+			params, _ := m["params"].(map[string]any)
+			cid, val := str(params, "configId"), str(params, "value")
+			if cid == "model" {
+				if _, ok := effortsFor[val]; !ok {
+					fixtureSend(map[string]any{"id": m["id"], "error": map[string]any{"code": -32602, "message": "Unknown model " + val}})
+					continue
+				}
+				currentModel = val
+				if omitSetConfigOptions {
+					fixtureSend(map[string]any{"id": m["id"], "result": map[string]any{}})
+				} else {
+					fixtureSend(map[string]any{"id": m["id"], "result": map[string]any{"configOptions": buildConfig()}})
+				}
+			} else if cid == "thought_level" {
+				levels := effortsFor[currentModel]
+				if len(levels) == 0 || !slices.Contains(levels, val) {
+					fixtureSend(map[string]any{"id": m["id"], "error": map[string]any{"code": -32602, "message": fmt.Sprintf("Thinking level %q is not offered for model %q", val, currentModel)}})
+					continue
+				}
+				currentEffort = val
+				fixtureSend(map[string]any{"id": m["id"], "result": map[string]any{"configOptions": buildConfig()}})
+			}
+		case "session/prompt":
+			eff := ""
+			if len(effortsFor[currentModel]) > 0 {
+				eff = currentEffort
+			}
+			fixtureSend(map[string]any{"method": "session/update", "params": map[string]any{
+				"sessionId": testNativeID,
+				"update":    map[string]any{"sessionUpdate": "agent_message_chunk", "content": map[string]any{"type": "text", "text": currentModel + "|" + eff}},
+			}})
+			fixtureSend(map[string]any{"id": m["id"], "result": map[string]any{"stopReason": "end_turn"}})
+		}
+	}
+}
+
+func TestDescribeModelsAndEffortLevels(t *testing.T) {
+	for _, tc := range []struct {
+		name           string
+		emptySetConfig bool
+		wantDefaults   map[string]string
+	}{
+		{
+			name: "dynamic configOptions from set_config_option",
+			wantDefaults: map[string]string{
+				"gemini-4-neon":                "high",
+				"gemini-4-carbon":              "high",
+				"gemini-pro-orchestrator-neon": "",
+				"claude-opus-5-5":              "high",
+			},
+		},
+		{
+			name:           "fallback to availableModels variants when set_config_option returns empty",
+			emptySetConfig: true,
+			wantDefaults: map[string]string{
+				"gemini-4-neon":                "high",
+				"gemini-4-carbon":              "",
+				"gemini-pro-orchestrator-neon": "",
+				"claude-opus-5-5":              "",
+			},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Setenv("TEST_AGY_FIXTURE", "catalog")
+			if tc.emptySetConfig {
+				t.Setenv("FIXTURE_EMPTY_SET_CONFIG", "1")
+			} else {
+				t.Setenv("FIXTURE_EMPTY_SET_CONFIG", "")
+			}
+			dir := t.TempDir()
+			inW, outBuf, done := runWorkerInProcess(t, map[string]any{
+				"action": "describe",
+				"dir":    dir,
+				"cwd":    dir,
+				"binary": testSelfBinary(t),
+				"config": map[string]any{"authType": "api_key", "apiKey": "fixture-only"},
+			})
+			if err := <-done; err != nil {
+				t.Fatal(err)
+			}
+			_ = inW.Close()
+
+			var desc map[string]any
+			if err := json.Unmarshal(bytes.TrimSpace(outBuf.Bytes()), &desc); err != nil {
+				t.Fatalf("invalid describe output %q: %v", outBuf.String(), err)
+			}
+			if str(desc, "kind") != "description" || str(desc, "defaultModel") != "gemini-4-neon" || str(desc, "defaultEffort") != "high" {
+				t.Fatalf("unexpected description header: %#v", desc)
+			}
+			rawModels, _ := desc["models"].([]any)
+			if len(rawModels) != 4 {
+				t.Fatalf("expected 4 base models, got %d: %#v", len(rawModels), rawModels)
+			}
+			wantLevels := map[string][]string{
+				"gemini-4-neon":                {"low", "medium", "high", "xhigh"},
+				"gemini-4-carbon":              {"low", "medium", "high"},
+				"gemini-pro-orchestrator-neon": {},
+				"claude-opus-5-5":              {"low", "medium", "high"},
+			}
+			for _, item := range rawModels {
+				m, _ := item.(map[string]any)
+				id := str(m, "id")
+				want, ok := wantLevels[id]
+				if !ok {
+					t.Fatalf("unexpected model in catalog: %#v", m)
+				}
+				var got []string
+				for _, lv := range m["supportedEffortLevels"].([]any) {
+					got = append(got, lv.(string))
+				}
+				if len(got) != len(want) || (len(got) > 0 && !slices.Equal(got, want)) {
+					t.Fatalf("model %s efforts = %v, want %v", id, got, want)
+				}
+				if m["supportsEffort"] != (len(want) > 0) {
+					t.Fatalf("model %s supportsEffort = %v, want %v", id, m["supportsEffort"], len(want) > 0)
+				}
+				if str(m, "defaultEffort") != tc.wantDefaults[id] {
+					t.Fatalf("model %s defaultEffort = %q, want %q", id, str(m, "defaultEffort"), tc.wantDefaults[id])
+				}
+			}
+		})
+	}
+}
+
+func TestTurnModelAndEffortSelection(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		model     string
+		effort    string
+		wantReply string
+		wantModel string
+	}{
+		{name: "base model with explicit xhigh", model: "gemini-4-neon", effort: "xhigh", wantReply: "gemini-4-neon|xhigh", wantModel: "gemini-4-neon"},
+		{name: "switch model and effort", model: "gemini-4-carbon", effort: "medium", wantReply: "gemini-4-carbon|medium", wantModel: "gemini-4-carbon"},
+		{name: "switch to non-effort model ignores stale effort", model: "gemini-pro-orchestrator-neon", effort: "high", wantReply: "gemini-pro-orchestrator-neon|", wantModel: "gemini-pro-orchestrator-neon"},
+		{name: "legacy variant id resolves base model and effort", model: "gemini-4-neon-xhigh", effort: "", wantReply: "gemini-4-neon|xhigh", wantModel: "gemini-4-neon"},
+		{name: "legacy variant id honors explicit effort override", model: "gemini-4-neon-xhigh", effort: "low", wantReply: "gemini-4-neon|low", wantModel: "gemini-4-neon"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Setenv("TEST_AGY_FIXTURE", "catalog")
+			dir := t.TempDir()
+			var mu sync.Mutex
+			var replyText, resultModel string
+			var finish map[string]any
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				raw, _ := io.ReadAll(r.Body)
+				_, suffix, _ := strings.Cut(r.URL.Path, "/storage/turn/")
+				var body any = map[string]any{}
+				if suffix == "base" {
+					body = nil
+				}
+				if strings.HasPrefix(suffix, "events/") {
+					var ev map[string]any
+					if json.Unmarshal(raw, &ev) == nil {
+						mu.Lock()
+						if str(ev, "type") == "result" {
+							resultModel = str(ev, "model")
+						}
+						if upd, _ := ev["update"].(map[string]any); upd != nil && str(upd, "sessionUpdate") == "agent_message_chunk" {
+							if c, _ := upd["content"].(map[string]any); c != nil {
+								replyText += str(c, "text")
+							}
+						}
+						mu.Unlock()
+					}
+				} else if suffix == "finish" {
+					mu.Lock()
+					_ = json.Unmarshal(raw, &finish)
+					mu.Unlock()
+				}
+				w.Header().Set("Content-Type", "application/json")
+				_ = json.NewEncoder(w).Encode(body)
+			}))
+			defer srv.Close()
+
+			inW, _, done := runWorkerInProcess(t, map[string]any{
+				"action":     "start",
+				"dir":        dir,
+				"cwd":        dir,
+				"binary":     testSelfBinary(t),
+				"turn":       "turn",
+				"endpoint":   srv.URL,
+				"credential": "fixture-only",
+				"config":     map[string]any{"authType": "api_key", "apiKey": "fixture-only"},
+				"text":       "hello",
+				"model":      tc.model,
+				"effort":     tc.effort,
+			})
+			if err := <-done; err != nil {
+				t.Fatal(err)
+			}
+			_ = inW.Close()
+
+			if str(finish, "error") != "" {
+				t.Fatalf("unexpected finish error: %v", finish)
+			}
+			if replyText != tc.wantReply || resultModel != tc.wantModel {
+				t.Fatalf("reply=%q resultModel=%q, want reply=%q model=%q", replyText, resultModel, tc.wantReply, tc.wantModel)
+			}
+		})
 	}
 }
 

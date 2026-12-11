@@ -122,6 +122,7 @@ func (runtimeValue *capabilityRuntime) advertisedCapabilities(context.Context) m
 		"claudeAccountsV1":                true,
 		"claudeSteerV1":                   true,
 		"claudeExecutionStatusV1":         true,
+		"claudeFastModeV1":                true,
 		"claudeTitleV1":                   true,
 		"claudeUsageV1":                   true,
 		"codexAccountsV1":                 true,

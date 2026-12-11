@@ -1,4 +1,5 @@
 import { engineLabel, isNativeEngine } from "../server/public/engines.js";
+import { ClaudeRuntime } from "../server/public/claude.js";
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import vm from "node:vm";
@@ -67,7 +68,7 @@ function fixture({ effort = "xhigh", cached = true, loaded = true } = {}) {
     "refreshAccountChoices", "saveOpenTranscript", "fillTranscriptHistory",
   ]) context[name] = () => {};
   for (const name of [
-    "modelCatalogForConversation", "conversationModelDefinition", "conversationEffortOptions", "lastUsedConversationSettings",
+    "resolveCatalogModel", "modelCatalogForConversation", "conversationModelDefinition", "conversationEffortOptions", "lastUsedConversationSettings", "lastUsedAccountThread",
     "loadLastAccountSettings", "conversationSupportsFast", "selectedConversationTier", "conversationIsFast",
     "selectedConversationEffort", "resumeAgentThread", "restoreAgentThread", "sendAgentMessage",
   ]) vm.runInContext(source(name), context);
@@ -134,4 +135,102 @@ test("legacy Nodes without an account binding use history without a cached accou
   agent.lastAccountSettings = null;
   assert.equal(context.selectedConversationEffort(), "xhigh");
   assert.equal(context.selectedConversationTier(), "default");
+});
+
+test("Antigravity catalog parses per-model effort levels and normalizes legacy variant defaults", async () => {
+  const api = async path => {
+    if (path.endsWith("/prepare")) return { status: "ready" };
+    if (path.endsWith("/describe")) {
+      return {
+        defaultModel: "gemini-4-neon",
+        defaultEffort: "high",
+        models: [
+          { id: "gemini-4-neon", displayName: "Gemini 4 Neon", supportsEffort: true, supportedEffortLevels: ["low", "medium", "high", "xhigh"], defaultEffort: "high" },
+          { id: "gemini-4-carbon", displayName: "Gemini 4 Carbon", supportsEffort: true, supportedEffortLevels: ["low", "medium", "high"], defaultEffort: "high" },
+          { id: "gemini-pro-orchestrator-neon", displayName: "Orchestrator (Neon)", supportsEffort: false, supportedEffortLevels: [] },
+        ],
+      };
+    }
+    throw new Error(path);
+  };
+  const runtime = new ClaudeRuntime(api, "antigravity");
+  const catalog = await runtime.models({ nodeId: "node", nodeAccountId: "agy-b", reportedAppServer: { provider: { model: "gemini-4-neon-xhigh" } } });
+  assert.equal(catalog.defaultModel, "gemini-4-neon");
+  assert.equal(catalog.configuredReasoningEffort, "xhigh");
+  assert.equal(catalog.models.length, 3);
+  assert.equal(catalog.models[0].defaultReasoningEffort, "high");
+  assert.equal(catalog.models[2].supportsEffort, false);
+  assert.deepEqual(catalog.models[2].supportedReasoningEfforts, []);
+});
+
+test("Antigravity composer switches per-model efforts cleanly and resolves legacy variant threads", async () => {
+  const catalog = {
+    defaultModel: "gemini-4-neon",
+    configuredReasoningEffort: "high",
+    models: [
+      { model: "gemini-4-neon", displayName: "Gemini 4 Neon", supportsEffort: true, defaultReasoningEffort: "high", supportedReasoningEfforts: [{ reasoningEffort: "low" }, { reasoningEffort: "medium" }, { reasoningEffort: "high" }, { reasoningEffort: "xhigh" }] },
+      { model: "gemini-4-carbon", displayName: "Gemini 4 Carbon", supportsEffort: true, defaultReasoningEffort: "high", supportedReasoningEfforts: [{ reasoningEffort: "low" }, { reasoningEffort: "medium" }, { reasoningEffort: "high" }] },
+      { model: "gemini-pro-orchestrator-neon", displayName: "Orchestrator (Neon)", supportsEffort: false, supportedReasoningEfforts: [] },
+    ],
+  };
+  const node = { nodeId: "node", engine: "antigravity", nodeAccountId: "agy-b", status: "online" };
+  const legacyThread = { threadId: "legacy-1", sessionId: "legacy-1", engine: "antigravity", nodeAccountId: "agy-b", runtimeNodeId: "node", model: "gemini-4-neon-xhigh", reasoningEffort: "", updatedAt: "2026-12-11T10:00:00Z" };
+  const agent = {
+    threads: [legacyThread], threadId: "legacy-1", modelChoice: null, effortChoice: null, fastChoice: null,
+    threadReasoningEffort: null, lastAccountSettings: null, modelCatalog: catalog, modelCatalogKey: "catalog",
+    activeTurns: new Map(), untitledNewThreadIds: new Set(), projectOpen: new Map(),
+  };
+  let sentBody = null;
+  const runtime = {
+    engine: "antigravity", cursor: 0, turnRequests: new Map(), steerRequests: new Map(),
+    prepare: async () => {},
+    call: async () => ({ sessionId: "new-1" }),
+    reset() {},
+    send: async (_thread, body) => { sentBody = body; return { turnId: "turn-1" }; },
+  };
+  const context = vm.createContext({
+    agent, isNativeEngine, engineLabel, crypto, composerDraftKey: "personal:new", composerDraftRemoveKey: null,
+    selectedAccountNode: () => node, conversationEngine: () => "antigravity", conversationModelKey: () => "catalog",
+    currentAgentThread: () => agent.threads.find(row => row.threadId === agent.threadId),
+    nativeRuntime: () => runtime, claudeHistoryAcknowledgementRequired: () => false,
+    conversationPath: () => "/v1/antigravity/conversations",
+    api: async () => ({ threadId: "new-1", sessionId: "new-1", engine: "antigravity", nodeAccountId: "agy-b", runtimeNodeId: "node", model: "gemini-4-neon", reasoningEffort: "" }),
+    acceptClaudeSummary: thread => { agent.threads.push(thread); agent.threadReasoningEffort = thread.reasoningEffort || null; },
+    prepareTurnInput: async () => ({ nativeAttachments: [] }),
+    projectForThread: () => ({ key: "project" }),
+    conversationTimeline: { select() {} },
+    loadClaudeTranscript: async () => {},
+    loadAgentThreads: async () => {},
+    $: () => ({ value: "/work", checked: false, focus() {}, addEventListener() {} }),
+  });
+  for (const name of ["stopAgentRecovery", "closeAgentSocket", "updateReplyProgress", "saveComposerDraft", "writeBrowserRoute", "refreshAccountChoices", "renderAgentThreads", "regenerateThreadTitle"]) context[name] = () => {};
+  for (const name of [
+    "resolveCatalogModel", "modelCatalogForConversation", "conversationModelDefinition", "conversationEffortOptions",
+    "lastUsedConversationSettings", "lastUsedAccountThread", "selectedConversationModel", "selectedConversationEffort",
+    "chooseConversationModel", "conversationSupportsFast", "selectedConversationTier", "conversationIsFast", "sendClaudeMessage",
+  ]) vm.runInContext(source(name), context);
+
+  // Opening a legacy thread with a variant model ID resolves base model + inferred xhigh.
+  assert.equal(context.selectedConversationModel(), "gemini-4-neon");
+  assert.equal(context.selectedConversationEffort(), "xhigh");
+
+  // Switching to gemini-4-carbon drops unsupported xhigh and does not leak it back from the thread.
+  context.chooseConversationModel("gemini-4-carbon");
+  assert.deepEqual([...context.conversationEffortOptions().map(o => o.reasoningEffort)], ["low", "medium", "high"]);
+  assert.equal(context.selectedConversationEffort(), "high");
+
+  // Switching to Orchestrator disables thinking effort completely.
+  context.chooseConversationModel("gemini-pro-orchestrator-neon");
+  assert.deepEqual([...context.conversationEffortOptions()], []);
+  assert.equal(context.selectedConversationEffort(), null);
+
+  // A brand-new conversation inherits base model + xhigh from the legacy thread and keeps xhigh across session creation.
+  agent.threadId = null;
+  agent.modelChoice = null;
+  agent.effortChoice = null;
+  assert.equal(context.selectedConversationModel(), "gemini-4-neon");
+  assert.equal(context.selectedConversationEffort(), "xhigh");
+  await context.sendClaudeMessage("hello", [], null);
+  assert.equal(sentBody.model, "gemini-4-neon");
+  assert.equal(sentBody.effort, "xhigh");
 });

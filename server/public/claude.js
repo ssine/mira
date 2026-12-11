@@ -355,16 +355,33 @@ export class ClaudeRuntime {
     await this.prepare(node.nodeId, progress);
     const info = await this.call(`runtimes/${node.nodeId}/describe`, { nodeAccountId: node.nodeAccountId || "" });
     const provider = node.reportedAppServer?.provider || {}, catalog = info.models || [];
-    const efforts = m => m.supportsEffort === false ? [] : (m.supportedEffortLevels || []).map(reasoningEffort => ({ reasoningEffort }));
+    const effortMeta = m => {
+      const supportedReasoningEfforts = m?.supportsEffort === false ? [] : (m?.supportedEffortLevels || []).map(reasoningEffort => ({ reasoningEffort }));
+      const defaultReasoningEffort = supportedReasoningEfforts.some(item => item.reasoningEffort === m?.defaultEffort) ? m.defaultEffort : null;
+      return {
+        supportedReasoningEfforts,
+        ...(typeof m?.supportsEffort === "boolean" ? { supportsEffort: m.supportsEffort } : {}),
+        ...(defaultReasoningEffort ? { defaultReasoningEffort } : {}),
+      };
+    };
+    const fast = m => typeof m?.supportsFastMode === "boolean" ? { supportsFastMode: m.supportsFastMode } : {};
     // [1m] is a catalog capability suffix; the CLI accepts the base alias.
-    const models = catalog.map(m => ({ model: String(m.value || m.id || "").replace(/\[1m\]$/i, ""), displayName: m.displayName || m.value, description: m.description, supportedReasoningEfforts: efforts(m) }));
-    // The SDK lists aliases; an account's full model ID borrows the capabilities of the alias resolving to it.
-    if (provider.model && !models.some(m => m.model === provider.model)) {
-      const base = id => String(id || "").replace(/\[1m\]$/i, "");
-      const match = catalog.find(m => m.resolvedModel === provider.model) || catalog.find(m => base(m.resolvedModel) === base(provider.model));
-      models.unshift({ model: provider.model, displayName: match?.displayName || provider.model, description: "账号默认模型", supportedReasoningEfforts: match ? efforts(match) : [] });
+    const models = catalog.map(m => ({ model: String(m.value || m.id || "").replace(/\[1m\]$/i, ""), displayName: m.displayName || m.value || m.id, description: m.description, ...effortMeta(m), ...fast(m) }));
+    let accountModel = provider.model || "", accountEffort = provider.effort || null;
+    if (accountModel && !models.some(m => m.model === accountModel)) {
+      const variant = this.engine === "antigravity" ? /^(.+)-(minimal|low|medium|high|xhigh|max)$/i.exec(accountModel) : null;
+      const baseMatch = variant ? models.find(m => m.model === variant[1] && m.supportedReasoningEfforts.some(item => item.reasoningEffort === variant[2].toLowerCase())) : null;
+      if (baseMatch) {
+        accountModel = baseMatch.model;
+        accountEffort ||= variant[2].toLowerCase();
+      } else {
+        // The SDK lists aliases; an account's full model ID borrows the capabilities of the alias resolving to it.
+        const base = id => String(id || "").replace(/\[1m\]$/i, "");
+        const match = catalog.find(m => m.resolvedModel === accountModel) || catalog.find(m => base(m.resolvedModel) === base(accountModel));
+        models.unshift({ model: accountModel, displayName: match?.displayName || accountModel, description: "账号默认模型", ...(match ? effortMeta(match) : { supportedReasoningEfforts: [] }), ...fast(match) });
+      }
     }
-    return { defaultModel: provider.model || info.defaultModel || models[0]?.model, configuredReasoningEffort: provider.effort || null, models };
+    return { defaultModel: accountModel || info.defaultModel || models[0]?.model, configuredReasoningEffort: accountEffort || info.defaultEffort || null, models, catalogFormat: 2 };
   }
   // Reads every older page into rows without building the transcript; the
   // caller paints once. Stops on a selection change (epoch) or `cancelled()`.

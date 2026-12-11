@@ -412,10 +412,10 @@ func (server *Server) claudeFork(ctx context.Context, w http.ResponseWriter, r *
 
 	_, err = tx.Exec(ctx, `INSERT INTO mira_claude_sessions(
  session_id,request_id,create_digest,node_id,cwd,title,model,effort,node_account_id,
- archived,revision,active_turn,persistence,forked_from_session_id,forked_from_turn_id)
- VALUES($1,$2,$3,$4,$5,$6,$7,$8,NULLIF($9,'')::uuid,false,$10,NULL,'saved',$11,$12)`,
+ archived,revision,active_turn,persistence,forked_from_session_id,forked_from_turn_id,fast_mode)
+ VALUES($1,$2,$3,$4,$5,$6,$7,$8,NULLIF($9,'')::uuid,false,$10,NULL,'saved',$11,$12,$13)`,
 		newSessionID, requestID, createDigest, src.NodeID, src.Cwd, forkTitle, src.Model, src.Effort, src.AccountID,
-		target.revision, src.ID, target.turnID,
+		target.revision, src.ID, target.turnID, src.FastMode,
 	)
 	if err != nil {
 		return err
