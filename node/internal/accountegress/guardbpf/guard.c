@@ -219,8 +219,14 @@ static __always_inline long denied(void) {
   return v;
 }
 SEC("lsm/socket_create") long family(u64 *args) {
-  if (args[4])
-    return (int)args[4];
+  long previous = (int)args[4];
+  if (previous) {
+    // LSM hooks return zero or a negative errno. Older verifiers require the
+    // bound to be visible even when chaining a preceding LSM's decision.
+    if (previous < -4095 || previous > 0)
+      return denied();
+    return previous;
+  }
   struct cfg *c = policy();
   if (!c || cgid() != c->cgid || tool(c))
     return 0;

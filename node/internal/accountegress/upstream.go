@@ -8,7 +8,10 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"time"
+
+	"github.com/ssine/mira/node/internal/procgroup"
 )
 
 // One running sing-box may serve many independent account listeners. The
@@ -101,9 +104,28 @@ func (m *Manager) takeUpstream(spec Spec) (*upstream, error) {
 	ports = nil
 	ctx, cancel := context.WithCancel(context.Background())
 	u.cancel = cancel
-	cmd := exec.CommandContext(ctx, m.binary, "run", "-c", path)
-	cmd.WaitDelay = 2 * time.Second
-	if e = cmd.Start(); e != nil {
+	start := func() (*exec.Cmd, func() bool, error) {
+		cmd := exec.CommandContext(ctx, m.binary, "run", "-c", path)
+		cmd.WaitDelay = 2 * time.Second
+		if runtime.GOOS == "windows" {
+			procgroup.Configure(cmd)
+		}
+		if err := cmd.Start(); err != nil {
+			return nil, nil, err
+		}
+		if runtime.GOOS != "windows" {
+			return cmd, nil, nil
+		}
+		release, err := procgroup.Guard(cmd)
+		if err != nil {
+			_ = cmd.Process.Kill()
+			_ = cmd.Wait()
+			return nil, nil, err
+		}
+		return cmd, release, nil
+	}
+	cmd, release, e := start()
+	if e != nil {
 		cancel()
 		return nil, fmt.Errorf("start account egress: %w", e)
 	}
@@ -116,17 +138,16 @@ func (m *Manager) takeUpstream(spec Spec) (*upstream, error) {
 		for {
 			if cmd != nil {
 				_ = cmd.Wait()
+				if release != nil {
+					release()
+				}
 			}
 			select {
 			case <-ctx.Done():
 				return
 			case <-time.After(3 * time.Second):
 			}
-			cmd = exec.CommandContext(ctx, m.binary, "run", "-c", path)
-			cmd.WaitDelay = 2 * time.Second
-			if cmd.Start() != nil {
-				cmd = nil
-			}
+			cmd, release, _ = start()
 		}
 	}()
 	success = true

@@ -44,6 +44,28 @@ func setupPort(root *os.Root, id string) (int, error) {
 	}
 	return cfg.Port, nil
 }
+
+// The launching user needs to traverse the root-owned coordination directories
+// even when setup runs from a service with UMask=0077.
+func guardDirectory(path string, existingOK bool) error {
+	if err := os.Mkdir(path, 0755); err != nil && !(existingOK && os.IsExist(err)) {
+		return err
+	}
+	fd, err := unix.Open(path, unix.O_RDONLY|unix.O_DIRECTORY|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0)
+	if err != nil {
+		return err
+	}
+	defer unix.Close(fd)
+	var st unix.Stat_t
+	if err = unix.Fstat(fd, &st); err != nil {
+		return err
+	}
+	if st.Uid != 0 {
+		return errors.New("kernel policy directory must be owned by root")
+	}
+	return unix.Fchmod(fd, 0755)
+}
+
 func GuardSetupCommand(args []string) error {
 	f := flag.NewFlagSet("egress-guard-setup", flag.ContinueOnError)
 	root := f.String("account-dir", "", "absolute account-egress directory")
@@ -75,7 +97,10 @@ func GuardSetupCommand(args []string) error {
 			}
 		}
 	}
-	if e := os.MkdirAll(admissionDir(*root), 0755); e != nil {
+	if e := guardDirectory(filepath.Dir(admissionDir(*root)), true); e != nil {
+		return e
+	}
+	if e := guardDirectory(admissionDir(*root), true); e != nil {
 		return e
 	}
 	lock, e := hostlock.Acquire(context.Background(), filepath.Join(admissionDir(*root), "setup.lock"), 3*time.Second)

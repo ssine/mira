@@ -1,7 +1,7 @@
 FROM node:22-bookworm-slim AS build
 
 ARG TARGETARCH
-ARG MIRA_VERSION=1.0.164
+ARG MIRA_VERSION=1.0.165
 
 WORKDIR /src
 # Build from the repository root after producing the matching native bundle.

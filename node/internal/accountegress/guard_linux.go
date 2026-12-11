@@ -277,7 +277,7 @@ func provisionLinux(root, id, parent string, uid, gid, port int) error {
 		return errors.New("account guard is already provisioned")
 	}
 	group := filepath.Join(parent, brokerName(root)[:24]+"-"+id)
-	if e := os.Mkdir(group, 0755); e != nil {
+	if e := guardDirectory(group, false); e != nil {
 		return e
 	}
 	pins := filepath.Join("/sys/fs/bpf", brokerName(root), id)
@@ -292,10 +292,10 @@ func provisionLinux(root, id, parent string, uid, gid, port int) error {
 			os.Remove(group)
 		}
 	}()
-	if e := os.MkdirAll(filepath.Dir(pins), 0755); e != nil {
+	if e := guardDirectory(filepath.Dir(pins), true); e != nil {
 		return e
 	}
-	if e := os.Mkdir(pins, 0755); e != nil {
+	if e := guardDirectory(pins, false); e != nil {
 		return e
 	}
 	s, e := os.Stat(group)

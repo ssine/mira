@@ -52,21 +52,9 @@ func ensureSingleImageOpenSSHRoles(self, parent string) (string, error) {
 		return "", err
 	}
 	dir := filepath.Join(parent, Version, runtime.GOOS+"-"+runtime.GOARCH+"-"+hex.EncodeToString(digest.Sum(nil)))
-	if err = os.MkdirAll(dir, 0700); err != nil {
-		return "", fmt.Errorf("prepare embedded SSH role links: %w", err)
-	}
-	if runtime.GOOS == "windows" {
-		f, openErr := os.Open(dir)
-		if openErr != nil {
-			return "", openErr
-		}
-		err = protectIdentityFile(f)
-		f.Close()
-	} else {
-		err = os.Chmod(dir, 0700)
-	}
+	dir, err = prepareSSHRoleDirectory(dir)
 	if err != nil {
-		return "", fmt.Errorf("protect embedded SSH role directory: %w", err)
+		return "", fmt.Errorf("prepare embedded SSH role links: %w", err)
 	}
 	names := []string{"mira", "ssh", "sshd", "sshd-session", "sshd-auth", "scp", "sftp", "sftp-server", "ssh-keygen"}
 	if runtime.GOOS == "windows" {

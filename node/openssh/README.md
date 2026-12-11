@@ -140,3 +140,5 @@ tests the installer launcher in an isolated user task, window close/reopen, dupl
 launch, log output and confirmed exit without replacing the installed Node task.
 Tests exercise Mira enrollment, identities and reverse relay. See
 [protocol/ssh-v1.md](../../protocol/ssh-v1.md) for boundaries and CLI changes.
+
+On Windows, a standalone image creates its fallback role directory with a private ACL at creation. Each OS account has its own directory. Reopening it validates the ACL without changing the permissions of the hard-linked release executable.
