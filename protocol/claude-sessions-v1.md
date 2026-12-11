@@ -143,6 +143,11 @@ Neither a failed batch nor a missing display event authorizes replaying tool eff
 
 ### Event batches and live relay (schema 45 Servers)
 
+The Node forwards managed worker reads and writes through the same authenticated
+HTTP API. The worker's private transport accepts only events, transcript entries
+and subkey reads for its bound session. It preserves cache headers, operation IDs
+and streaming bodies. Server credentials stay with the Node.
+
 Turn `start` parameters carry `eventBatchV1:true` when the Server accepts batches.
 Such workers post `POST sessions/{id}/events` as `{items:[...]}`, in SDK order:
 

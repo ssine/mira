@@ -6,7 +6,8 @@ import { TurnLifecycle } from "./turn-lifecycle.mjs";
 import { mirrorResumeCredentials } from "./credential-mirror.mjs";
 import { answerContinuation, questionCredentials } from "./question-credentials.mjs";
 
-const lines = createInterface({ input: process.stdin });
+const nodeStore = process.argv[2] === "--node-store" ? (await import("./node-store.mjs")).openNodeStore() : null;
+const lines = createInterface({ input: nodeStore?.control ?? process.stdin });
 const privacyInstructions = `Privacy defaults:
 - Do not put the signed-in account email address in a User-Agent, request header, URL, or request body unless the user asks for it or the remote service requires it.
 - Use a generic client name for shell HTTP requests. Prefer not to reveal the local username, hostname, or home-directory path in outbound requests.
@@ -225,10 +226,10 @@ async function steer({ steerId, text, attachments }) {
     });
     steers.set(steerId, outcome);
   }
-  process.stdout.write(JSON.stringify({ steerId, ...(await outcome) }) + "\n");
+  (nodeStore?.control ?? process.stdout).write(JSON.stringify({ steerId, ...(await outcome) }) + "\n");
 }
 async function main(spec) {
-  client = serverClient(spec);
+  client = serverClient(spec, nodeStore?.request);
   // A resumed CLI reads a private copy of the login; keep it current.
   const stopMirror = mirrorResumeCredentials(process.env.MIRA_NODE_CLAUDE_CONFIG_DIR);
   let degraded = false,
@@ -365,10 +366,8 @@ async function main(spec) {
   } catch (error) {
     failed = !interrupted;
     // SDK errors may contain provider output, but never include the Mira credential.
-    const text = String(error?.message || "Claude runtime failed").replaceAll(
-      spec.credential,
-      "[redacted]",
-    );
+    const message = String(error?.message || "Claude runtime failed");
+    const text = spec.credential ? message.replaceAll(spec.credential, "[redacted]") : message;
     try {
       if (!interrupted)
         await client.event({
@@ -398,7 +397,8 @@ async function main(spec) {
     }
     client?.close();
     lines.close();
-    process.stdin.destroy();
+    if (nodeStore) nodeStore.close();
+    else process.stdin.destroy();
   }
 }
 // A one-shot, tool-free request for a conversation title. It never resumes or

@@ -364,7 +364,7 @@ func (m *Manager) start(params map[string]any) (any, error) {
 		return result, err
 	}
 	params["cache"] = map[string]string{"root": m.cacheRoot, "config": m.cacheConfig}
-	cmd := exec.Command(nodeBinary(), filepath.Join(m.dir, "worker.mjs"))
+	cmd := exec.Command(nodeBinary(), filepath.Join(m.dir, "worker.mjs"), "--node-store")
 	cmd.Env = append(env, m.debugLogEnv("turn", accountID, id)...)
 	cmd.Dir = m.dir
 	procgroup.Configure(cmd)
@@ -374,33 +374,14 @@ func (m *Manager) start(params map[string]any) (any, error) {
 		return nil, err
 	}
 	defer releaseGuard()
-	input, err := cmd.StdinPipe()
-	if err != nil {
-		release()
-		return nil, err
-	}
-	// Transcripts flow directly to Server; stdout carries only steer
-	// acknowledgements and stderr is not an unbounded log.
-	p := &process{accountID: accountID, command: cmd, input: input, done: make(chan struct{}), release: release}
-	cmd.Stdout = &p.acks
+	p := &process{accountID: accountID, command: cmd, done: make(chan struct{}), release: release}
 	cmd.Stderr = io.Discard
 	cmd.WaitDelay = 2 * time.Second
-	if err = cmd.Start(); err != nil {
-		input.Close()
-		release()
-		return nil, err
-	}
-	cleanup, err := procgroup.Guard(cmd)
+	closeStore, err := startTurnWorker(cmd, p, params)
 	if err != nil {
-		procgroup.Kill(cmd)
-		_ = input.Close()
-		_ = cmd.Wait()
 		release()
 		return nil, err
 	}
-	var stopOnce sync.Once
-	var stopped bool
-	p.stop = func() bool { stopOnce.Do(func() { stopped = cleanup() }); return stopped }
 	m.processes[id] = p
 	m.accepted[id] = true
 	if len(m.accepted) > 4096 {
@@ -411,20 +392,13 @@ func (m *Manager) start(params map[string]any) (any, error) {
 			}
 		}
 	}
-	encoded, _ := json.Marshal(params)
-	// Startup stdin is bounded too: a wedged worker must not hold m.mu and
-	// prevent shutdown or reconciliation. Failure retains the accepted ID.
-	err = writeProcessControl(p, append(encoded, '\n'))
-	if err != nil {
-		p.stop()
-	}
 	go func() {
 		_ = cmd.Wait()
+		closeStore()
 		// A normal exit may leave the CLI completing an OAuth refresh; let it
 		// save before the group is killed and the account egress is released.
 		procgroup.Settle(cmd, processSettleGrace)
 		stopped := p.stop()
-		_ = input.Close()
 		m.mu.Lock()
 		m.unconfirmedExit = m.unconfirmedExit || !stopped
 		delete(m.processes, id)
@@ -432,7 +406,7 @@ func (m *Manager) start(params map[string]any) (any, error) {
 		p.release()
 		close(p.done)
 	}()
-	return map[string]any{"accepted": true}, err
+	return map[string]any{"accepted": true}, nil
 }
 
 // accountBusyLocked reports a running or starting turn for the account.
@@ -529,8 +503,11 @@ func (m *Manager) writeControl(params map[string]any) (any, error) {
 	if closed || p == nil {
 		return nil, errors.New("Claude turn is no longer running on this Node")
 	}
-	body, _ := json.Marshal(params)
-	err := writeProcessControl(p, append(body, '\n'))
+	body, err := workerCommand(params)
+	if err != nil {
+		return nil, err
+	}
+	err = writeProcessControl(p, body)
 	return map[string]any{"accepted": err == nil}, err
 }
 
@@ -553,9 +530,12 @@ func (m *Manager) steer(params map[string]any) (any, error) {
 	if p == nil {
 		return map[string]any{"accepted": false, "reason": "turn_finishing"}, nil
 	}
+	body, err := workerCommand(params)
+	if err != nil {
+		return nil, err
+	}
 	ack := p.acks.wait(steerID)
-	body, _ := json.Marshal(params)
-	err := writeProcessControl(p, append(body, '\n'))
+	err = writeProcessControl(p, body)
 	if err != nil {
 		p.acks.cancel(steerID, ack)
 		return nil, err // An ambiguous write must not cause a new-turn replay.
@@ -665,7 +645,7 @@ func (b *boundedOutput) Write(p []byte) (int, error) {
 
 func (b *boundedOutput) Bytes() []byte { return b.buffer.Bytes() }
 
-// ackReader receives a turn worker's stdout: one JSON acknowledgement per steer
+// ackReader reads the worker's control stream: one JSON acknowledgement per steer
 // command, delivered to the oldest request waiting for that steer ID.
 type ackReader struct {
 	mu      sync.Mutex

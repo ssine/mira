@@ -36,12 +36,15 @@ func steerProcess(t *testing.T, m *Manager, reply func(command map[string]any) s
 func TestSteerWaitsForTheWorkerVerdict(t *testing.T) {
 	m := New(t.TempDir())
 	steerProcess(t, m, func(command map[string]any) string {
+		if _, exists := command["credential"]; exists {
+			t.Error("Node credential reached worker control stream")
+		}
 		if command["action"] != "steer" || command["text"] != "also check the tests" {
 			return "{}\n"
 		}
 		return "not json\n" + `{"steerId":"other","accepted":true}` + "\n" + `{"steerId":"` + command["steerId"].(string) + `","accepted":true}` + "\n"
 	})
-	result, err := m.Call(map[string]any{"action": "steer", "turnId": "turn", "steerId": "one", "text": "also check the tests"})
+	result, err := m.Call(map[string]any{"action": "steer", "turnId": "turn", "steerId": "one", "text": "also check the tests", "credential": "fixture"})
 	if err != nil || result.(map[string]any)["accepted"] != true {
 		t.Fatalf("steer: %v %v", result, err)
 	}

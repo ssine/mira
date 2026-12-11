@@ -395,6 +395,12 @@ ordinary model error does not. Historical `persistence=incomplete` stays intact 
 remains visible in conversation details, while an acknowledged gap stops occupying
 the composer. Older Servers without this projection retain the conservative prompt.
 
+For managed turns, the SDK host sends session storage operations over private
+standard pipes to the Node. A multiplexed HTTP/2 connection carries control
+messages, event batches and streamed transcript reads independently. The Node
+pins each request to the current session, turn and revision and supplies its
+credential. Both the SDK host and Claude Code keep the account's network guard.
+
 Workers send SDK events through one ordered queue: many events per request, each
 batch frozen and retried byte-for-byte, with an empty heartbeat batch every five
 seconds while idle. A permanently failed batch stops the turn as a failed write

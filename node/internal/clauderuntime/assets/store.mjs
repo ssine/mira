@@ -9,7 +9,7 @@ export function serverClient({
   revision,
   cache,
   eventBatchV1,
-}) {
+}, nodeRequest) {
   const base = new URL(endpoint);
   if (
     !["http:", "https:"].includes(base.protocol) ||
@@ -26,7 +26,7 @@ export function serverClient({
       method: body === undefined ? "GET" : "POST",
       redirect: "error",
       headers: {
-        authorization: `Bearer ${credential}`,
+        ...(nodeRequest ? {} : { authorization: `Bearer ${credential}` }),
         "content-type": raw ? "application/x-ndjson" : "application/json",
         "x-mira-claude-turn": turnId,
         "x-mira-claude-revision": String(revision),
@@ -39,10 +39,11 @@ export function serverClient({
     for (let attempt = 0; ; attempt++) {
       let retryable = true;
       try {
-        const response = await fetch(new URL(root + path, base), {
+        const attemptOptions = {
           ...options,
           signal: AbortSignal.timeout(Math.max(1, Math.ceil(deadline - performance.now()))),
-        });
+        };
+        const response = nodeRequest ? await nodeRequest(path, attemptOptions) : await fetch(new URL(root + path, base), attemptOptions);
         if (response.ok) return response;
         retryable = [408, 429, 500, 502, 503, 504].includes(response.status);
         await response.body?.cancel();

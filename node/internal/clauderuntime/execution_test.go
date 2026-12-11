@@ -97,7 +97,7 @@ func TestExecutionShutdownReapsUnresponsiveWorker(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(m.dir, "worker.mjs"), []byte("process.stdin.resume(); setInterval(()=>{},1000);"), 0600); err != nil {
 		t.Fatal(err)
 	}
-	_, err := m.Call(map[string]any{"action": "start", "runtimeId": m.runtimeID, "turnId": executionTestTurn})
+	_, err := m.Call(map[string]any{"action": "start", "runtimeId": m.runtimeID, "turnId": executionTestTurn, "sessionId": executionTestTurn, "endpoint": "https://mira.example.test", "credential": "fixture", "revision": 1})
 	if err != nil {
 		t.Fatal(err)
 	}
