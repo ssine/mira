@@ -108,6 +108,108 @@ function highlightLine(row,line) {
 async function responseJSON(url, signal) { const r = await fetch(url, { signal, credentials: 'same-origin' }); const body = await r.json(); if (!r.ok) throw new Error(body.error || `HTTP ${r.status}`); return body; }
 export const resourceMeta = (ref, extra, signal) => responseJSON(resourceURL(ref, 'meta', extra), signal);
 
+const encodingLabels = { 'utf-8': 'UTF-8', 'utf-16le': 'UTF-16LE', 'utf-16be': 'UTF-16BE', gb18030: 'GB18030' };
+export const encodingLabel = encoding => encodingLabels[encoding] || String(encoding || '').toUpperCase();
+
+function isAllAsciiBytes(bytes) {
+  for (let i = 0; i < bytes.length; i++) if (bytes[i] >= 0x80) return false;
+  return true;
+}
+
+function concatBytes(parts, total) {
+  if (parts.length === 1) return parts[0];
+  const merged = new Uint8Array(total);
+  let offset = 0;
+  for (const part of parts) { merged.set(part, offset); offset += part.length; }
+  return merged;
+}
+
+// Allow whitespace and terminal escapes (TAB, LF, FF, CR, ESC); reject NUL
+// immediately and reject dense control or noncharacter data.
+export function isReadableText(text) {
+  let controls = 0;
+  for (let i = 0; i < text.length; i++) {
+    const code = text.charCodeAt(i);
+    if (code === 0) return false;
+    if ((code < 0x20 && code !== 0x09 && code !== 0x0A && code !== 0x0C && code !== 0x0D && code !== 0x1B) ||
+        code === 0x7F || (code >= 0x80 && code <= 0x9F && code !== 0x85) ||
+        (code >= 0xFDD0 && code <= 0xFDEF) || code === 0xFFFE || code === 0xFFFF) {
+      controls++;
+    }
+  }
+  return text.length === 0 || controls * 200 <= text.length;
+}
+
+// Guard GB18030 fallback against short random binary blobs and Latin-1 text
+// whose high bytes followed by ASCII letters happen to form rare GBK pairs.
+function looksLikeGB18030(bytes, text) {
+  let nonAscii = 0, gb2312 = 0, asciiTrail = 0;
+  for (let i = 0; i < bytes.length; i++) {
+    const b1 = bytes[i];
+    if (b1 < 0x80) continue;
+    if (i + 1 >= bytes.length) break;
+    const b2 = bytes[i + 1];
+    if (b2 >= 0x30 && b2 <= 0x39) {
+      if (i + 3 >= bytes.length) break;
+      nonAscii++;
+      i += 3;
+      continue;
+    }
+    nonAscii++;
+    if (b1 >= 0xA1 && b1 <= 0xF7 && b2 >= 0xA1 && b2 <= 0xFE) gb2312++;
+    else if (b2 >= 0x40 && b2 <= 0x7E) asciiTrail++;
+    i++;
+  }
+  if (nonAscii === 0) return false;
+  for (let i = 0; i < text.length; i++) {
+    const code = text.charCodeAt(i);
+    if (code >= 0xE000 && code <= 0xF8FF) return false;
+  }
+  return gb2312 * 10 >= nonAscii * 8 && asciiTrail * 5 <= nonAscii;
+}
+
+function tryDecodeText(encoding, bytes, end, validate = null) {
+  try {
+    const decoder = new TextDecoder(encoding, { fatal: true });
+    const text = decoder.decode(bytes, { stream: !end });
+    if (!isReadableText(text)) return null;
+    if (validate && !validate(bytes, text)) return null;
+    return { encoding, decoder, text };
+  } catch {
+    return null;
+  }
+}
+
+// Decide whether a leading byte chunk decodes cleanly as readable text.
+// Passing `end: false` keeps an incomplete trailing multi-byte sequence
+// buffered in the returned streaming decoder for the next Range chunk.
+export function detectTextChunk(bytes, end = true) {
+  const input = bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes);
+  if (!input.length) return { encoding: 'utf-8', decoder: new TextDecoder('utf-8', { fatal: true }), text: '' };
+  if (input.length >= 3 && input[0] === 0xEF && input[1] === 0xBB && input[2] === 0xBF) {
+    return tryDecodeText('utf-8', input, end);
+  }
+  if (input.length >= 2 && input[0] === 0xFF && input[1] === 0xFE && !(input.length >= 4 && input[2] === 0x00 && input[3] === 0x00)) {
+    return tryDecodeText('utf-16le', input, end);
+  }
+  if (input.length >= 2 && input[0] === 0xFE && input[1] === 0xFF) {
+    return tryDecodeText('utf-16be', input, end);
+  }
+  let evenZero = 0, oddZero = 0;
+  for (let i = 0; i < input.length; i++) {
+    if (input[i] === 0) { if (i & 1) oddZero++; else evenZero++; }
+  }
+  if (evenZero || oddZero) {
+    const minZeros = Math.max(2, Math.floor(input.length / 4));
+    if (input.length >= 4) {
+      if (oddZero >= minZeros && evenZero === 0) return tryDecodeText('utf-16le', input, end);
+      if (evenZero >= minZeros && oddZero === 0) return tryDecodeText('utf-16be', input, end);
+    }
+    return null;
+  }
+  return tryDecodeText('utf-8', input, end) ?? tryDecodeText('gb18030', input, end, looksLikeGB18030);
+}
+
 export class FileReader {
   // `website` and `download`: offer to serve an HTML file and to download;
   // false where the surrounding surface already has that action.
@@ -118,23 +220,45 @@ export class FileReader {
   rememberPosition() {
     // Disposable, bounded reader state preserves navigation without changing
     // the thread store or retaining arbitrarily large loaded documents.
-    if (!this.ref || !this.stat || this.loading || !this.offset || !this.body?.getClientRects().length || this.text.length > 2 * 1024 * 1024) return;
+    if (!this.ref || !this.stat || this.loading || this.binary || !this.offset || !this.body?.getClientRects().length || this.text.length > 2 * 1024 * 1024) return;
     const key = this.stateKey(this.ref);
     this.states.delete(key);
-    this.states.set(key, { text:this.text, offset:this.offset, baseLine:this.baseLine, decoder:this.decoder, etag:this.etag,
-      stat:this.stat, source:this.source, split:this.split, top:this.body.scrollTop });
+    this.states.set(key, { text:this.text, offset:this.offset, baseLine:this.baseLine, decoder:this.decoder, encoding:this.encoding,
+      asciiOnly:this.asciiOnly, stoppedBinary:this.stoppedBinary, etag:this.etag, stat:this.stat, source:this.source, split:this.split, top:this.body.scrollTop });
     while (this.states.size > 12) this.states.delete(this.states.keys().next().value);
   }
   dispose() {
     this.rememberPosition();
     this.controller?.abort(); for (const media of this.host.querySelectorAll('video,audio,img,iframe')) { media.removeAttribute('src'); if (media.load) media.load(); }
   }
+  enableTextMode() {
+    if (this.textEnabled) return;
+    this.textEnabled = true;
+    if (this.markdown) {
+      this.toolbar.append(button('阅读 / 原文', () => { this.source = !this.source; this.split = false; this.renderText(); }), button('分屏', () => { this.split = !this.split; this.renderText(); }));
+    }
+    this.search = el('input'); this.search.type = 'search'; this.search.placeholder = '搜索已加载内容'; this.search.setAttribute('aria-label', '搜索已加载内容');
+    this.search.oninput = () => { if (!this.search.value) this.updateTextStatus(); this.renderText(); };
+    this.toolbar.append(this.search);
+    this.more = button('继续读取', () => this.loadMore().catch(e => this.showError(e))); this.more.classList.add('file-reader-more'); this.more.hidden = true; this.host.append(this.more);
+  }
+  updateTextStatus() {
+    if (this.stoppedBinary) {
+      this.status.textContent = `${fileName(this.ref)} · 已读取 ${this.offset.toLocaleString()} 字节，后续内容无法按文本解码，已停止继续读取`;
+      return;
+    }
+    const encoding = this.encoding && this.encoding !== 'utf-8' ? ` · ${encodingLabel(this.encoding)}` : '';
+    const range = this.baseLine > 1 ? `从第 ${this.baseLine} 行显示` : `${Number(this.stat.size || 0).toLocaleString()} 字节`;
+    this.status.textContent = `${fileName(this.ref)} · ${range}${encoding} · Node 上的当前内容`;
+  }
   async open(ref, { remember = true, source = false } = {}) {
     this.dispose(); this.controller = new AbortController(); const signal = this.controller.signal;
-    this.loading = false; this.stat = null; this.split = false; this.ref = { ...ref }; this.source = source || Boolean(ref.line); this.text = ''; this.baseLine = 1; this.offset = 0; this.decoder = new TextDecoder(); this.etag = null;
+    this.loading = false; this.stat = null; this.split = false; this.ref = { ...ref }; this.source = source || Boolean(ref.line);
+    this.text = ''; this.baseLine = 1; this.offset = 0; this.decoder = null; this.encoding = null; this.asciiOnly = true;
+    this.binary = false; this.stoppedBinary = false; this.textEnabled = false; this.search = null; this.more = null; this.etag = null;
     if (remember) { this.history.splice(++this.historyIndex); this.history.push({ ...ref }); }
     this.host.replaceChildren(); this.host.classList.add('file-reader');
-    const toolbar = el('div', 'file-reader-toolbar');
+    const toolbar = this.toolbar = el('div', 'file-reader-toolbar');
     const back = button('←', () => this.travel(-1)); back.disabled = this.historyIndex <= 0; back.title = '返回上一文件';
     const forward = button('→', () => this.travel(1)); forward.disabled = this.historyIndex >= this.history.length - 1; forward.title = '下一文件';
     // Leaving this reader (workspace, website, file manager) belongs to the
@@ -153,7 +277,7 @@ export class FileReader {
       if (this.stat.type === 'directory' || (!ref.archive && /\.zip$/i.test(ref.path))) {
         const open = el('a', 'primary', '打开文件工作区'); open.href = workspaceURL(ref); open.target = '_blank'; open.rel = 'noopener'; this.body.append(open); return;
       }
-      const name = fileName(ref); const ext = name.split('.').at(-1).toLowerCase();
+      const name = fileName(ref); const dot = name.lastIndexOf('.'); const ext = dot > 0 ? name.slice(dot + 1).toLowerCase() : '';
       const url = resourceURL(ref);
       const images = ['png','jpg','jpeg','gif','webp','avif','bmp','svg','ico'];
       const videos = ['mp4','webm','mov','mkv','m4v']; const audio = ['mp3','wav','ogg','m4a','aac','flac','opus'];
@@ -169,36 +293,38 @@ export class FileReader {
       if (ext === 'pdf') { const frame = el('iframe','file-pdf'); frame.title = name; frame.setAttribute('sandbox',''); frame.src = url; this.body.append(frame); return; }
       if (['html','htm'].includes(ext) && this.website) { const site = el('a', 'ghost', '作为网站打开'); site.href = workspaceURL(ref, { site: true }); site.target = '_blank'; site.rel = 'noopener'; toolbar.insertBefore(site, download); }
       this.markdown = ['md','markdown','mdown'].includes(ext);
-      const textTypes = ['txt','log','json','jsonl','ndjson','yaml','yml','toml','xml','html','htm','css','js','mjs','ts','tsx','jsx','go','rs','py','sh','zsh','bash','java','kt','nix','csv','sql','svg','ini','conf','diff','patch','c','h','cpp','hpp','cs','rb','php','vue','svelte','dockerfile'];
-      if (!this.markdown && !textTypes.includes(ext) && name.includes('.')) { this.body.append(el('p', '', '此格式暂不支持内置预览。')); return; }
-      if (this.markdown) {
-        toolbar.append(button('阅读 / 原文', () => { this.source = !this.source; this.split = false; this.renderText(); }), button('分屏', () => { this.split = !this.split; this.renderText(); }));
-      }
-      this.search = el('input'); this.search.type = 'search'; this.search.placeholder = '搜索已加载内容'; this.search.setAttribute('aria-label','搜索已加载内容'); this.search.oninput = () => this.renderText(); toolbar.append(this.search);
-      this.more = button('继续读取', () => this.loadMore().catch(e => this.showError(e))); this.more.classList.add('file-reader-more'); this.host.append(this.more);
       const saved=this.states.get(this.stateKey(ref));
       if (saved && saved.stat.size === this.stat.size && saved.stat.modifiedAt === this.stat.modifiedAt && saved.stat.archiveVersion === this.stat.archiveVersion && (!ref.line || ref.line >= saved.baseLine)) {
-        this.states.delete(this.stateKey(ref)); // Transfer the decoder's partial UTF-8 state to this reader.
-        this.text=saved.text; this.offset=saved.offset; this.baseLine=saved.baseLine; this.decoder=saved.decoder; this.etag=saved.etag;
-        this.source=Boolean(ref.line)||saved.source; this.split=saved.split; this.renderText(); this.body.scrollTop=saved.top;
-        this.more.hidden=this.offset>=Number(this.stat.size);this.more.textContent=`继续读取 · ${this.offset.toLocaleString()} / ${Number(this.stat.size).toLocaleString()} 字节`;
-      } else if (Number(this.stat.size) === 0) { this.more.hidden = true; this.renderText(); } else await this.loadMore();
-      if (ref.line) {
+        this.states.delete(this.stateKey(ref)); // Transfer the decoder's partial multi-byte state to this reader.
+        this.text=saved.text; this.offset=saved.offset; this.baseLine=saved.baseLine; this.decoder=saved.decoder; this.encoding=saved.encoding||'utf-8';
+        this.asciiOnly=saved.asciiOnly ?? false; this.stoppedBinary=Boolean(saved.stoppedBinary); this.etag=saved.etag;
+        this.source=Boolean(ref.line)||saved.source; this.split=saved.split;
+        this.enableTextMode(); this.updateTextStatus(); this.renderText(); this.body.scrollTop=saved.top;
+        this.more.hidden=this.stoppedBinary||this.offset>=Number(this.stat.size);this.more.textContent=`继续读取 · ${this.offset.toLocaleString()} / ${Number(this.stat.size).toLocaleString()} 字节`;
+      } else if (Number(this.stat.size) === 0) {
+        this.encoding = 'utf-8'; this.decoder = new TextDecoder('utf-8', { fatal: true });
+        this.enableTextMode(); this.more.hidden = true; this.renderText();
+      } else await this.loadMore();
+      if (ref.line && !this.binary) {
         // Locate a distant source line with bounded retained text. Earlier
         // chunks are counted and discarded, preserving an unfinished line.
-        while (this.baseLine + this.text.split('\n').length - 1 < ref.line && this.offset < Number(this.stat.size)) {
-          signal.throwIfAborted(); const lines=this.text.split('\n');this.baseLine+=lines.length-1;this.text=lines.at(-1);
+        while (!this.stoppedBinary && this.baseLine + this.text.split('\n').length - 1 < ref.line && this.offset < Number(this.stat.size)) {
+          signal.throwIfAborted();
+          const prevBase = this.baseLine, prevText = this.text, prevOffset = this.offset;
+          const lines=this.text.split('\n');this.baseLine+=lines.length-1;this.text=lines.at(-1);
           this.status.textContent=`正在定位第 ${ref.line} 行 · 已扫描 ${this.offset.toLocaleString()} 字节`;await this.loadMore();
+          if (this.stoppedBinary) { this.baseLine = prevBase; this.text = prevText; break; }
+          if (this.offset === prevOffset) break;
         }
-        this.status.textContent=`${fileName(ref)} · 从第 ${this.baseLine} 行显示 · Node 上的当前内容`;
+        this.updateTextStatus();
+        this.host.querySelector(`[data-line="${Number(ref.line)}"]`)?.scrollIntoView({ block: 'center' });
       }
-      if (ref.line) this.host.querySelector(`[data-line="${Number(ref.line)}"]`)?.scrollIntoView({ block: 'center' });
     } catch (e) { if (this.controller.signal !== signal) return; if (!signal.aborted) this.showError(e); else this.status.textContent = '读取已取消，可以刷新重试'; }
   }
   travel(delta) { const next = this.historyIndex + delta; if (next < 0 || next >= this.history.length) return; this.historyIndex = next; void this.open(this.history[next], { remember: false }); }
   showError(error) { this.status.textContent = error.message; this.status.classList.add('error'); }
   async loadMore() {
-    if (this.loading) return; this.loading = true; this.more.disabled = true; const signal = this.controller.signal; const more = this.more; const controller = this.controller; const cancel = this.cancel; cancel.hidden = false;
+    if (this.loading) return; this.loading = true; const signal = this.controller.signal; const more = this.more; const controller = this.controller; const cancel = this.cancel; if (more) more.disabled = true; cancel.hidden = false;
     try {
       const response = await fetch(resourceURL(this.ref), { signal, headers: { Range: `bytes=${this.offset}-${this.offset + chunkBytes - 1}`, ...(this.etag ? { 'If-Range': this.etag } : {}) } });
       if (!response.ok) throw new Error(`文件读取失败（HTTP ${response.status}）`);
@@ -209,12 +335,61 @@ export class FileReader {
       // The HTTP data-plane serves bounded Range chunks; refuse unexpected full
       // responses before accumulating text from an incompatible deployment.
       if (Number(response.headers.get('Content-Length')) > chunkBytes) { await response.body?.cancel(); throw new Error('服务器未按范围读取，请升级后重试'); }
-      const reader = response.body.getReader(); let bytes = 0; const parts = [];
-      while (true) { const { value, done } = await reader.read(); if (done) break; bytes += value.length; if (bytes > chunkBytes) { await reader.cancel(); throw new Error('响应超过请求范围'); } parts.push(this.decoder.decode(value, { stream: true })); }
+      let bytes = 0; const parts = [];
+      if (response.body) {
+        const reader = response.body.getReader();
+        while (true) { const { value, done } = await reader.read(); if (done) break; bytes += value.length; if (bytes > chunkBytes) { await reader.cancel(); throw new Error('响应超过请求范围'); } parts.push(value); }
+      } else {
+        const buffer = new Uint8Array(await response.arrayBuffer());
+        if (buffer.length > chunkBytes) throw new Error('响应超过请求范围');
+        bytes = buffer.length; if (bytes) parts.push(buffer);
+      }
       signal.throwIfAborted();
-      const total = Number(this.stat.size || 0); this.offset += bytes; const end = this.offset >= total || bytes < chunkBytes;
-      if (end) parts.push(this.decoder.decode()); this.text += parts.join(''); this.renderText(); this.more.hidden = end; this.more.textContent = `继续读取 · ${this.offset.toLocaleString()} / ${total.toLocaleString()} 字节`;
-    } finally { if (this.controller === controller) this.loading = false; more.disabled = false; cancel.hidden = true; }
+      const chunk = bytes ? concatBytes(parts, bytes) : new Uint8Array(0);
+      const total = Number(this.stat.size || 0); const end = this.offset + bytes >= total || bytes < chunkBytes;
+      if (this.offset === 0) {
+        const detected = detectTextChunk(chunk, end);
+        if (!detected) {
+          this.binary = true;
+          this.body.replaceChildren(el('p', '', '此文件内容无法按文本解码，暂不支持内置预览。'));
+          return;
+        }
+        this.encoding = detected.encoding;
+        this.decoder = detected.decoder;
+        this.asciiOnly = detected.encoding === 'utf-8' && isAllAsciiBytes(chunk);
+        this.offset += bytes;
+        this.text = detected.text;
+        this.enableTextMode();
+        this.updateTextStatus();
+        this.renderText();
+        this.more.hidden = end;
+        this.more.textContent = `继续读取 · ${this.offset.toLocaleString()} / ${total.toLocaleString()} 字节`;
+        return;
+      }
+      let decoded = null;
+      try {
+        const text = this.decoder.decode(chunk, { stream: !end });
+        if (isReadableText(text)) decoded = text;
+      } catch {
+        if (this.encoding === 'utf-8' && this.asciiOnly) {
+          const upgraded = tryDecodeText('gb18030', chunk, end, looksLikeGB18030);
+          if (upgraded) { this.encoding = upgraded.encoding; this.decoder = upgraded.decoder; decoded = upgraded.text; }
+        }
+      }
+      if (decoded === null) {
+        this.stoppedBinary = true;
+        if (this.more) this.more.hidden = true;
+        this.updateTextStatus();
+        return;
+      }
+      if (this.asciiOnly && !isAllAsciiBytes(chunk)) this.asciiOnly = false;
+      this.offset += bytes;
+      this.text += decoded;
+      this.updateTextStatus();
+      this.renderText();
+      this.more.hidden = end;
+      this.more.textContent = `继续读取 · ${this.offset.toLocaleString()} / ${total.toLocaleString()} 字节`;
+    } finally { if (this.controller === controller) this.loading = false; if (more) more.disabled = false; cancel.hidden = true; }
   }
   renderText() {
     const top = this.body.scrollTop; this.body.replaceChildren(); this.body.classList.toggle('file-split', Boolean(this.split));

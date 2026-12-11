@@ -15,7 +15,7 @@ const binary = process.env.MIRA_TEST_BINARY || path.join(root, "mira");
 if (!process.env.MIRA_TEST_BINARY) execFileSync("go", ["build", "-o", binary, "./cmd/mira"], { cwd: new URL("../node", import.meta.url) });
 
 const home = path.join(root, "home"), work = path.join(root, "work");
-for (const directory of ["home/notes", "work/src", "work/docs", "work/site/assets", "work/my docs"]) await fs.mkdir(path.join(root, directory), { recursive: true });
+for (const directory of ["home/notes", "work/src", "work/docs", "work/site/assets", "work/my docs", "work/samples"]) await fs.mkdir(path.join(root, directory), { recursive: true });
 await fs.writeFile(path.join(home, "notes/todo.md"), "# Home note\n\nfrom the home directory\n");
 await fs.writeFile(path.join(work, "src/app.js"), Array.from({ length: 30 }, (_, index) => `const line${index + 1} = ${index + 1};`).join("\n"));
 await fs.writeFile(path.join(work, "README.md"), "# Project readme\n");
@@ -25,6 +25,13 @@ await fs.writeFile(path.join(work, "report.html"), '<!doctype html><title>Report
 await fs.writeFile(path.join(work, "site/index.html"), '<!doctype html><link rel="stylesheet" href="/assets/style.css"><h1>Site home</h1><script type="module" src="/assets/main.js"></script>');
 await fs.writeFile(path.join(work, "site/assets/style.css"), "h1 { color: rgb(0, 120, 212) }");
 await fs.writeFile(path.join(work, "site/assets/main.js"), "document.body.dataset.result = 'site script ran';");
+await fs.writeFile(path.join(work, "samples/.env.local"), "APP_MODE=prod\n");
+await fs.writeFile(path.join(work, "samples/schema.proto"), 'syntax = "proto3";\nmessage Item { string name = 1; }\n');
+await fs.writeFile(path.join(work, "samples/notes.gbk"), Buffer.from([0xD6, 0xD0, 0xCE, 0xC4, 0xD4, 0xA4, 0xC0, 0xC0, 0x0A])); // 中文预览\n
+await fs.writeFile(path.join(work, "samples/settings.reg"), Buffer.concat([Buffer.from([0xFF, 0xFE]), Buffer.from("REGEDIT4\r\n中文配置\r\n", "utf16le")]));
+await fs.writeFile(path.join(work, "samples/split.custom"), Buffer.concat([Buffer.from("a".repeat(128 * 1024 - 1), "utf8"), Buffer.from("中文边界\n", "utf8")]));
+await fs.writeFile(path.join(work, "samples/installer.run"), Buffer.concat([Buffer.from("#!/bin/sh\n" + "x".repeat(128 * 1024 - 11) + "\n", "utf8"), Buffer.from([0x7F, 0x45, 0x4C, 0x46, 0x00, 0xFF, 0xFE, 0x01])]));
+await fs.writeFile(path.join(work, "samples/compiled-bin"), Buffer.from([0x7F, 0x45, 0x4C, 0x46, 0x02, 0x01, 0x01, 0x00, 0x00, 0x00, 0xFF, 0xFE]));
 
 const login = await fetch(`${origin}/v1/admin/login`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ username: "admin", password }) });
 assert.equal(login.status, 200, "administrator login");
@@ -241,6 +248,38 @@ try {
   await site.locator("#report").waitFor();
   assert.equal(await site.evaluate(() => window.opener), null);
   await site.close();
+
+  // Content-based text detection: unlisted extensions, dotfiles, GB18030, UTF-16LE,
+  // UTF-8 split across 128 KiB chunks, text-then-binary tails, and extensionless binaries.
+  const samples = await context.newPage();
+  samples.setDefaultTimeout(20_000);
+  samples.on("pageerror", error => errors.push(error.message));
+  await samples.goto(`${origin}/files.html?${new URLSearchParams({ nodeId, path: path.join(work, "samples") })}`);
+  const activePane = samples.locator(".file-tab-pane:not([hidden])");
+  await samples.locator(".file-tree-row button", { hasText: /^\.env\.local$/ }).click();
+  await activePane.locator(".file-source-line").filter({ hasText: "APP_MODE=prod" }).waitFor();
+  await samples.locator(".file-tree-row button", { hasText: /^schema\.proto$/ }).click();
+  await activePane.locator(".file-source-line").filter({ hasText: 'syntax = "proto3";' }).waitFor();
+  await samples.locator(".file-tree-row button", { hasText: /^notes\.gbk$/ }).click();
+  await activePane.locator(".file-source-line").filter({ hasText: "中文预览" }).waitFor();
+  assert.ok((await activePane.locator(".file-status").textContent()).includes("GB18030"));
+  await samples.locator(".file-tree-row button", { hasText: /^settings\.reg$/ }).click();
+  await activePane.locator(".file-source-line").filter({ hasText: "中文配置" }).waitFor();
+  assert.ok((await activePane.locator(".file-status").textContent()).includes("UTF-16LE"));
+  await samples.locator(".file-tree-row button", { hasText: /^split\.custom$/ }).click();
+  await activePane.locator(".file-reader-more:not([hidden])").click();
+  await activePane.locator(".file-source-line").filter({ hasText: "中文边界" }).waitFor();
+  assert.equal((await activePane.locator(".file-source").textContent()).includes("\uFFFD"), false);
+  await samples.locator(".file-tree-row button", { hasText: /^installer\.run$/ }).click();
+  await activePane.locator(".file-source-line").filter({ hasText: "#!/bin/sh" }).waitFor();
+  await activePane.locator(".file-reader-more:not([hidden])").click();
+  await activePane.locator(".file-status").filter({ hasText: "后续内容无法按文本解码，已停止继续读取" }).waitFor();
+  assert.ok((await activePane.locator(".file-source").textContent()).includes("#!/bin/sh"), "stopping on binary tail preserves loaded text");
+  await samples.locator(".file-tree-row button", { hasText: /^compiled-bin$/ }).click();
+  await activePane.locator(".file-reader-body").filter({ hasText: "此文件内容无法按文本解码，暂不支持内置预览。" }).waitFor();
+  assert.equal(await activePane.locator('input[type="search"]').count(), 0, "binary preview does not show text search");
+  await samples.close();
+
   assert.deepEqual(errors, [], `conversation page errors: ${errors}`);
   await context.close();
 

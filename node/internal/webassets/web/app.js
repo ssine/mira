@@ -2,7 +2,7 @@ import { conversationPath, engineLabel, isNativeEngine } from "/engines.js";
 import { SchedulesPanel } from "/schedules.js";
 import { SitesPanel } from "/sites.js";
 import { MiraSocket, configureMiraTransport } from "./mira-socket.js";
-import { FileReader, FileWorkspace, fileActions, renderFileActions, runFileAction } from "/file-preview.js";
+import { FileReader, FileWorkspace, detectTextChunk, encodingLabel, fileActions, isReadableText, renderFileActions, runFileAction } from "/file-preview.js";
 import { FileLinks, defaultFileAction } from "/file-links.js";
 import { ClaudeRuntime, claudeHistoryAcknowledgementRequired, claudeTrace } from "/claude.js";
 import { antigravityTrace, summarizeSteps } from "/antigravity.js";
@@ -2795,11 +2795,19 @@ async function inspectFile(path, expectedType) {
       $("#filePreview").textContent = "仅支持预览普通文件。";
       return;
     }
-    const result = await invoke("file", { action: "read", path, offset: 0, length: 256 * 1024 }, 60000);
-    const content = String(result.content ?? "");
-    const looksBinary = content.includes("\0") || (content.match(/�/g)?.length ?? 0) > 8;
-    $("#previewMeta").textContent = `${formatBytes(stat.size)} · ${stat.mode ?? "—"} · ${when(stat.modifiedAt)}${result.eof ? "" : " · 仅显示前 256 KiB"}`;
-    $("#filePreview").textContent = looksBinary ? "检测到二进制内容，已停止文本预览。" : content;
+    const result = await invoke("file", { action: "read", path, offset: 0, length: 256 * 1024, encoding: "base64" }, 60000);
+    let decoded = null;
+    if (result.encoding === "base64") {
+      const encoded = String(result.content ?? "");
+      const bytes = encoded ? base64Bytes(encoded) : new Uint8Array(0);
+      decoded = detectTextChunk(bytes, Boolean(result.eof));
+    } else {
+      const content = String(result.content ?? "");
+      if (isReadableText(content) && (content.match(/\uFFFD/g)?.length ?? 0) <= 8) decoded = { encoding: "utf-8", text: content };
+    }
+    const encodingNote = decoded && decoded.encoding !== "utf-8" ? ` · ${encodingLabel(decoded.encoding)}` : "";
+    $("#previewMeta").textContent = `${formatBytes(stat.size)} · ${stat.mode ?? "—"} · ${when(stat.modifiedAt)}${encodingNote}${result.eof ? "" : " · 仅显示前 256 KiB"}`;
+    $("#filePreview").textContent = decoded ? decoded.text : "检测到二进制内容，已停止文本预览。";
   } catch (error) {
     $("#previewMeta").textContent = "读取失败";
     $("#filePreview").textContent = error.message;
@@ -4491,6 +4499,13 @@ function bytesBase64(bytes) {
     binary += String.fromCharCode(...bytes.subarray(offset, Math.min(offset + 32 * 1024, bytes.length)));
   }
   return btoa(binary);
+}
+
+function base64Bytes(encoded) {
+  const binary = atob(encoded);
+  const bytes = new Uint8Array(binary.length);
+  for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i);
+  return bytes;
 }
 
 function openTraceImagePreview(blob, path) {
