@@ -214,16 +214,18 @@ type entry struct {
 
 // Manager owns the local proxy process for every configured account.
 type Manager struct {
-	preparePeer  func(net.Conn, string, string, int) error
-	upstreams    map[Spec]*upstream
-	idleTimeout  time.Duration
-	changing     map[string]bool
-	root, binary string
-	checkHealth  func(context.Context, storedConfig) error
-	mu           sync.Mutex
-	entries      map[string]*entry
-	closed       bool
-	closeOnce    sync.Once
+	stores                         storeRelay
+	storeEndpoint, storeCredential string
+	preparePeer                    func(net.Conn, string, string, int) error
+	upstreams                      map[Spec]*upstream
+	idleTimeout                    time.Duration
+	changing                       map[string]bool
+	root, binary                   string
+	checkHealth                    func(context.Context, storedConfig) error
+	mu                             sync.Mutex
+	entries                        map[string]*entry
+	closed                         bool
+	closeOnce                      sync.Once
 	// exitHook runs before an exiting gateway is marked stopped (tests only).
 	exitHook func()
 	// sourceRoot is set for a foreground CLI manager. It reads the Node's
@@ -498,17 +500,43 @@ func (value *entry) cancelIdle() {
 
 // Acquire starts or references one account's local gateway.
 func (manager *Manager) Acquire(id string) (map[string]string, func(), error) {
+	return manager.acquireWithStore(id, nil)
+}
+
+// AcquireCodex lends the same gateway as Acquire and binds its ThreadStore
+// capability to the lifetime of this one process.
+func (manager *Manager) AcquireCodex(id string, store StoreBinding) (map[string]string, func(), error) {
+	return manager.acquireWithStore(id, &store)
+}
+
+func (manager *Manager) SetStoreServer(endpoint, credential string) {
+	manager.mu.Lock()
+	defer manager.mu.Unlock()
+	manager.storeEndpoint, manager.storeCredential = endpoint, credential
+}
+
+func (manager *Manager) acquireWithStore(id string, store *StoreBinding) (map[string]string, func(), error) {
 	if manager.sourceRoot != "" && accountIDPattern.MatchString(id) {
 		stored, err := readStored(filepath.Join(manager.sourceRoot, id, "config.json"))
 		if err == nil {
-			if env, release, found, e := manager.borrow(id, stored); found {
+			if env, release, found, e := manager.borrow(id, stored, store); found {
 				return env, release, e
 			}
 		} else if !os.IsNotExist(err) {
 			return nil, nil, err
 		}
 	}
-	return manager.acquire(id, false)
+	env, release, err := manager.acquire(id, false)
+	if err != nil || store == nil || len(env) == 0 {
+		return env, release, err
+	}
+	token, revoke, err := manager.stores.grant(id, *store)
+	if err != nil {
+		release()
+		return nil, nil, err
+	}
+	env["MIRA_NODE_TOKEN"] = token
+	return env, func() { revoke(); release() }, nil
 }
 
 func (manager *Manager) acquire(id string, configuring bool) (map[string]string, func(), error) {

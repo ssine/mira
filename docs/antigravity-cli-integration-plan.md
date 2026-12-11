@@ -49,3 +49,8 @@ Mira Node 可以充当 **Agent Client Protocol（ACP）客户端**，在用户�
 - **首版恢复验收**。按上述同机双目录 PoC 验证正式存储接口能恢复原生上下文并保持工具执行次数。用轻量数据库测试模拟所有权变更，断言过时写入被拒绝。
 - **故障验收**。覆盖浏览器刷新、重复提交、Node 重启、恢复数据损坏、数据库提交失败与回执丢失。发布前故障应保留上一可恢复版本，提交成功但回执丢失应返回原结果。换浏览器后能读到同一段已保存历史。用同名的三个引擎账号测试选择、分页、搜索与归属。
 - 常规回归使用小型协议样本，覆盖提交、读取、校验和失败语义。真实 CLI 的恢复实验按需在发布或升级时运行。平台相关的账号登录和进程生命周期按各自实现验收。发布前回归已有 Codex/Claude 会话、旧 Node 的能力协商、数据库回滚、Web 内嵌资源同步和仓库基线检查。
+
+The managed Go worker inherits the Node's network environment for events,
+checkpoints and restore. It passes the account proxy to the native Antigravity
+process, including account usage and token-refresh probes. Short-lived
+title and usage operations receive only the configuration they need.

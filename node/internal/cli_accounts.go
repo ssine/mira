@@ -675,11 +675,31 @@ func runCodexAccount(ctx context.Context, launch codexLaunch, args []string, std
 		}
 		candidates = []string{prepared}
 	}
+	var binding accountegress.StoreBinding
+	if launch.client != nil {
+		binding.Endpoint = launch.client.identity.ServerURL
+		binding.Credential = launch.client.identity.Token
+		binding.StoreID = os.Getenv("MIRA_CODEX_STORE_ID")
+		if binding.StoreID == "" {
+			binding.StoreID = "personal"
+		}
+		if account.NodeAccountID != "" {
+			id, err := randomUUID()
+			if err != nil {
+				return err
+			}
+			binding.RuntimeID = id
+		}
+	}
 	var proxy map[string]string
 	if account.NodeAccountID != "" && launch.egress != nil {
 		var release func()
 		var err error
-		proxy, release, err = launch.egress.Acquire(account.NodeAccountID)
+		if binding.RuntimeID != "" {
+			proxy, release, err = launch.egress.AcquireCodex(account.NodeAccountID, binding)
+		} else {
+			proxy, release, err = launch.egress.Acquire(account.NodeAccountID)
+		}
 		if err != nil {
 			return fmt.Errorf("Codex account egress unavailable: %w", err)
 		}
@@ -736,24 +756,22 @@ func runCodexAccount(ctx context.Context, launch codexLaunch, args []string, std
 		defaultSet[override] = true
 	}
 	if launch.client != nil {
-		storeID := os.Getenv("MIRA_CODEX_STORE_ID")
-		if storeID == "" {
-			storeID = "personal"
+		endpoint := binding.Endpoint
+		if proxy["MIRA_NODE_TOKEN"] != "" {
+			endpoint = accountegress.StoreEndpoint
+		} else {
+			environment = append(environment, "MIRA_NODE_TOKEN="+binding.Credential)
 		}
 		arguments = append(arguments,
 			"-c", `experimental_thread_store.type="remote_http"`,
-			"-c", "experimental_thread_store.endpoint="+strconv.Quote(launch.client.identity.ServerURL),
-			"-c", "experimental_thread_store.store_id="+strconv.Quote(storeID),
+			"-c", "experimental_thread_store.endpoint="+strconv.Quote(endpoint),
+			"-c", "experimental_thread_store.store_id="+strconv.Quote(binding.StoreID),
 		)
-		environment = append(environment, "MIRA_NODE_TOKEN="+launch.client.identity.Token, "MIRA_SERVER_URL="+launch.client.identity.ServerURL)
+		environment = append(environment, "MIRA_SERVER_URL="+binding.Endpoint)
 		if account.NodeAccountID != "" {
 			// Server accepts account context only as a binding plus a runtime
 			// instance, as for managed App Servers; this CLI is its own runtime.
-			runtimeID, err := randomUUID()
-			if err != nil {
-				return err
-			}
-			environment = append(environment, "MIRA_NODE_CODEX_ACCOUNT_ID="+account.NodeAccountID, "MIRA_NODE_CODEX_RUNTIME_ID="+runtimeID)
+			environment = append(environment, "MIRA_NODE_CODEX_ACCOUNT_ID="+account.NodeAccountID, "MIRA_NODE_CODEX_RUNTIME_ID="+binding.RuntimeID)
 		}
 	}
 	arguments = append(arguments, "-c", `approval_policy="never"`, "-c", `sandbox_mode="danger-full-access"`)

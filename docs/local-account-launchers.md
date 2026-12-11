@@ -104,3 +104,7 @@ Windows 在原用户的受限令牌中增加账号专属的限制 SID。原生�
 Linux 与 WSL 使用 cgroup v2、BPF LSM、BTF、bpffs，以及 IPv4、IPv6 和 Unix socket 的 cgroup 钩子。Node 和引擎继续以原用户运行。管理员可以运行 `mira egress-guard-setup --help` 查看一次性准备命令。systemd 安装可以使用仓库的 `scripts/install-egress-guard.sh`，参数依次为已验证的发行镜像、可信 SHA-256、账号出口目录、委派的 cgroup 父路径、UID、GID。它从受管理员保护的副本运行同一个 Mira 程序，通过 path 和 timer 单元在配置变化和重启后准备规则。更新此副本时重新使用新发行镜像及其校验值。Nix 管理的服务在拥有该主机的配置仓库中声明相应单元。WSL 普通终端默认位于 systemd 用户树之外。若账号规则位于本用户委派的 cgroup，前台 Mira 会在权限检查失败时请求用户管理器创建临时 scope，再重试内核检查。终端、工作目录和文件描述符保持可用。
 
 在「账号 → 网络连接」可按时间、节点、域名/IP 和结果筛选，也可合并已显示的重复拒绝。代理握手提供确切域名；WSL 可将同一进程普通 UDP DNS 答案在 TTL 内关联到拒绝 IP。Windows 单独列出已标记进程的 DNS 查询；事件没有 TTL。短命进程、加密解析和缓存命中可能没有 DNS 记录。Node 优先写入有界本地日志，Server 恢复后按游标补传，去重写入 PostgreSQL。日志轮转、采集不可用和记录缺失分别显示。记录不含请求正文、代理凭据、URL 路径或查询参数。
+
+配置账号代理时，在线 Codex CLI 与 App Server 通过同一个账号网关回传历史。
+每个运行实例使用自己的短期凭据，退出后撤销。Node 按原来的网络配置连接 Mira Server。
+离线 Codex CLI 仍使用本地历史。Claude 的原生订阅模型别名由 Claude Code 解析。

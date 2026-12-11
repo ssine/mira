@@ -84,7 +84,50 @@ func TestSingBoxSameDestinationEngineAndTool(t *testing.T) {
 	if !send(tool) || proxied.Load() != start+1 {
 		t.Fatal("local tool did not use its direct route")
 	}
+	store := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/v2/stores/test" || r.Header.Get("Authorization") != "Bearer fixture-node" || r.Header.Get("X-Mira-Codex-Account") != id {
+			http.Error(w, "unexpected request", 400)
+			return
+		}
+		io.WriteString(w, "stored")
+	}))
+	defer store.Close()
+	binding := StoreBinding{Endpoint: store.URL, Credential: "fixture-node", StoreID: "test", RuntimeID: "00000000-0000-4000-8000-000000000093"}
+	storeEnv, endStore, err := m.AcquireCodex(id, binding)
+	if err != nil {
+		t.Fatal(err)
+	}
+	readStore := func() (int, string) {
+		p, err := url.Parse(storeEnv["HTTP_PROXY"])
+		if err != nil {
+			t.Fatal(err)
+		}
+		tr := &http.Transport{Proxy: http.ProxyURL(p), DisableKeepAlives: true}
+		defer tr.CloseIdleConnections()
+		req, err := http.NewRequest("GET", StoreEndpoint+"/v2/stores/test", nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		req.Header.Set("Authorization", "Bearer "+storeEnv["MIRA_NODE_TOKEN"])
+		res, err := (&http.Client{Transport: tr, Timeout: 2 * time.Second}).Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer res.Body.Close()
+		data, err := io.ReadAll(res.Body)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return res.StatusCode, string(data)
+	}
 	upstream.Close()
+	if code, body := readStore(); code != 200 || body != "stored" {
+		t.Fatalf("leased storage with provider down: status %d, body %.80q", code, body)
+	}
+	endStore()
+	if code, _ := readStore(); code != 401 {
+		t.Fatalf("released lease status %d", code)
+	}
 	before := received.Load()
 	if send(engine) || received.Load() != before {
 		t.Fatal("engine reached origin after upstream loss")

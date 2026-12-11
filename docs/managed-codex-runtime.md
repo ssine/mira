@@ -72,3 +72,16 @@ This SQLite data is derived upstream state. Keep it separate from Desktop's data
 whose migration checksums can differ even with a change of source line endings.
 Preserve `CODEX_HOME`, authentication and original rollouts. Honor explicit
 `sqlite_home` arguments and `CODEX_SQLITE_HOME` overrides.
+
+## ThreadStore transport with account egress
+
+Managed App Servers and online account CLI sessions use the assigned account
+gateway for a reserved HTTP origin, `threadstore.mira.invalid`. Its exact TCP
+port 80 route terminates at a loopback HTTP handler in the gateway owner.
+A random bearer is valid for the lifetime of the runtime's lease. The handler
+accepts only that store's v2 head, history, commits, graph and staged uploads.
+The owner supplies the upstream address, Node credential and account/runtime
+headers and streams the original body and operation ID. Provider traffic keeps
+its existing upstream and OS guard. A shared gateway serves concurrent runtimes
+with independent leases. A local CLI borrows its lease from the resident Node
+or owns the gateway when running standalone.

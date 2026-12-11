@@ -307,8 +307,8 @@ Messages-compatible gateways use native Anthropic settings, while AWS gateways
 use native Bedrock settings. No Chat Completions translation is required.
 The override is also used for subscription login and logout.
 
-Mira's existing Node credential is passed privately to the adapter over stdin,
-not through process arguments. Runtime storage and tool calls use Mira Server;
+The adapter sends storage and device requests over the Node-owned turn channel.
+The Node authenticates those operations to Mira Server;
 production workers never receive PostgreSQL credentials. Local Claude transcripts
 and settings follow Claude's own lifecycle. Mira does not remove user auth data.
 
@@ -523,3 +523,5 @@ hours-long background workload stress testing remain outside this acceptance.
 Official references: [programmatic usage](https://code.claude.com/docs/en/headless),
 [custom tools](https://code.claude.com/docs/en/agent-sdk/custom-tools),
 [SessionStore](https://code.claude.com/docs/en/agent-sdk/session-storage).
+
+Subscription and official Anthropic accounts set the selected default with `ANTHROPIC_MODEL`. Claude Code resolves native Opus, Sonnet and Haiku aliases independently. Single-model custom providers retain their family overrides.

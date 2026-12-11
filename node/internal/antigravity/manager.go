@@ -450,7 +450,13 @@ func (m *Manager) run(id string, p *process, b map[string]any, a account, result
 		workerArgs = []string{"antigravity-worker"}
 	}
 	cmd := exec.Command(workerExe, workerArgs...)
-	cmd.Env = append(os.Environ(), accountegress.EnvList(env)...)
+	// Only the native CLI uses account egress. The Go worker writes turn
+	// events and checkpoints with the same network environment as the Node.
+	b["egressEnv"] = env
+	if p.short {
+		delete(b, "credential")
+		delete(b, "endpoint")
+	}
 	procgroup.Configure(cmd)
 	in, e := cmd.StdinPipe()
 	if e != nil {

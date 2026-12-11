@@ -338,6 +338,7 @@ func (client *controlClient) register(ctx context.Context) error {
 	if err := client.ensureCredential(ctx, body); err != nil {
 		return err
 	}
+	client.egress.SetStoreServer(client.configuration.ServerURL, client.token)
 	client.appServer.setNodeCredential(client.token)
 	var response registrationResponse
 	if err := client.postJSON(ctx, "/v1/nodes/register", body, &response); err != nil {

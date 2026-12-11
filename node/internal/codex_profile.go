@@ -15,6 +15,7 @@ import (
 	"strings"
 
 	"github.com/pelletier/go-toml/v2"
+	"github.com/ssine/mira/node/internal/accountegress"
 )
 
 const maxAccountConfigBytes = 256 * 1024
@@ -329,4 +330,30 @@ func writeAccountFile(path string, data []byte, protect func(*os.File) error) er
 		return err
 	}
 	return os.Rename(file.Name(), path)
+}
+
+// managedStoreBinding reads the effective server-provided storage overrides.
+// A separately configured bearer belongs to its own storage integration.
+func managedStoreBinding(overrides []string, credential, runtimeID string) *accountegress.StoreBinding {
+	if credential == "" {
+		return nil
+	}
+	var settings struct {
+		Store struct {
+			Type, Endpoint string
+			StoreID        string `toml:"store_id"`
+			Bearer         string `toml:"bearer_token"`
+		} `toml:"experimental_thread_store"`
+	}
+	for _, override := range overrides {
+		if strings.HasPrefix(strings.TrimSpace(override), "experimental_thread_store") {
+			if err := toml.Unmarshal([]byte(override), &settings); err != nil {
+				return nil
+			}
+		}
+	}
+	if settings.Store.Type != "remote_http" || settings.Store.Endpoint == "" || settings.Store.StoreID == "" || settings.Store.Bearer != "" {
+		return nil
+	}
+	return &accountegress.StoreBinding{Endpoint: settings.Store.Endpoint, Credential: credential, StoreID: settings.Store.StoreID, RuntimeID: runtimeID}
 }

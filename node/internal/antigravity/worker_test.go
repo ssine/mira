@@ -1957,3 +1957,17 @@ func TestLocalGoogleProfileSeesAtomicRotation(t *testing.T) {
 		t.Fatal("accepted a different account's token directory")
 	}
 }
+
+func TestNativeChildUsesAssignedEgress(t *testing.T) {
+	t.Setenv("HTTPS_PROXY", "http://node.example.test")
+	t.Setenv("MIRA_NODE_TOKEN", "fixture")
+	w := agyWorker{spec: workerSpec{EgressEnv: map[string]string{"HTTPS_PROXY": "http://engine.example.test", "NO_PROXY": "", "MIRA_NODE_ACCOUNT_GATEWAY": "binding"}}}
+	env := map[string]string{}
+	for _, pair := range w.buildChildEnv() {
+		k, v, _ := strings.Cut(pair, "=")
+		env[k] = v
+	}
+	if env["HTTPS_PROXY"] != "http://engine.example.test" || env["MIRA_NODE_ACCOUNT_GATEWAY"] != "binding" || env["MIRA_NODE_TOKEN"] != "" || os.Getenv("HTTPS_PROXY") != "http://node.example.test" {
+		t.Fatal("storage and provider environments are not isolated")
+	}
+}

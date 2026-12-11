@@ -46,25 +46,26 @@ var (
 )
 
 type workerSpec struct {
-	AccountID    string           `json:"accountId"`
-	IdentityDir  string           `json:"identityDir"`
-	Action       string           `json:"action"`
-	Dir          string           `json:"dir"`
-	Cwd          string           `json:"cwd"`
-	Binary       string           `json:"binary"`
-	Profile      string           `json:"profile"`
-	Session      string           `json:"session"`
-	Turn         string           `json:"turn"`
-	CacheEnabled bool             `json:"cacheEnabled"`
-	Endpoint     string           `json:"endpoint"`
-	Credential   string           `json:"credential"`
-	Config       account          `json:"config"`
-	Text         string           `json:"text"`
-	Model        string           `json:"model"`
-	Effort       string           `json:"effort"`
-	Attachments  []map[string]any `json:"attachments"`
-	Instructions string           `json:"instructions"`
-	Prompt       string           `json:"prompt"`
+	EgressEnv    map[string]string `json:"egressEnv"`
+	AccountID    string            `json:"accountId"`
+	IdentityDir  string            `json:"identityDir"`
+	Action       string            `json:"action"`
+	Dir          string            `json:"dir"`
+	Cwd          string            `json:"cwd"`
+	Binary       string            `json:"binary"`
+	Profile      string            `json:"profile"`
+	Session      string            `json:"session"`
+	Turn         string            `json:"turn"`
+	CacheEnabled bool              `json:"cacheEnabled"`
+	Endpoint     string            `json:"endpoint"`
+	Credential   string            `json:"credential"`
+	Config       account           `json:"config"`
+	Text         string            `json:"text"`
+	Model        string            `json:"model"`
+	Effort       string            `json:"effort"`
+	Attachments  []map[string]any  `json:"attachments"`
+	Instructions string            `json:"instructions"`
+	Prompt       string            `json:"prompt"`
 }
 
 type pendingRPC struct {
@@ -1247,6 +1248,9 @@ func (w *agyWorker) buildChildEnv() []string {
 			continue
 		}
 		envMap[k] = v
+	}
+	for key, value := range w.spec.EgressEnv {
+		envMap[key] = value
 	}
 	envMap[disableAutoUpdate] = "true"
 	envMap["AGY_CLI_FORCE_FILE_TOKEN_STORAGE"] = "1"

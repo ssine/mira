@@ -50,6 +50,35 @@ func TestCLILeasesAndAccountUpstreamIsolation(t *testing.T) {
 			t.Fatal("unexpected shared account listener")
 		}
 	}
+	node.SetStoreServer("https://server.example.test", "fixture-owner")
+	borrowed, finish, err := cli.AcquireCodex(id, StoreBinding{Endpoint: "https://ignored.example.test", Credential: "fixture-caller", StoreID: "personal", RuntimeID: other})
+	if err != nil {
+		t.Fatal(err)
+	}
+	key := borrowed["MIRA_NODE_TOKEN"]
+	node.stores.mu.RLock()
+	r := node.stores.routes[key]
+	node.stores.mu.RUnlock()
+	if key == "" || key == r.Credential || r.account != id || r.RuntimeID != other || r.Endpoint != "https://server.example.test" || r.Credential != "fixture-owner" {
+		t.Fatal("borrowed lease did not use owner binding")
+	}
+	finish()
+	deadline := time.Now().Add(time.Second)
+	for {
+		node.stores.mu.RLock()
+		_, ok := node.stores.routes[key]
+		node.stores.mu.RUnlock()
+		node.mu.Lock()
+		refs := node.entries[id].refs
+		node.mu.Unlock()
+		if !ok && refs == 2 {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("broker did not release store binding")
+		}
+		time.Sleep(time.Millisecond)
+	}
 	node.mu.Lock()
 	n := len(node.upstreams)
 	refs := node.entries[id].refs

@@ -298,8 +298,13 @@ func (m *Manager) accountEnvironmentAcquired(id string, allowUnloggedSubscriptio
 	}
 	env["CLAUDE_CONFIG_DIR"] = home
 	env["MIRA_NODE_CLAUDE_CONFIG_DIR"] = home
-	for _, key := range []string{"ANTHROPIC_MODEL", "ANTHROPIC_DEFAULT_OPUS_MODEL", "ANTHROPIC_DEFAULT_SONNET_MODEL", "ANTHROPIC_DEFAULT_HAIKU_MODEL"} {
-		env[key] = account.Provider.Model
+	env["ANTHROPIC_MODEL"] = account.Provider.Model
+	// Subscription accounts resolve native aliases and entitlement-specific
+	// model IDs in Claude Code. Custom providers may expose a single model.
+	if account.AuthType != "subscription" && (account.Provider.ID == "bedrock" || !strings.EqualFold(strings.TrimRight(account.Provider.BaseURL, "/"), "https://api.anthropic.com")) {
+		for _, key := range []string{"ANTHROPIC_DEFAULT_OPUS_MODEL", "ANTHROPIC_DEFAULT_SONNET_MODEL", "ANTHROPIC_DEFAULT_HAIKU_MODEL"} {
+			env[key] = account.Provider.Model
+		}
 	}
 	delete(env, "MIRA_NODE_CLAUDE_FAST_MODE")
 	if account.Provider.FastMode {

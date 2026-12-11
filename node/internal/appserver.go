@@ -475,9 +475,17 @@ func (manager *appServerManager) startLocked(ctx context.Context, desired desire
 	}
 	var egressEnvironment map[string]string
 	var releaseEgress func()
-	var err error
+	runtimeID, err := randomUUID()
+	if err != nil {
+		return err
+	}
 	if manager.bindingID != "" && manager.egress != nil {
-		egressEnvironment, releaseEgress, err = manager.egress.Acquire(manager.bindingID)
+		binding := managedStoreBinding(resolved.configOverrides, manager.nodeToken, runtimeID)
+		if binding != nil {
+			egressEnvironment, releaseEgress, err = manager.egress.AcquireCodex(manager.bindingID, *binding)
+		} else {
+			egressEnvironment, releaseEgress, err = manager.egress.Acquire(manager.bindingID)
+		}
 		if err != nil {
 			manager.lastError = err.Error()
 			return err
@@ -519,6 +527,9 @@ func (manager *appServerManager) startLocked(ctx context.Context, desired desire
 	for _, override := range resolved.configOverrides {
 		arguments = append(arguments, "-c", override)
 	}
+	if egressEnvironment["MIRA_NODE_TOKEN"] != "" {
+		arguments = append(arguments, "-c", "experimental_thread_store.endpoint="+strconv.Quote(accountegress.StoreEndpoint))
+	}
 	command := backgroundCommand(exec.Command(codex.Path, arguments...))
 	command.WaitDelay = 3 * time.Second
 	// The managed app-server normally has no terminal, while the official TUI
@@ -534,7 +545,7 @@ func (manager *appServerManager) startLocked(ctx context.Context, desired desire
 		environment = append(environment, "TERM=xterm-256color")
 	}
 	command.Env = environment
-	if manager.nodeToken != "" {
+	if manager.nodeToken != "" && egressEnvironment["MIRA_NODE_TOKEN"] == "" {
 		// The patched ThreadStore reads this environment variable when
 		// bearer_token is omitted. It intentionally never appears in argv.
 		command.Env = append(command.Env, "MIRA_NODE_TOKEN="+manager.nodeToken)
@@ -546,11 +557,6 @@ func (manager *appServerManager) startLocked(ctx context.Context, desired desire
 			return fmt.Errorf("%s", manager.lastError)
 		}
 		command.Env = append(command.Env, "CODEX_HOME="+desired.CodexHome)
-	}
-	runtimeID, err := randomUUID()
-	if err != nil {
-		releaseOnError()
-		return err
 	}
 	if manager.bindingID != "" {
 		command.Env = append(command.Env, "MIRA_NODE_CODEX_ACCOUNT_ID="+manager.bindingID, "MIRA_NODE_CODEX_RUNTIME_ID="+runtimeID)

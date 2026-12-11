@@ -156,3 +156,14 @@ func TestAccountEnvironmentNeverEvaluatesShellOrReportsValues(t *testing.T) {
 		t.Fatal("invalid value was accepted or disclosed")
 	}
 }
+
+func TestManagedStoreBindingUsesEffectiveStore(t *testing.T) {
+	args := []string{`experimental_thread_store.type="remote_http"`, `experimental_thread_store.store_id="first"`, `experimental_thread_store.endpoint="https://mira.example.test"`, `experimental_thread_store.store_id="second"`}
+	b := managedStoreBinding(args, "fixture", "runtime")
+	if b == nil || b.Endpoint != "https://mira.example.test" || b.StoreID != "second" || b.Credential != "fixture" || b.RuntimeID != "runtime" {
+		t.Fatal("managed storage overrides did not resolve")
+	}
+	if managedStoreBinding(append(args, `experimental_thread_store.bearer_token="custom"`), "fixture", "runtime") != nil {
+		t.Fatal("custom credentials must remain isolated")
+	}
+}

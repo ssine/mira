@@ -57,7 +57,7 @@ func TestOfflineAccountsAndSessionEnvironment(t *testing.T) {
 	if env["CLAUDE_CONFIG_DIR"] != home || env["ANTHROPIC_MODEL"] != "claude-test" {
 		t.Fatalf("account environment missing: %v", env)
 	}
-	for _, key := range []string{"CLAUDECODE", "CLAUDE_CODE_SESSION_ID", "ANTHROPIC_API_KEY"} {
+	for _, key := range []string{"CLAUDECODE", "CLAUDE_CODE_SESSION_ID", "ANTHROPIC_API_KEY", "ANTHROPIC_DEFAULT_OPUS_MODEL", "ANTHROPIC_DEFAULT_SONNET_MODEL", "ANTHROPIC_DEFAULT_HAIKU_MODEL"} {
 		if _, ok := env[key]; ok {
 			t.Fatalf("%s leaked into the offline session", key)
 		}

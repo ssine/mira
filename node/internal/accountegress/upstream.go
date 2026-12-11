@@ -72,7 +72,21 @@ func (m *Manager) takeUpstream(spec Spec) (*upstream, error) {
 		return nil, e
 	}
 	inbounds := []any{map[string]any{"type": "mixed", "tag": "engine", "listen": "127.0.0.1", "listen_port": u.remote}}
-	rules := []any{map[string]any{"inbound": "engine", "outbound": "remote"}}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer func() {
+		if !success {
+			cancel()
+		}
+	}()
+	port, e := m.stores.listen(ctx)
+	if e != nil {
+		return nil, e
+	}
+	rules := []any{
+		map[string]any{"domain": storeHost, "port": 80, "network": "tcp", "action": "route", "outbound": "direct", "override_address": "127.0.0.1", "override_port": port},
+		map[string]any{"domain": storeHost, "action": "reject"},
+		map[string]any{"inbound": "engine", "outbound": "remote"},
+	}
 	for _, profile := range []string{ProfileGoogle, ProfileOpenAI, ProfileClaude, ProfileMafia} {
 		p := spec
 		p.Profile = profile
@@ -102,7 +116,6 @@ func (m *Manager) takeUpstream(spec Spec) (*upstream, error) {
 		l.Close()
 	}
 	ports = nil
-	ctx, cancel := context.WithCancel(context.Background())
 	u.cancel = cancel
 	start := func() (*exec.Cmd, func() bool, error) {
 		cmd := exec.CommandContext(ctx, m.binary, "run", "-c", path)

@@ -28,8 +28,9 @@ const brokerKeyFile = "gateway-broker.key"
 const brokerTimeout = gatewayReadyTimeout + 5*time.Second
 
 type brokerReply struct {
-	Port  uint16
-	Error string
+	Port       uint16
+	StoreToken string `json:",omitempty"`
+	Error      string
 }
 
 func brokerMAC(key []byte, role string, parts ...[]byte) []byte {
@@ -106,15 +107,35 @@ func (m *Manager) serveLease(c net.Conn, key []byte) {
 		return
 	}
 	id := string(request[:36])
-	if !accountIDPattern.MatchString(id) || !hmac.Equal(request[68:], brokerMAC(key, "lease", nonce[:], request[:68])) {
+	storeLease := hmac.Equal(request[68:], brokerMAC(key, "codex-store", nonce[:], request[:68]))
+	if !accountIDPattern.MatchString(id) || !storeLease && !hmac.Equal(request[68:], brokerMAC(key, "lease", nonce[:], request[:68])) {
 		return
 	}
 	reply := brokerReply{}
-	env, release, err := m.Acquire(id)
+	var binding *StoreBinding
+	if storeLease {
+		var size uint16
+		if binary.Read(c, binary.BigEndian, &size) != nil || size == 0 || size > 512 {
+			return
+		}
+		data := make([]byte, int(size)+32)
+		if _, err := io.ReadFull(c, data); err != nil || !hmac.Equal(data[size:], brokerMAC(key, "store-fields", nonce[:], request[:68], data[:size])) {
+			return
+		}
+		binding = &StoreBinding{}
+		if json.Unmarshal(data[:size], binding) != nil {
+			return
+		}
+		m.mu.Lock()
+		binding.Endpoint, binding.Credential = m.storeEndpoint, m.storeCredential
+		m.mu.Unlock()
+	}
+	env, release, err := m.acquireWithStore(id, binding)
 	if err != nil {
 		reply.Error = "account gateway unavailable: " + err.Error()
 	} else {
 		defer release()
+		reply.StoreToken = env["MIRA_NODE_TOKEN"]
 		if proxy := env["HTTPS_PROXY"]; proxy != "" {
 			u, e := url.Parse(proxy)
 			if e != nil {
@@ -150,7 +171,7 @@ func (m *Manager) serveLease(c net.Conn, key []byte) {
 
 // A missing listener means a standalone launcher may own its own gateway.
 // Authentication, access and protocol failures must never select that fallback.
-func (m *Manager) borrow(id string, config storedConfig) (map[string]string, func(), bool, error) {
+func (m *Manager) borrow(id string, config storedConfig, store *StoreBinding) (map[string]string, func(), bool, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 	defer cancel()
 	c, err := dialBroker(ctx, m.sourceRoot)
@@ -178,8 +199,22 @@ func (m *Manager) borrow(id string, config storedConfig) (map[string]string, fun
 	var clientNonce [32]byte
 	rand.Read(clientNonce[:])
 	request := append([]byte(id), clientNonce[:]...)
-	proof := brokerMAC(key, "lease", nonce[:], request)
-	if _, err = c.Write(append(request, proof...)); err != nil {
+	role := "lease"
+	if store != nil {
+		role = "codex-store"
+	}
+	proof := brokerMAC(key, role, nonce[:], request)
+	frame := append(append([]byte(nil), request...), proof...)
+	if store != nil {
+		data, e := json.Marshal(store)
+		if e != nil || len(data) > 512 {
+			return nil, nil, true, errors.New("invalid Codex store lease")
+		}
+		frame = binary.BigEndian.AppendUint16(frame, uint16(len(data)))
+		frame = append(frame, data...)
+		frame = append(frame, brokerMAC(key, "store-fields", nonce[:], request, data)...)
+	}
+	if _, err = c.Write(frame); err != nil {
 		return nil, nil, true, err
 	}
 	var size uint16
@@ -203,10 +238,16 @@ func (m *Manager) borrow(id string, config storedConfig) (map[string]string, fun
 	if int(reply.Port) != config.ListenPort {
 		return nil, nil, true, errors.New("account gateway configuration changed during launch")
 	}
+	if store != nil && reply.StoreToken == "" {
+		return nil, nil, true, errors.New("local Node does not support Codex store leases")
+	}
 	ok = true
 	c.SetDeadline(time.Time{})
 	env := m.environment(valueFor(config))
 	env["MIRA_NODE_ACCOUNT_GATEWAY"] = id
+	if store != nil {
+		env["MIRA_NODE_TOKEN"] = reply.StoreToken
+	}
 	return env, func() { c.Close() }, true, nil
 }
 
