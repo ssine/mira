@@ -10,6 +10,26 @@ import (
 	"time"
 )
 
+func TestLoginURLAcrossPipeWrites(t *testing.T) {
+	for _, url := range []string{
+		"https://claude.ai/oauth/authorize?fixture-compact-link",
+		"https://claude.com/cai/oauth/authorize?code=true&state=fixture",
+	} {
+		login := &loginProcess{status: "starting", ready: make(chan struct{})}
+		_, _ = login.Write([]byte("https://example.test/oauth/authorize?ignored\n"))
+		for i := range len(url) {
+			_, _ = login.Write([]byte(url[i : i+1]))
+		}
+		if login.url != "" || login.status != "starting" {
+			t.Fatal("published an incomplete or unrelated URL")
+		}
+		_, _ = login.Write([]byte("\r\n"))
+		if login.url != url || login.status != "pending" {
+			t.Fatal("did not publish the complete verification URL")
+		}
+	}
+}
+
 func TestSubscriptionLoginLifecycle(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("fixture uses a POSIX shell")
@@ -58,6 +78,28 @@ echo "Login successful"
 		t.Fatalf("login start: %#v", state)
 	}
 	sessionID := state["sessionId"].(string)
+	cancelled := make(chan error, 1)
+	go func() {
+		_, err := m.Call(map[string]any{"action": "account/login/cancel", "nodeAccountId": id, "sessionId": sessionID})
+		cancelled <- err
+	}()
+	select {
+	case err := <-cancelled:
+		if err != nil {
+			t.Fatal(err)
+		}
+	case <-time.After(7 * time.Second):
+		t.Fatal("cancelling the pending login did not return")
+	}
+	retried, err := m.Call(map[string]any{"action": "account/login/start", "nodeAccountId": id})
+	if err != nil {
+		t.Fatal(err)
+	}
+	retry := retried.(map[string]any)
+	if retry["status"] != "pending" || retry["sessionId"] == sessionID {
+		t.Fatal("could not start a fresh login after cancellation")
+	}
+	sessionID = retry["sessionId"].(string)
 	completed, err := m.Call(map[string]any{"action": "account/login/complete", "nodeAccountId": id, "sessionId": sessionID, "code": "code#state"})
 	if err != nil || completed.(map[string]any)["status"] != "completed" {
 		t.Fatalf("login complete: %#v %v", completed, err)

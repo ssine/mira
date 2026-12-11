@@ -16,30 +16,33 @@ import (
 	"github.com/ssine/mira/node/internal/procgroup"
 )
 
-var oauthURLPattern = regexp.MustCompile(`https://claude\.com/cai/oauth/authorize\?[^\s\x1b\x07]+`)
+// The CLI prints either a compact manual link or the older full OAuth URL.
+// Wait for its terminator because a pipe read can split the query anywhere.
+var oauthURLPattern = regexp.MustCompile(`(https://(?:claude\.ai|claude\.com/cai)/oauth/authorize\?[^\s\x1b\x07]+)[\s\x1b\x07]`)
 var terminalEscapePattern = regexp.MustCompile(`\x1b(?:\][^\x07]*(?:\x07|\x1b\\)|\[[0-?]*[ -/]*[@-~])`)
 
 type loginProcess struct {
-	mu        sync.Mutex
-	sessionID string
-	accountID string
-	status    string
-	url       string
-	output    string
-	command   *exec.Cmd
-	input     io.WriteCloser
-	release   func()
-	stop      func() bool
-	stopOnce  sync.Once
-	done      chan struct{}
-	ready     chan struct{}
-	readyOnce sync.Once
-	timeout   *time.Timer
+	mu         sync.Mutex
+	sessionID  string
+	accountID  string
+	status     string
+	url        string
+	output     string
+	command    *exec.Cmd
+	input      io.WriteCloser
+	release    func()
+	stop       func() bool
+	cancelOnce sync.Once
+	done       chan struct{}
+	ready      chan struct{}
+	readyOnce  sync.Once
+	timeout    *time.Timer
 }
 
 func (p *loginProcess) Write(data []byte) (int, error) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
+	n := len(data)
 	if len(p.output) < 128*1024 {
 		remaining := 128*1024 - len(p.output)
 		if len(data) > remaining {
@@ -48,15 +51,15 @@ func (p *loginProcess) Write(data []byte) (int, error) {
 		p.output += string(data)
 	}
 	if p.url == "" {
-		if match := oauthURLPattern.FindString(p.output); match != "" {
-			p.url = strings.TrimRight(match, "\r\n")
+		if match := oauthURLPattern.FindStringSubmatch(p.output); match != nil {
+			p.url = match[1]
 			if p.status == "starting" {
 				p.status = "pending"
 			}
 			p.readyOnce.Do(func() { close(p.ready) })
 		}
 	}
-	return len(data), nil
+	return n, nil
 }
 
 func (p *loginProcess) view() map[string]any {
@@ -99,7 +102,7 @@ func (p *loginProcess) finish(waitErr error, credentialsValid bool) {
 }
 
 func (p *loginProcess) cancel() {
-	p.stopOnce.Do(func() {
+	p.cancelOnce.Do(func() {
 		p.mu.Lock()
 		if p.status != "completed" {
 			p.status = "cancelled"
@@ -246,11 +249,7 @@ func (m *Manager) startLogin(params map[string]any) (any, error) {
 		m.mu.Unlock()
 		return nil, err
 	}
-	var stopped bool
-	login.stop = func() bool {
-		login.stopOnce.Do(func() { stopped = cleanup() })
-		return stopped
-	}
+	login.stop = sync.OnceValue(cleanup)
 	m.logins[id] = login
 	login.timeout = time.AfterFunc(10*time.Minute, login.cancel)
 	m.mu.Unlock()
