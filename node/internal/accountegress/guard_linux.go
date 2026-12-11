@@ -169,8 +169,13 @@ func statLinuxImage(path string) (linuxImageKey, error) {
 }
 
 func registerLinuxEngines(pins string, always, rootOnly []string) error {
-	m, err := ebpf.LoadPinnedMap(filepath.Join(pins, "engines"), nil)
-	if os.IsNotExist(err) {
+	pinPath := filepath.Join(pins, "engines")
+	if _, err := os.Stat(pinPath); errors.Is(err, os.ErrNotExist) {
+		// Keep launching if an older pinned policy has not been refreshed yet.
+		return nil
+	}
+	m, err := ebpf.LoadPinnedMap(pinPath, nil)
+	if errors.Is(err, os.ErrNotExist) || errors.Is(err, unix.ENOENT) {
 		// Keep launching if an older pinned policy has not been refreshed yet.
 		return nil
 	}

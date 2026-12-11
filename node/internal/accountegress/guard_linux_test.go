@@ -74,6 +74,9 @@ func TestLinuxGuardBPFSpecAndEngineResolution(t *testing.T) {
 	if _, err := resolveLinuxEngineImage(badScript); !errors.Is(err, errGuardUnsupported) {
 		t.Fatalf("arbitrary script error = %v, want errGuardUnsupported", err)
 	}
+	if err := registerLinuxEngines(dir, []string{elfPath}, nil); err != nil {
+		t.Fatalf("registerLinuxEngines with missing legacy engines pin = %v, want nil", err)
+	}
 }
 
 func TestScopedDNSEvidence(t *testing.T) {
