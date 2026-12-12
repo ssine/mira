@@ -14,9 +14,11 @@ await fs.mkdir(path.join(root,'site/pages'),{recursive:true});await fs.mkdir(pat
 await fs.writeFile(path.join(root,'site/pages/index.html'),`<!doctype html>
 <link rel="stylesheet" href="/assets/style.css">
 <h1>Preview website</h1>
+<iframe title="Embedded work" src="/pages/work.html"></iframe>
 <a id="local-link" href="?opened=1" target="_blank">Open preview page</a>
 <a id="external-link" href="${new URL('/healthz',base)}" target="_blank">Open another origin</a>
 <script type="module" src="/assets/main.js"></script>`);
+await fs.writeFile(path.join(root,'site/pages/work.html'), '<!doctype html><h2>Embedded work</h2>');
 await fs.copyFile(path.join(root,'site/pages/index.html'),path.join(root,'site/index.html'));
 await fs.writeFile(path.join(root,'site/assets/style.css'),'h1 { color: rgb(0, 120, 212) }');
 await fs.writeFile(path.join(root,'site/assets/main.js'),"const data=await fetch('/assets/data.json').then(r=>r.json());document.body.dataset.result=data.value;try{await navigator.serviceWorker.register('/sw.js')}catch(e){document.body.dataset.worker='blocked'}");
@@ -33,7 +35,7 @@ await fs.writeFile(path.join(root,'private.txt'),'secret outside site');await fs
 execFileSync('python3',['-c',`import zipfile,sys,os
 r=sys.argv[1]
 with zipfile.ZipFile(os.path.join(r,'bundle.zip'),'w',zipfile.ZIP_DEFLATED) as z:
- for name in ['readme.md','other.md','pixel.png','bytes.bin','site/pages/index.html','site/assets/main.js','site/assets/style.css','site/assets/data.json']:
+ for name in ['readme.md','other.md','pixel.png','bytes.bin','site/pages/index.html','site/pages/work.html','site/assets/main.js','site/assets/style.css','site/assets/data.json']:
   z.write(os.path.join(r,name),name)
  z.writestr('duplicate.txt','first');z.writestr('duplicate.txt','second');z.writestr('../escape.txt','unsafe')`,root],{stdio:['ignore','ignore','ignore']});
 const login=await fetch(base+'/v1/admin/login',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({username:'admin',password:process.env.MIRA_TEST_ADMIN_PASSWORD||'mira-local-admin-password'})});assert.equal(login.status,200);const auth=await login.json();const cookie=login.headers.get('set-cookie').split(';')[0];
@@ -85,10 +87,16 @@ try{
  r=await preview('/pages/index.html');assert.equal(r.status,403);
  assert.equal(r.headers.get('cross-origin-opener-policy'),'same-origin');
  r=await preview('/__mira_preview/bootstrap');assert.equal(r.status,200);assert.equal(r.headers.get('cross-origin-opener-policy'),'same-origin');
+ assert.match(r.headers.get('content-security-policy'),/frame-ancestors 'none'(?:;|$)/);
  r=await preview('/__mira_preview/claim',{'Content-Type':'application/json',Origin:origin},'POST',JSON.stringify({grant:u.hash.slice(1)}));assert.equal(r.status,200,await r.clone().text());const siteCookie=r.headers.get('set-cookie').split(';')[0];assert.equal((await r.json()).entry,'/pages/index.html');
  r=await preview('/__mira_preview/claim',{'Content-Type':'application/json',Origin:origin},'POST',JSON.stringify({grant:u.hash.slice(1)}));assert.equal(r.status,403);
  for(const [route,text]of [['/pages/index.html','Preview website'],['/assets/main.js','fetch'],['/assets/data.json','relative fetch works']]){r=await preview(route,{cookie:siteCookie});assert.equal(r.status,200);assert.equal(r.headers.get('cross-origin-opener-policy'),'same-origin');assert.ok((await r.text()).includes(text));}
  r=await preview('/pages/index.html',{cookie:siteCookie});
+ assert.match(r.headers.get('content-security-policy'),/frame-ancestors 'self'(?:;|$)/);
+ r=await preview('/pages/work.html',{cookie:siteCookie,'Sec-Fetch-Dest':'iframe'});
+ assert.equal(r.status,200);assert.match(await r.text(),/Embedded work/);
+ assert.match(r.headers.get('content-security-policy'),/frame-ancestors 'self'(?:;|$)/);
+ assert.equal(r.headers.get('x-frame-options'),null);
  const sandbox=r.headers.get('content-security-policy')?.split(';').find(directive=>directive.startsWith('sandbox '))?.split(/\s+/);
  assert.ok(sandbox?.includes('allow-popups'),'preview links must be able to open a new tab');
  assert.ok(sandbox?.includes('allow-popups-to-escape-sandbox'),'destination pages must use their own sandbox policy');
