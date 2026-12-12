@@ -42,7 +42,7 @@ jobs:
       group: mira-codex-build-${{ matrix.target }}
       cancel-in-progress: false
     env:
-      RUST_TOOLCHAIN: "1.95.0"
+      RUST_TOOLCHAIN: "1.99.1"
       # Codex fetches a rusty_v8 git fork with deep Chromium submodules. As in upstream
       # CI, fetch with the Git CLI; Windows also needs core.longpaths (set below).
       CARGO_NET_GIT_FETCH_WITH_CLI: "true"
@@ -152,7 +152,7 @@ jobs:
             rm -rf "$target_dir"
           fi
           rm -rf "$target_dir/cargo-timings"
-          for binary in codex codex-code-mode-host bwrap codex-command-runner codex-windows-sandbox-setup; do
+          for binary in codex codex-code-mode-host codex-exec-server bwrap codex-command-runner codex-windows-sandbox-setup; do
             rm -f "$target_dir/$TARGET/release/$binary" "$target_dir/$TARGET/release/$binary.exe"
           done
           {
@@ -239,7 +239,7 @@ jobs:
           TARGET: ${{ matrix.target }}
         run: |
           set -euo pipefail
-          build_args=(--bin codex --bin codex-code-mode-host)
+          build_args=(--bin codex --bin codex-code-mode-host --bin codex-exec-server)
           if [[ "$TARGET" == "x86_64-pc-windows-msvc" ]]; then
             export LIBSQLITE3_FLAGS=SQLITE_DISABLE_INTRINSIC
             build_args+=(--bin codex-command-runner --bin codex-windows-sandbox-setup)
@@ -266,7 +266,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          for binary in codex codex-code-mode-host; do
+          for binary in codex codex-code-mode-host codex-exec-server; do
             strip --strip-debug --strip-unneeded "$CODEX_RELEASE_DIR/$binary"
           done
 
@@ -288,6 +288,7 @@ jobs:
             --package-version "$codex_version"
             --package-dir "$GITHUB_WORKSPACE/$PACKAGE"
             --entrypoint-bin "$CODEX_RELEASE_DIR/codex${suffix}"
+            --exec-server-bin "$CODEX_RELEASE_DIR/codex-exec-server${suffix}"
             --code-mode-host-bin "$CODEX_RELEASE_DIR/codex-code-mode-host${suffix}"
           )
           if [[ "$TARGET" == *windows* ]]; then

@@ -49,7 +49,7 @@ upstream digests every run. Deleting these directories is always safe.
   `bash` there before `System32`, whose `bash.exe` would start WSL) and puts
   `CARGO_HOME`, `RUSTUP_HOME`, `TEMP` and `TMP` under the work folder; the runner's
   `.path`/`.env` files are not used.
-- Rust 1.95.0, Node.js 22 and Zig are installed by the workflow actions.
+- Rust 1.99.1, Node.js 22 and Zig are installed by the workflow actions.
 - Cargo fetches git dependencies (Codex's rusty_v8 fork has deep Chromium submodules)
   through the Git CLI, as upstream CI does. On Windows the job sets `HOME` to
   `<work>\git-home`, whose `.gitconfig` enables `core.longpaths` for Git and for

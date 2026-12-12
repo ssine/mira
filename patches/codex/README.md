@@ -4,14 +4,14 @@ Mira currently needs a small patch on top of the official Codex source tree so t
 App Server processes can use the remote PostgreSQL-backed ThreadStore adapter.
 
 - Upstream: <https://github.com/openai/codex>
-- Base tag: `rust-v0.170.0` (pinned in repository-root `CODEX_VERSION`)
-- Base commit: `29eb79e9866b` (annotated tag object: `72f97c309fb0`)
-- Patch source commit: `29821318129c`
+- Base tag: `rust-v0.177.3` (pinned in repository-root `CODEX_VERSION`)
+- Base commit: `58a34cdec079` (annotated tag object: `2fa942ab837a`)
+- Patch source commit: `7c63d7d92e29`
 
 Apply it to a clean checkout:
 
 ```bash
-git clone --branch rust-v0.170.0 https://github.com/openai/codex.git codex
+git clone --branch rust-v0.177.3 https://github.com/openai/codex.git codex
 git -C codex am ../patches/codex/0001-feat-thread-store-add-remote-PostgreSQL-adapter.patch
 ```
 
@@ -20,10 +20,16 @@ Build Codex using the upstream instructions. The resulting CLI and App Server un
 
 Mira's release workflow performs this application and uses Codex's canonical package builder for
 Linux amd64 and Windows amd64. The resulting `mira-codex-package` includes the entrypoint,
-`codex-code-mode-host`, platform sandbox resources, `rg` and `codex-package.json`; it is published
+`codex-code-mode-host`, `codex-exec-server`, platform sandbox resources, `rg` and `codex-package.json`; it is published
 as an independent Codex runtime, downloaded by the Node on demand. The Node probes the remote ThreadStore configuration before advertising a build
 as compatible. Updating `CODEX_VERSION` therefore requires rebasing this patch and passing both
 release matrix builds, not just changing the version file.
+
+Runtime `0.177.3-mira.1` rebases the adapter onto upstream Codex 0.177.3.
+Its bundled catalog defaults to `gpt-6.3-astra`. Remote stores persist
+model-facing aliases under the root session and initialize forked sessions
+with the inherited mappings. The canonical packages include the standalone
+execution server on both supported platforms.
 
 Runtime `0.170.0-mira.4` appends the actual retry delay to the user-facing
 `Reconnecting...` stream error so Mira Web can show the real reason and count

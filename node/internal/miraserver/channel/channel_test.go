@@ -437,7 +437,7 @@ func TestAppServerProxyInjectsPolicyAndTools(t *testing.T) {
 	params := rpc["params"].(map[string]any)
 	info := params["clientInfo"].(map[string]any)
 	capabilities := params["capabilities"].(map[string]any)
-	if info["name"] != "codex-tui" || info["version"] != "0.170.0" || capabilities["requiredHumanApproval"] != true {
+	if info["name"] != "codex-tui" || info["version"] != "0.177.3" || capabilities["requiredHumanApproval"] != true {
 		t.Fatalf("initialize identity = %#v capabilities = %#v", info, capabilities)
 	}
 	if err := client.WriteJSON(map[string]any{"id": 1, "method": "thread/start", "params": map[string]any{}}); err != nil {
@@ -516,10 +516,10 @@ func TestCodexClientVersionStripsCommandPrefix(t *testing.T) {
 	if got := codexClientVersion(node); got != "0.170.0" {
 		t.Fatalf("codexClientVersion = %q", got)
 	}
-	if got := codexClientVersion(&nodes.Node{}); got != "0.170.0" {
+	if got := codexClientVersion(&nodes.Node{}); got != "0.177.3" {
 		t.Fatalf("empty version fallback = %q", got)
 	}
-	if got := codexClientVersion(nil); got != "0.170.0" {
+	if got := codexClientVersion(nil); got != "0.177.3" {
 		t.Fatalf("nil node fallback = %q", got)
 	}
 }

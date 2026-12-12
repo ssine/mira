@@ -80,7 +80,7 @@ try {
     await rejectDebugEntrypoint(path.join(stage, canonical.entrypoint));
     const files = await inventory(stage);
     const suffix = platform === "windows-amd64" ? ".exe" : "";
-    const required = ["codex-package.json", `bin/codex${suffix}`, `bin/codex-code-mode-host${suffix}`, `codex-path/rg${suffix}`];
+    const required = ["codex-package.json", `bin/codex${suffix}`, `bin/codex-code-mode-host${suffix}`, `bin/codex-exec-server${suffix}`, `codex-path/rg${suffix}`];
     required.push(...(suffix ? ["codex-resources/codex-command-runner.exe", "codex-resources/codex-windows-sandbox-setup.exe"] : ["codex-resources/bwrap"]));
     for (const name of required) assert(files.some((file) => file.path === name && file.size > 0), `Missing/empty canonical file: ${name}`);
     assert(files.length <= 4096 && files.reduce((sum, file) => sum + file.size, 0) <= 2 * 1024 ** 3);

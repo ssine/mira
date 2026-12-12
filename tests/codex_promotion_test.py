@@ -53,7 +53,7 @@ class PromotionTests(unittest.TestCase):
             windows = platform.startswith("windows")
             suffix = ".exe" if windows else ""
             prefix = f'mira-codex_{LOCK["version"]}_{platform.replace("-", "_")}'
-            names = [f"bin/codex{suffix}", f"bin/codex-code-mode-host{suffix}", f"codex-path/rg{suffix}"]
+            names = [f"bin/codex{suffix}", f"bin/codex-code-mode-host{suffix}", f"bin/codex-exec-server{suffix}", f"codex-path/rg{suffix}"]
             names += (["codex-resources/codex-command-runner.exe", "codex-resources/codex-windows-sandbox-setup.exe"]
                       if windows else ["codex-resources/bwrap"])
             files = {name: b"fixture binary" for name in names}

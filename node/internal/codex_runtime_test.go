@@ -46,7 +46,7 @@ func makeRuntimeFixture(t *testing.T, platform string) *runtimeFixture {
 	if platform == "windows-amd64" {
 		suffix, extension = ".exe", ".zip"
 	}
-	names := []string{"codex-package.json", "bin/codex" + suffix, "bin/codex-code-mode-host" + suffix, "codex-path/rg" + suffix}
+	names := []string{"codex-package.json", "bin/codex" + suffix, "bin/codex-code-mode-host" + suffix, "bin/codex-exec-server" + suffix, "codex-path/rg" + suffix}
 	if suffix == "" {
 		names = append(names, "codex-resources/bwrap")
 	} else {

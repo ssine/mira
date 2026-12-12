@@ -40,7 +40,7 @@ containers install independently of Codex.
 
 Keep `CODEX_VERSION`, `patches/codex/` and `node/internal/codex-runtime.json`
 in agreement on the upstream baseline, Mira patch revision and patch SHA-256.
-Ship the official entrypoint, code-mode host, sandbox helpers, `rg`, resources
+Ship the official entrypoint, code-mode host, exec server, sandbox helpers, `rg`, resources
 and manifest together in one archive. Build and verify the companions as one
 package. The fixed GitHub repository over HTTPS is the distribution trust anchor.
 See the [Codex patch](../patches/codex/README.md) and [build runners](codex-build-runners.md).

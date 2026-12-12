@@ -176,7 +176,7 @@ func (store *codexRuntimeStore) validateFiles(files []runtimeFile) error {
 	if strings.HasPrefix(store.platform, "windows-") {
 		suffix = ".exe"
 	}
-	required := []string{"codex-package.json", "bin/codex" + suffix, "bin/codex-code-mode-host" + suffix, "codex-path/rg" + suffix}
+	required := []string{"codex-package.json", "bin/codex" + suffix, "bin/codex-code-mode-host" + suffix, "bin/codex-exec-server" + suffix, "codex-path/rg" + suffix}
 	if suffix == "" {
 		required = append(required, "codex-resources/bwrap")
 	} else {

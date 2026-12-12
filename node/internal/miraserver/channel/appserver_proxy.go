@@ -960,12 +960,12 @@ func isTurnStartMethod(method string) bool {
 // app-server, without the "codex-cli" prefix of its --version output.
 func codexClientVersion(node *nodes.Node) string {
 	if node == nil {
-		return "0.170.0"
+		return "0.177.3"
 	}
 	version := strings.TrimSpace(stringValue(node.ReportedAppServer["codexVersion"]))
 	version = strings.TrimSpace(strings.TrimPrefix(version, "codex-cli"))
 	if version == "" {
-		return "0.170.0"
+		return "0.177.3"
 	}
 	return version
 }
