@@ -1,3 +1,4 @@
+import { miraFetch, routes, initializeRouteControls } from "./endpoint-router.js";
 import { conversationPath, engineLabel, isNativeEngine } from "/engines.js";
 import { SchedulesPanel } from "/schedules.js";
 import { SitesPanel } from "/sites.js";
@@ -581,7 +582,8 @@ function openClaudeLive(threadId, thread) {
   const epoch = agent.selectionEpoch;
   const query = new URLSearchParams({ scope: "root", after: String(claudeRuntime.liveCursor || 0) });
   const live = { threadId, epoch, durable: 0, paint: null,
-    source: new EventSource(`/v1/claude/sessions/${encodeURIComponent(thread.sessionId)}/live?${query}`) };
+    originIndex: routes.active,
+    source: new EventSource(routes.url(`/v1/claude/sessions/${encodeURIComponent(thread.sessionId)}/live?${query}`), { withCredentials: routes.enabled }) };
   claudeLive = live;
   const current = () => claudeLive === live && agent.threadId === threadId && agent.selectionEpoch === epoch;
   // Repaint at most every 100 ms; deltas only patch the running reply.
@@ -612,6 +614,13 @@ function openClaudeLive(threadId, thread) {
     void loadClaudeTranscript(threadId, { poll: true }).catch(() => {});
   });
   live.source.addEventListener("error", () => {
+    if (routes.enabled && current() && live.source.readyState === EventSource.CONNECTING) {
+      void routes.check().then(() => {
+        if (!current() || routes.active === live.originIndex || live.source.readyState === EventSource.OPEN) return;
+        closeClaudeLive();
+        openClaudeLive(threadId, thread);
+      });
+    }
     // EventSource reconnects by itself, resuming after the last live ID. A
     // closed stream (for example an expired login) falls back to polling.
     if (live.source.readyState === EventSource.CLOSED && claudeLive === live) claudeLive = null;
@@ -1641,7 +1650,7 @@ function isAdminSessionExpired(error) {
 async function refreshAdminCsrf() {
   if (!csrfRefreshPromise) {
     csrfRefreshPromise = (async () => {
-      const response = await fetch("/v1/admin/session", { credentials: "same-origin" });
+      const response = await miraFetch("/v1/admin/session", { credentials: "same-origin" });
       let body = {};
       try { body = await response.json(); } catch { /* empty response */ }
       if (!response.ok || typeof body.csrfToken !== "string") {
@@ -1661,7 +1670,7 @@ async function api(path, options = {}, retryCsrf = true) {
   const headers = { ...(options.body ? { "content-type": "application/json" } : {}), ...(options.headers ?? {}) };
   const mutation = !["GET", "HEAD"].includes(options.method ?? "GET");
   if (csrfToken && mutation) headers["x-mira-csrf"] = csrfToken;
-  const response = await fetch(path, { credentials: "same-origin", ...options, headers });
+  const response = await miraFetch(path, { credentials: "same-origin", ...options, headers });
   let body = {};
   try { body = await response.json(); } catch { /* empty response */ }
   if (!response.ok && response.status === 403 && body.code === "invalid_csrf" && mutation && retryCsrf) {
@@ -7579,7 +7588,7 @@ async function importLocalSession(index, button) {
   for (const button of $("#localSessionList").querySelectorAll("button")) button.disabled = true;
   try {
     await refreshAdminCsrf();
-    const response = await fetch(`/v1/nodes/${nodeId}/codex-session-imports`, {
+    const response = await miraFetch(`/v1/nodes/${nodeId}/codex-session-imports`, {
       method: "POST", credentials: "same-origin", signal: controller.signal,
       headers: { "content-type": "application/json", accept: "application/x-ndjson", "x-mira-csrf": csrfToken },
       body: JSON.stringify({ path: session.path, storeId: "personal", runtimeNodeId: session.suggestedRuntimeNodeId ?? null }),
@@ -9385,6 +9394,10 @@ async function bootstrap() {
 }
 
 $("#retryConnectionButton").addEventListener("click", () => void bootstrap());
+routes.addEventListener("recovered", () => {
+  if (document.body.dataset.view === "connectionView" && !$("#retryConnectionButton").disabled &&
+      routes.times.some(Number.isFinite)) void bootstrap();
+});
 
 for (const button of document.querySelectorAll("[data-copy-install]")) {
   button.addEventListener("click", async () => {
@@ -9409,6 +9422,7 @@ function openNotificationConversation(target) {
 }
 
 syncThemeControl();
+initializeRouteControls();
 initializePwa({ openNotification: openNotificationConversation });
 completionNotifications = createCompletionNotifications(api, toast);
 void bootstrap();

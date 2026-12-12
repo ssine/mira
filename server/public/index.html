@@ -48,12 +48,14 @@
           <label>密码<input id="password" name="password" type="password" autocomplete="current-password" required></label>
           <p id="loginError" class="error hidden" role="alert"></p>
           <button class="primary" type="submit">进入控制台 <span>→</span></button>
+          <button class="ghost hidden" type="button" data-route-settings>网络线路</button>
         </form>
       </section>
 
       <section id="connectionView" class="setup hidden" aria-labelledby="connectionTitle">
         <h1 id="connectionTitle">暂时无法打开 Mira</h1>
         <p id="connectionError" role="alert"></p>
+        <button data-route-settings class="secondary hidden" type="button">网络线路</button>
         <button id="retryConnectionButton" class="primary" type="button">重试连接</button>
       </section>
 
@@ -67,7 +69,7 @@
       <section id="dashboardView" class="dashboard hidden">
         <div class="hero-row">
           <div><p class="eyebrow">CONTROL PLANE</p><h1>设备网络</h1><p class="muted">批准接入、查看健康状态、选择 Codex 的运行位置。</p></div>
-          <div class="hero-actions"><button id="agentConsoleButton" class="approve" type="button">打开对话</button><button class="secondary hidden" type="button" data-install-app>安装 Mira</button><button class="secondary hidden" type="button" data-completion-notifications>开启完成通知</button><button id="refreshButton" class="secondary" type="button">刷新状态</button></div>
+          <div class="hero-actions"><button id="agentConsoleButton" class="approve" type="button">打开对话</button><button class="secondary hidden" type="button" data-install-app>安装 Mira</button><button class="secondary hidden" type="button" data-completion-notifications>开启完成通知</button><button class="secondary hidden" data-route-settings type="button">网络线路</button><button id="refreshButton" class="secondary" type="button">刷新状态</button></div>
         </div>
         <div class="metrics" aria-label="设备摘要">
           <article><span>在线 Node</span><strong id="onlineCount">—</strong><small>Reverse channel</small></article>
@@ -162,6 +164,7 @@
                   <p id="agentSidebarLayoutNotice" hidden>窗口较窄，暂时使用抽屉</p>
                 </div>
                 <hr>
+                <button class="hidden" data-route-settings type="button" role="menuitem">网络线路</button>
                 <button id="agentThemeToggle" type="button" role="menuitem">切换外观</button>
                 <button class="hidden" type="button" data-android-settings role="menuitem">设备设置</button>
                 <button class="hidden" type="button" data-install-app role="menuitem">安装 Mira</button>
@@ -570,6 +573,20 @@
         <textarea id="nodeLabels" rows="4" autocomplete="off" placeholder="每行一个 key=value，例如：&#10;role=router&#10;site=home"></textarea>
         <p id="nodeMetadataError" class="chat-edit-error" role="status"></p>
         <div class="chat-edit-actions"><button id="nodeMetadataCancel" class="ghost" type="button">取消</button><button id="nodeMetadataSave" class="primary" type="submit">保存</button></div>
+      </form>
+    </dialog>
+    <dialog id="routeDialog" class="chat-edit-dialog" aria-labelledby="routeTitle">
+      <form method="dialog">
+        <h2 id="routeTitle">网络线路</h2>
+        <p id="routeStatus" role="status"></p>
+        <p id="routeChecked" class="muted"></p>
+        <label>选择方式<select id="routeMode">
+          <option value="auto">自动选择</option>
+          <option value="ordinary">优先普通线路</option>
+          <option value="direct">优先直连线路</option>
+        </select></label>
+        <p class="muted">线路不可用时自动切换。新请求立即生效，已连接的对话在重连时切换。</p>
+        <div class="chat-edit-actions"><button class="ghost" type="button" id="routeRefresh">重新测速</button><button class="primary" type="submit">完成</button></div>
       </form>
     </dialog>
     <dialog id="threadDeleteDialog" class="chat-edit-dialog" aria-labelledby="threadDeleteTitle">

@@ -1,24 +1,28 @@
-// Only a public offline page is stored here. Conversation/authentication/API
-// responses and app bundles always use the network and normal HTTP validation.
-// The Server substitutes a content hash so each deployment refreshes the fallback.
-const cacheName = "mira-pwa-offline-__MIRA_OFFLINE_VERSION__";
+// The server supplies integrity hashes for public assets only. Keep the
+// single-origin offline-page policy unless multi-ingress is explicitly enabled.
+const shell = null /* SHELL_MANIFEST */;
+const prefix = "mira-pwa-offline-";
+const cacheName = prefix + (shell ? "__SHELL_VERSION__" : "__MIRA_OFFLINE_VERSION__");
 const offlineAssets = ["/offline.html", "/offline.css", "/offline.js", "/icons/mira.svg"];
 
 self.addEventListener("install", (event) => {
   event.waitUntil((async () => {
     const cache = await caches.open(cacheName);
-    await cache.addAll(offlineAssets.map((url) => new Request(url, { cache: "reload" })));
-    await self.skipWaiting();
+    const paths = shell ? Object.keys(shell) : offlineAssets;
+    // addAll commits the set atomically. A mixed release fails installation
+    // and the previous worker keeps serving the complete previous bundle.
+    await cache.addAll(paths.map(path => new Request(path, {
+      cache: "reload", credentials: "omit", redirect: "error", integrity: shell?.[path] ?? "",
+    })));
+    if (!shell) await self.skipWaiting();
   })());
 });
 
 self.addEventListener("activate", (event) => {
   event.waitUntil((async () => {
     for (const key of await caches.keys()) {
-      if (key.startsWith("mira-pwa-offline-") && key !== cacheName) await caches.delete(key);
+      if (key.startsWith(prefix) && key !== cacheName) await caches.delete(key);
     }
-    // Safe to claim immediately: the worker never serves a cached app bundle and
-    // never reloads an active conversation when an update becomes available.
     await self.clients.claim();
   })());
 });
@@ -27,6 +31,14 @@ self.addEventListener("fetch", (event) => {
   const { request } = event;
   const url = new URL(request.url);
   if (request.method !== "GET" || url.origin !== self.location.origin) return;
+  if (shell && Object.hasOwn(shell, url.pathname)) {
+    event.respondWith((async () => {
+      const cache = await caches.open(cacheName);
+      // Query strings carry local routes and file references, never cache keys.
+      return await cache.match(url.pathname) ?? fetch(request);
+    })());
+    return;
+  }
   if (request.mode === "navigate" && url.pathname === "/") {
     event.respondWith(fetch(request).catch(async () => {
       const cache = await caches.open(cacheName);

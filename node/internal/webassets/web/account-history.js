@@ -1,3 +1,4 @@
+import { miraFetch } from "./endpoint-router.js";
 import { googleWindowLabel } from "./account-quota.js";
 
 const ns = "http://www.w3.org/2000/svg";
@@ -191,7 +192,7 @@ export class AccountHistory {
     this.controller = controller;
     const timer = setTimeout(() => controller.abort(), this.timeoutMs ?? 15_000);
     try {
-      const response = await fetch(this.historyURL(), { signal: controller.signal });
+      const response = await miraFetch(this.historyURL(), { signal: controller.signal });
       if (!response.ok) throw new Error("history unavailable");
       const data = await response.json();
       if (this.key !== key || this.controller !== controller) return;

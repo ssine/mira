@@ -497,7 +497,7 @@ func (server *Server) portSiteProxy(s *portSite) *httputil.ReverseProxy {
 		}
 		return server.channel.DialSite(ctx, s.ID, s.NodeID, s.Port)
 	})
-	proxy := &httputil.ReverseProxy{Transport: tr, FlushInterval: -1,
+	proxy := &httputil.ReverseProxy{Transport: tr, FlushInterval: -1, ModifyResponse: protectConsoleCookies,
 		Rewrite: func(p *httputil.ProxyRequest) {
 			p.Out.URL.Scheme = s.Scheme
 			p.Out.URL.Host = net.JoinHostPort("127.0.0.1", strconv.Itoa(s.Port))

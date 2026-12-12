@@ -1,3 +1,4 @@
+import { miraFetch } from "./endpoint-router.js";
 // The file workspace page: a tree with tabbed readers for one Node resource,
 // and a launcher that serves a directory as a static website.
 import { FileWorkspace, fileActions, fileName, parentPath, renderFileActions, resourceMeta, runFileAction } from '/file-preview.js';
@@ -28,7 +29,7 @@ async function api(path, method = 'GET', body, { timeout = 30_000 } = {}) {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeout);
   try {
-    const response = await fetch(path, {
+    const response = await miraFetch(path, {
       method, signal: controller.signal, credentials: 'same-origin',
       headers: { ...(body ? { 'Content-Type': 'application/json' } : {}), ...(method !== 'GET' ? { 'x-mira-csrf': csrf } : {}) },
       ...(body ? { body: JSON.stringify(body) } : {}),

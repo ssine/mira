@@ -17,9 +17,24 @@ The command reads a password from a hidden TTY, stdin, or `MIRA_ADMIN_PASSWORD_F
 Argon2id, and revokes existing sessions on reset. The running Server has no default password and does
 not bootstrap one from its environment.
 
-`POST /v1/admin/login` creates a random database-backed cookie session. Production cookies use the
+`POST /v1/admin/login` creates a random database-backed cookie session. By default production cookies use the
 `__Host-` prefix with `Secure`, `HttpOnly`, `SameSite=Strict`, and `Path=/`. Browser mutations require
 the per-session `X-Mira-CSRF` value returned by login/session refresh. Login failures are throttled.
+
+[Dual HTTPS ingress](../docs/web-console-design.md#optional-dual-https-ingress) is opt-in.
+It uses one `__Secure-mira_session_<cookieDomain>` cookie with the same flags and an explicit
+`Domain` equal to the narrowest shared DNS suffix. Public suffixes, IPs, unrelated sites and
+console hosts captured by preview suffixes are invalid. Both origins authenticate the same
+database row and renew or clear the identical cookie scope. Duplicate session cookies fail
+authentication. The prior host-only cookie is ignored in this mode.
+
+Credentialed CORS covers `/healthz` and `/v1/` only on the two configured HTTPS origins.
+Login and browser mutations require a matching Origin. The same allowlist applies to
+administrator WebSockets and HTTPS frame writes. Node credentials and CSRF checks are unchanged.
+The browser also sends the shared cookie to matching HTTPS subdomains regardless of port.
+Mira strips the reserved cookie namespace before dispatching previews and port sites, and
+filters upstream Set-Cookie responses. Any separate backend or proxy under that suffix can
+receive the cookie directly and must be trusted.
 
 Administrator sessions and their cookies last 30 days. Authorized HTTP requests renew both to
 30 days from use, after permission and CSRF validation; logout only revokes the session and clears

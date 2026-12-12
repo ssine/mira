@@ -161,8 +161,13 @@ func (server *Server) fileRoutes(w http.ResponseWriter, r *http.Request) error {
 			return e
 		}
 		p = pinResourceIdentity(p, stat)
-		w.Header().Set("Content-Security-Policy", "default-src 'none'; sandbox; frame-ancestors 'self'")
-		w.Header().Set("Cross-Origin-Resource-Policy", "same-origin")
+		ancestors, policy := "'self'", "same-origin"
+		if routes := server.config.Foundation.WebRouting; len(routes.Origins) != 0 {
+			ancestors += " " + strings.Join(routes.Origins, " ")
+			policy = "same-site"
+		}
+		w.Header().Set("Content-Security-Policy", "default-src 'none'; sandbox; frame-ancestors "+ancestors)
+		w.Header().Set("Cross-Origin-Resource-Policy", policy)
 		if r.URL.Query().Get("download") == "true" {
 			name := p.Path
 			if p.Archive {
@@ -254,7 +259,11 @@ func (server *Server) fileRoutes(w http.ResponseWriter, r *http.Request) error {
 		if p.UserSessionID != nil {
 			controlQuery.Set("userSessionId", strconv.FormatUint(uint64(*p.UserSessionID), 10))
 		}
-		session.ControlURL = requestOrigin(r, server.config.Foundation.SecureCookies) + "/files.html?" + controlQuery.Encode()
+		controlOrigin := requestOrigin(r, server.config.Foundation.SecureCookies)
+		if origin := r.Header.Get("Origin"); server.config.Foundation.WebRouting.Allows(origin) {
+			controlOrigin = origin
+		}
+		session.ControlURL = controlOrigin + "/files.html?" + controlQuery.Encode()
 		parsedPreview, _ := url.Parse(previewOrigin)
 		session.Origin = parsedPreview.Scheme + "://" + id + "." + parsedPreview.Host
 

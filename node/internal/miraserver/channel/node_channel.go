@@ -105,6 +105,7 @@ type Channel struct {
 	capabilities *CapabilityService
 	accounts     *AccountReader
 	ssh          *SSHRelay
+	webRouting   foundation.WebRouting
 	trustProxy   bool
 }
 
@@ -131,7 +132,7 @@ func New(options Options) (*Channel, error) {
 	}
 	channel := &Channel{
 		db: options.Database, nodes: options.Nodes, auth: options.Auth, audit: audit,
-		logger: logger, detachGrace: detachGrace, trustProxy: options.TrustProxyHeaders,
+		logger: logger, detachGrace: detachGrace, trustProxy: options.TrustProxyHeaders, webRouting: options.WebRouting,
 		siteStreamBudget: options.SiteStreamBudget,
 		nodeSockets:      map[string]*socket{}, pending: map[string]pendingCall{}, proxies: map[string]*proxy{},
 		threadStarts: map[string]*activeThreadStart{}, statusWrites: map[string]chan struct{}{},
@@ -285,7 +286,7 @@ func (channel *Channel) serveProxyUpgrade(response http.ResponseWriter, request 
 		http.Error(response, "forbidden", 403)
 		return
 	}
-	if principal.Kind == "admin" && !sameBrowserOrigin(request, channel.trustProxy) {
+	if principal.Kind == "admin" && !channel.allowedBrowserOrigin(request) {
 		http.Error(response, "forbidden origin", http.StatusForbidden)
 		return
 	}
@@ -316,6 +317,13 @@ func (channel *Channel) serveProxyUpgrade(response http.ResponseWriter, request 
 		return
 	}
 	channel.attachProxy(targetNodeID, newSocket(connection, MaxChannelPayload), principal, storeID, target)
+}
+
+func (channel *Channel) allowedBrowserOrigin(r *http.Request) bool {
+	if len(channel.webRouting.Origins) == 0 {
+		return sameBrowserOrigin(r, channel.trustProxy)
+	}
+	return channel.webRouting.Target(r, channel.trustProxy) && channel.webRouting.Allows(r.Header.Get("Origin"))
 }
 
 func sameBrowserOrigin(request *http.Request, trustProxy bool) bool {

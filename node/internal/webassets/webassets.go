@@ -5,8 +5,12 @@ import (
 	"bytes"
 	"crypto/sha256"
 	"embed"
+	"encoding/base64"
 	"encoding/hex"
+	"encoding/json"
 	"fmt"
+	"html"
+	"maps"
 	"net/http"
 	"strings"
 )
@@ -50,6 +54,7 @@ var specs = map[string]assetSpec{
 	"/schedules.js":              {"web/schedules.js", "text/javascript; charset=utf-8"},
 	"/sites.js":                  {"web/sites.js", "text/javascript; charset=utf-8"},
 	"/app.js":                    {"web/app.js", "text/javascript; charset=utf-8"},
+	"/endpoint-router.js":        {"web/endpoint-router.js", "text/javascript; charset=utf-8"},
 	"/mira-socket.js":            {"web/mira-socket.js", "text/javascript; charset=utf-8"},
 	"/thread-title.js":           {"web/thread-title.js", "text/javascript; charset=utf-8"},
 	"/thread-interrupt.js":       {"web/thread-interrupt.js", "text/javascript; charset=utf-8"},
@@ -138,10 +143,61 @@ func serviceWorkerWithOfflineVersion(payload []byte) []byte {
 // request. Only GET and HEAD requests for the explicit public asset set are
 // handled, allowing a Server router to call Serve before its API routes.
 func Serve(response http.ResponseWriter, request *http.Request) bool {
+	return (*Bundle)(nil).Serve(response, request)
+}
+
+// Bundle holds immutable per-deployment console metadata and the public
+// precache manifest. No request Host or other user input enters the shell.
+type Bundle struct {
+	assets map[string]asset
+	policy string
+}
+
+func NewBundle(origins []string) *Bundle {
+	if len(origins) == 0 {
+		return nil
+	}
+	b := &Bundle{assets: maps.Clone(assets), policy: contentSecurityPolicy}
+	update := func(route string, payload []byte) {
+		a := b.assets[route]
+		a.payload = payload
+		digest := sha256.Sum256(payload)
+		a.etag = `"` + hex.EncodeToString(digest[:]) + `"`
+		b.assets[route] = a
+	}
+	targets := strings.Join(origins, " ")
+	meta := `<meta name="mira-origins" content="` + html.EscapeString(targets) + `">`
+	for _, route := range []string{"/", "/files.html"} {
+		update(route, bytes.Replace(assets[route].payload, []byte("<head>"), []byte("<head>"+meta), 1))
+	}
+	b.policy = strings.Replace(b.policy, "connect-src 'self' ws: wss:", "connect-src 'self' "+targets+" "+strings.ReplaceAll(targets, "https://", "wss://"), 1)
+	for _, directive := range []string{"img-src", "media-src", "frame-src"} {
+		b.policy = strings.Replace(b.policy, directive+" 'self'", directive+" 'self' "+targets, 1)
+	}
+	integrity := map[string]string{}
+	for route, a := range b.assets {
+		if route == "/service-worker.js" {
+			continue
+		}
+		digest := sha256.Sum256(a.payload)
+		integrity[route] = "sha256-" + base64.StdEncoding.EncodeToString(digest[:])
+	}
+	manifest, _ := json.Marshal(integrity)
+	worker := bytes.Replace(assets["/service-worker.js"].payload, []byte("null /* SHELL_MANIFEST */"), manifest, 1)
+	digest := sha256.Sum256(append([]byte(b.policy), worker...))
+	update("/service-worker.js", bytes.Replace(worker, []byte("__SHELL_VERSION__"), []byte(hex.EncodeToString(digest[:])), 1))
+	return b
+}
+
+func (b *Bundle) Serve(response http.ResponseWriter, request *http.Request) bool {
+	entries, policy := assets, contentSecurityPolicy
+	if b != nil {
+		entries, policy = b.assets, b.policy
+	}
 	if request.Method != http.MethodGet && request.Method != http.MethodHead {
 		return false
 	}
-	entry, ok := assets[request.URL.EscapedPath()]
+	entry, ok := entries[request.URL.EscapedPath()]
 	if !ok {
 		return false
 	}
@@ -150,7 +206,7 @@ func Serve(response http.ResponseWriter, request *http.Request) bool {
 	header.Set("Content-Type", entry.contentType)
 	header.Set("Cache-Control", "no-cache")
 	header.Set("ETag", entry.etag)
-	header.Set("Content-Security-Policy", contentSecurityPolicy)
+	header.Set("Content-Security-Policy", policy)
 	header.Set("X-Content-Type-Options", "nosniff")
 	header.Set("Referrer-Policy", "no-referrer")
 	if request.URL.EscapedPath() == "/service-worker.js" {

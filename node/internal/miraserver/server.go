@@ -34,6 +34,7 @@ type Config struct {
 }
 
 type Server struct {
+	web                   *webassets.Bundle
 	previews              previewStore
 	siteProxies           siteProxyStore
 	siteLifecycle         sync.RWMutex
@@ -83,6 +84,7 @@ func New(ctx context.Context, configuration Config) (*Server, error) {
 		return nil, err
 	}
 	auth := foundation.NewAuthService(pool, foundation.AuthOptions{
+		CookieDomain:  configuration.Foundation.WebRouting.CookieDomain,
 		SecureCookies: configuration.Foundation.SecureCookies, TrustProxyHeaders: configuration.Foundation.TrustProxyHeaders,
 	})
 	authState, err := auth.Initialize(ctx)
@@ -94,6 +96,7 @@ func New(ctx context.Context, configuration Config) (*Server, error) {
 	broker, err := serverchannel.New(serverchannel.Options{
 		Database: pool, Nodes: nodeService, Auth: auth, TrustProxyHeaders: configuration.Foundation.TrustProxyHeaders,
 		SiteStreamBudget: configuration.Foundation.SiteStreamBudget,
+		WebRouting:       configuration.Foundation.WebRouting,
 	})
 	if err != nil {
 		pool.Close()
@@ -125,6 +128,7 @@ func New(ctx context.Context, configuration Config) (*Server, error) {
 		Logger: slog.New(slog.NewTextHandler(configuration.Logger.Writer(), nil)),
 	})
 	server := &Server{
+		web:    webassets.NewBundle(configuration.Foundation.WebRouting.Origins),
 		config: configuration, pool: pool, auth: auth, nodes: nodeService, channel: broker,
 		views: viewService, imports: importService, sampler: sampler, authState: authState,
 		accountCosts: newAccountCostCache(ctx, func(ctx context.Context, zone string) (accountCostSnapshot, error) {
@@ -258,11 +262,15 @@ func (server *Server) Shutdown(ctx context.Context) error {
 
 func (server *Server) ServeHTTP(response http.ResponseWriter, request *http.Request) {
 	if id, ok := server.previewHost(request.Host); ok {
+		stripConsoleCookies(request)
 		if strings.HasPrefix(id, "p-") {
 			server.servePortSite(response, request, id)
 			return
 		}
 		server.servePreviewHost(response, request, id)
+		return
+	}
+	if server.handleWebRouting(response, request) {
 		return
 	}
 	if server.channel.Handles(request) {
@@ -281,7 +289,7 @@ func (server *Server) ServeHTTP(response http.ResponseWriter, request *http.Requ
 			}
 		}
 	}()
-	if webassets.Serve(tracked, request) {
+	if server.web.Serve(tracked, request) {
 		return
 	}
 	if err := server.route(request.Context(), tracked, request); err != nil {

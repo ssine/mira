@@ -1,3 +1,4 @@
+import { miraFetch, routes } from "./endpoint-router.js";
 import DOMPurify from '/vendor/dompurify.js';
 import { marked } from '/markdown.js';
 
@@ -12,7 +13,7 @@ export function resourceURL(ref, action = 'content', extra = {}) {
   for (const [key, value] of Object.entries({ ...ref, ...extra })) {
     if (['nodeId', 'path', 'archive', 'archiveEntry', 'archiveVersion', 'entryId', 'executionContext', 'userSessionId', 'action', 'cursor', 'download'].includes(key) && value != null) query.set(key, String(value));
   }
-  return `/v1/files/${action}?${query}`;
+  return routes.url(`/v1/files/${action}?${query}`);
 }
 export function workspaceURL(ref, { site = false, sourceThreadId = '', line = null } = {}) {
   return `/files.html?${new URLSearchParams({ nodeId: ref.nodeId, path: ref.path, ...(ref.archive ? { archive: 'true', archiveEntry: ref.archiveEntry || '' } : {}), ...(ref.archiveVersion ? { archiveVersion:ref.archiveVersion } : {}), ...(ref.entryId != null ? { entryId: ref.entryId } : {}), ...(line ? { line } : {}), ...(ref.executionContext ? { executionContext: ref.executionContext } : {}), ...(ref.userSessionId != null ? { userSessionId: ref.userSessionId } : {}), ...(sourceThreadId ? { sourceThreadId } : {}), ...(site ? { view: 'site' } : {}) })}`;
@@ -105,7 +106,7 @@ function highlightLine(row,line) {
   let start=0;for(const match of line.matchAll(tokens)){row.append(document.createTextNode(line.slice(start,match.index)));row.append(el('span',match[1]?'syntax-comment':match[2]?'syntax-string':'syntax-keyword',match[0]));start=match.index+match[0].length;}row.append(document.createTextNode(line.slice(start)|| (line?'':' ')));
 }
 
-async function responseJSON(url, signal) { const r = await fetch(url, { signal, credentials: 'same-origin' }); const body = await r.json(); if (!r.ok) throw new Error(body.error || `HTTP ${r.status}`); return body; }
+async function responseJSON(url, signal) { const r = await miraFetch(url, { signal, credentials: 'same-origin' }); const body = await r.json(); if (!r.ok) throw new Error(body.error || `HTTP ${r.status}`); return body; }
 export const resourceMeta = (ref, extra, signal) => responseJSON(resourceURL(ref, 'meta', extra), signal);
 
 const encodingLabels = { 'utf-8': 'UTF-8', 'utf-16le': 'UTF-16LE', 'utf-16be': 'UTF-16BE', gb18030: 'GB18030' };
@@ -326,7 +327,7 @@ export class FileReader {
   async loadMore() {
     if (this.loading) return; this.loading = true; const signal = this.controller.signal; const more = this.more; const controller = this.controller; const cancel = this.cancel; if (more) more.disabled = true; cancel.hidden = false;
     try {
-      const response = await fetch(resourceURL(this.ref), { signal, headers: { Range: `bytes=${this.offset}-${this.offset + chunkBytes - 1}`, ...(this.etag ? { 'If-Range': this.etag } : {}) } });
+      const response = await miraFetch(resourceURL(this.ref), { signal, headers: { Range: `bytes=${this.offset}-${this.offset + chunkBytes - 1}`, ...(this.etag ? { 'If-Range': this.etag } : {}) } });
       if (!response.ok) throw new Error(`文件读取失败（HTTP ${response.status}）`);
       if (this.offset && response.status !== 206) throw new Error('文件已发生变化，请刷新以查看新内容');
       const rangeTotal = response.headers.get('Content-Range')?.match(/\/(\d+)$/)?.[1];
