@@ -10,6 +10,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/ssine/mira/node/internal/miraserver/foundation"
+	"github.com/ssine/mira/node/internal/miraserver/views"
 )
 
 func (server *Server) routeNodeNotifications(ctx context.Context, w http.ResponseWriter, r *http.Request) (bool, error) {
@@ -75,7 +76,7 @@ func (server *Server) routeNodeNotifications(ctx context.Context, w http.Respons
 	return true, writeJSON(w, 200, map[string]any{"enabled": enabled})
 }
 
-func enqueueNodeCompletion(ctx context.Context, tx pgx.Tx, storeID, threadID string, generation int64, turnID, title string) error {
+func enqueueNodeCompletion(ctx context.Context, tx pgx.Tx, storeID, threadID string, generation int64, turnID, title string, completionSeq int64) error {
 	// Lock subscriptions in a stable order so simultaneous turns cannot exceed
 	// the 128 pending deliveries per device. Completed IDs remain dedup tombstones.
 	rows, err := tx.Query(ctx, `SELECT s.node_id FROM mira_node_notification_subscriptions s
@@ -100,9 +101,16 @@ func enqueueNodeCompletion(ctx context.Context, tx pgx.Tx, storeID, threadID str
 	if err = rows.Err(); err != nil {
 		return err
 	}
+	if len(ids) == 0 {
+		return nil
+	}
+	readSeq, err := views.CompletionReadItemSeq(ctx, tx, storeID, threadID, generation, completionSeq)
+	if err != nil {
+		return err
+	}
 	for _, id := range ids {
-		_, err = tx.Exec(ctx, `INSERT INTO mira_node_notification_deliveries(node_id,store_id,thread_id,generation,turn_id,title)
- VALUES($1,$2,$3,$4,$5,$6) ON CONFLICT DO NOTHING`, id, storeID, threadID, generation, turnID, title)
+		_, err = tx.Exec(ctx, `INSERT INTO mira_node_notification_deliveries(node_id,store_id,thread_id,generation,turn_id,title,read_item_seq)
+ VALUES($1,$2,$3,$4,$5,$6,$7) ON CONFLICT DO NOTHING`, id, storeID, threadID, generation, turnID, title, readSeq)
 		if err != nil {
 			return err
 		}
@@ -164,14 +172,48 @@ func (server *Server) processNodeNotificationWith(ctx context.Context, sender no
 	var id, nodeID, threadID, title, storeID, kind, body, level, link string
 	var generation int64
 	var expires time.Time
-	err = tx.QueryRow(ctx, `SELECT d.delivery_id,d.node_id,d.thread_id,d.title,d.store_id,d.generation,d.expires_at,d.kind,d.body,d.level,d.url FROM mira_node_notification_deliveries d
+	var read, attempted bool
+	// A read can arrive before the first attempt, while the phone is posting,
+	// or after its acknowledgement. Match the exact generation and reply in
+	// all three cases. Pending deliveries take priority over old dismissals.
+	err = tx.QueryRow(ctx, `SELECT d.delivery_id,d.node_id,d.thread_id,d.title,d.store_id,d.generation,d.expires_at,d.kind,d.body,d.level,d.url,
+ r.item_count IS NOT NULL, d.dismiss_after IS NOT NULL
+ FROM mira_node_notification_deliveries d
  JOIN mira_node_notification_subscriptions s USING(node_id) JOIN mira_admin_sessions a USING(session_id) JOIN codex_nodes n USING(node_id)
- WHERE NOT d.finished AND d.next_attempt_at<=now() AND d.expires_at>now() AND a.revoked_at IS NULL AND a.expires_at>now() AND n.approval_status='approved'
- ORDER BY d.next_attempt_at,d.created_at LIMIT 1 FOR UPDATE OF d SKIP LOCKED`).Scan(&id, &nodeID, &threadID, &title, &storeID, &generation, &expires, &kind, &body, &level, &link)
+ LEFT JOIN mira_thread_read_positions r ON r.store_id=d.store_id AND r.thread_id=d.thread_id
+ AND r.generation=d.generation AND r.item_count>=d.read_item_seq
+ WHERE ((NOT d.finished AND d.next_attempt_at<=now()) OR (d.dismiss_after<=now() AND r.item_count IS NOT NULL))
+ AND d.expires_at>now() AND a.revoked_at IS NULL AND a.expires_at>now() AND n.approval_status='approved'
+ ORDER BY d.finished,CASE WHEN d.finished THEN d.dismiss_after ELSE d.next_attempt_at END,d.created_at
+ LIMIT 1 FOR UPDATE OF d SKIP LOCKED`).Scan(
+		&id, &nodeID, &threadID, &title, &storeID, &generation, &expires, &kind, &body, &level, &link, &read, &attempted)
 	if err == pgx.ErrNoRows {
 		return tx.Commit(ctx)
 	}
 	if err != nil {
+		return err
+	}
+	if read {
+		// A lost acknowledgement can leave a visible notification. Only a
+		// never-attempted delivery can be dropped silently.
+		_, err = tx.Exec(ctx, `UPDATE mira_node_notification_deliveries SET finished=true,title='',
+ dismiss_after=CASE WHEN dismiss_after IS NOT NULL THEN now()+interval '30 seconds' END
+ WHERE delivery_id=$1`, id)
+		if err != nil {
+			return err
+		}
+		if err = tx.Commit(ctx); err != nil || !attempted {
+			return err
+		}
+		// Omit threadId so older Android clients cannot post a dismissal
+		// as a completion. Cancel by delivery ID, never by conversation.
+		result, err := sender.DeliverNotification(ctx, nodeID, map[string]any{"kind": "dismiss", "deliveryId": id})
+		ack, _ := result.(map[string]any)
+		if err != nil || ack["accepted"] != true {
+			return nil
+		}
+		_, err = server.pool.Exec(ctx, `UPDATE mira_node_notification_deliveries
+ SET dismiss_after=NULL,expires_at=LEAST(expires_at,created_at+interval '1 day') WHERE delivery_id=$1`, id)
 		return err
 	}
 	valid := kind == "alert"
@@ -183,7 +225,8 @@ func (server *Server) processNodeNotificationWith(ctx context.Context, sender no
 			return err
 		}
 	}
-	_, err = tx.Exec(ctx, `UPDATE mira_node_notification_deliveries SET next_attempt_at=now()+interval '30 seconds',finished=$2 WHERE delivery_id=$1`, id, !valid)
+	_, err = tx.Exec(ctx, `UPDATE mira_node_notification_deliveries SET next_attempt_at=now()+interval '30 seconds',finished=$2,
+ dismiss_after=CASE WHEN NOT $2 AND read_item_seq IS NOT NULL THEN now() END WHERE delivery_id=$1`, id, !valid)
 	if err != nil {
 		return err
 	}
@@ -200,14 +243,18 @@ func (server *Server) processNodeNotificationWith(ctx context.Context, sender no
 		params = map[string]any{"deliveryId": id, "kind": "alert", "title": title, "body": body, "level": level, "url": link, "expiresAt": expires.UnixMilli()}
 	}
 	result, err := sender.DeliverNotification(ctx, nodeID, params)
-	if err != nil {
+	ack, _ := result.(map[string]any)
+	if err != nil || ack["accepted"] != true {
 		return nil
 	}
-	object, ok := result.(map[string]any)
-	if !ok || object["accepted"] != true {
-		return nil
-	}
-	_, err = server.pool.Exec(ctx, `UPDATE mira_node_notification_deliveries SET finished=true WHERE delivery_id=$1`, id)
+	// Keep only the ID and read coordinates of a posted completion beyond
+	// the delivery TTL. Never extend a pending delivery or an old APK's row.
+	track := kind == "completion" && ack["dismissible"] == true && ack["suppressed"] != true
+	_, err = server.pool.Exec(ctx, `UPDATE mira_node_notification_deliveries SET finished=true,
+ title=CASE WHEN kind='completion' THEN '' ELSE title END,
+ dismiss_after=CASE WHEN $2 THEN dismiss_after END,
+ expires_at=CASE WHEN $2 AND dismiss_after IS NOT NULL THEN created_at+interval '30 days' ELSE expires_at END
+ WHERE delivery_id=$1 AND NOT finished`, id, track)
 	return err
 }
 

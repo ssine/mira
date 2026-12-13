@@ -71,6 +71,7 @@ final class CompletionNotifications {
     }
     static synchronized JSONObject deliver(Context context, JSONObject value) throws Exception {
         if ("alert".equals(value.optString("kind"))) return deliverAlert(context, value);
+        if ("dismiss".equals(value.optString("kind"))) return dismiss(context, value);
         String id = value.optString("deliveryId"), thread = value.optString("threadId"), title = value.optString("title");
         long expiry = value.optLong("expiresAt"), now = System.currentTimeMillis();
         if (!uuid(id) || !uuid(thread) || title.length() > 256 || expiry > now + 86460000L) throw new Exception("invalid_completion");
@@ -79,7 +80,7 @@ final class CompletionNotifications {
         if (!permitted(context)) throw new Exception("notification_permission_required");
         String key = "seen:" + scope(context);
         JSONObject seen = new JSONObject(prefs(context).getString(key, "{}"));
-        if (seen.optLong(id) > now) return new JSONObject().put("accepted", true);
+        if (seen.optLong(id) > now) return new JSONObject().put("accepted", true).put("dismissible", true);
         Intent intent = new Intent(context, ConsoleActivity.class).setAction("com.ssine.codexnode.OPEN_CONVERSATION")
                 .setData(Uri.parse("mira://conversation/" + id))
                 .putExtra("threadId", thread).putExtra("serverUrl", NodeConfig.load(context).serverUrl)
@@ -91,7 +92,22 @@ final class CompletionNotifications {
                 .setAutoCancel(true).setOnlyAlertOnce(true).setVisibility(Notification.VISIBILITY_PRIVATE)
                 .setCategory(Notification.CATEGORY_STATUS).build();
         context.getSystemService(NotificationManager.class).notify("completion:" + id, 1, notification);
-        return remember(context, key, seen, id, expiry, now);
+        return remember(context, key, seen, id, expiry, now).put("dismissible", true);
+    }
+    private static JSONObject dismiss(Context context, JSONObject value) throws Exception {
+        String id = value.optString("deliveryId");
+        if (!uuid(id)) throw new Exception("invalid_completion");
+        if (!NodeConfig.load(context).serverUrl.equals(value.optString("serverUrl"))) throw new Exception("server_changed");
+        if (!enabled(context)) return new JSONObject().put("accepted", true).put("suppressed", true);
+        // A tap, a swipe or a previous dismissal may already have removed it.
+        // Never touch another turn, an alert or the foreground service.
+        context.getSystemService(NotificationManager.class).cancel("completion:" + id, 1);
+        String key = "seen:" + scope(context);
+        JSONObject seen = new JSONObject(prefs(context).getString(key, "{}"));
+        long now = System.currentTimeMillis();
+        if (seen.optLong(id) > now) return new JSONObject().put("accepted", true);
+        // Also fence a late original delivery after a lost acknowledgement.
+        return remember(context, key, seen, id, now + 86400000L, now);
     }
     // System alerts from `mira notify`: same consent, dedup and expiry rules as completions,
     // a channel per level, and an optional https link opened in the user's browser.

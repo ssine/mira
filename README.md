@@ -6,6 +6,8 @@ Mira 把 Windows、WSL、Linux、NAS 和 Android 组织成一个由用户批准�
 顺序和热历史；可选的对象存储只保存不可变、按哈希校验的冷历史正文（见
 [冷历史](docs/cold-history.md)）。
 
+1.0.176 支持跨设备撤回 Android 的「对话已完成」通知。在任一 Mira 控制台读完 Codex 回复后，手机会撤回对应轮次的通知，尚未发出的通知会跳过。手机离线时会在重连后重试，后续未读回复和系统告警不受影响。需同时升级 Server（schema 62）和 Android APK，升级前的旧通知需手动清理。
+
 1.0.174 将 Windows 和 Linux 的托管 Codex 升级到 `0.177.3-mira.1`，内置模型目录默认提供 GPT-6.3 Astra（`gpt-6.3-astra`）。远端存储会保留模型侧标识，已有对话和子线程可继续恢复。执行 Node 升级后按需准备新运行时，显式指定 Codex 路径的账号需切换到新版。
 
 1.0.173 为 Claude Code 与 Antigravity 账号补齐软删除能力（schema 61，增量新增 `mira_claude_accounts.deleted_at` 与 `mira_agy_accounts.deleted_at`，与 Codex 账号软删除保持一致）：停用后可通过管理界面或 `DELETE /v1/{claude,antigravity}/accounts/:id` 删除账号，在完整保留历史对话、轮次和归属的同时从账号列表、侧边栏、下拉选择器与离线启动标签中隐藏，并停止用量轮询与新会话使用。升级 Server 并刷新页面生效。
@@ -319,13 +321,13 @@ Supervisor 和 Web 已合并进同一个原生 Mira 镜像，运行时不需要 
 Linux（也适用于 WSL，支持 amd64/arm64）：
 
 ```sh
-curl -fsSL https://raw.githubusercontent.com/ssine/mira/main/scripts/install.sh | sh -s -- --role node --server https://mira.example.com --version 1.0.174
+curl -fsSL https://raw.githubusercontent.com/ssine/mira/main/scripts/install.sh | sh -s -- --role node --server https://mira.example.com --version 1.0.176
 ```
 
 Windows x64（在管理员 PowerShell 中运行）：
 
 ```powershell
-powershell.exe -NoProfile -ExecutionPolicy Bypass -Command "& ([scriptblock]::Create((irm 'https://raw.githubusercontent.com/ssine/mira/main/scripts/install.ps1'))) -Role node -Server 'https://mira.example.com' -Version '1.0.174'"
+powershell.exe -NoProfile -ExecutionPolicy Bypass -Command "& ([scriptblock]::Create((irm 'https://raw.githubusercontent.com/ssine/mira/main/scripts/install.ps1'))) -Role node -Server 'https://mira.example.com' -Version '1.0.176'"
 ```
 
 命令会下载并校验指定 Release、安装并启动 Node，然后向 Server 提交注册申请。显式版本可以避免查询

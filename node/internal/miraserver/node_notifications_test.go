@@ -20,7 +20,8 @@ func (f notificationTestSender) DeliverNotification(c context.Context, n string,
 	return f(c, n, p)
 }
 
-func TestNativeNotificationsDurableOptIn(t *testing.T) {
+func subscribedAndroid(t *testing.T) (*Server, string, func(string, bool, bool) *httptest.ResponseRecorder) {
+	t.Helper()
 	pool := accountTestDatabase(t)
 	ctx := context.Background()
 	exec := func(sql string, args ...any) {
@@ -29,7 +30,6 @@ func TestNativeNotificationsDurableOptIn(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	uuid := func() string { id, _ := randomUUID(); return id }
 	server := &Server{pool: pool, auth: foundation.NewAuthService(pool, foundation.AuthOptions{})}
 	if _, err := server.auth.Initialize(ctx); err != nil {
 		t.Fatal(err)
@@ -41,7 +41,7 @@ func TestNativeNotificationsDurableOptIn(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	nodeID := uuid()
+	nodeID, _ := randomUUID()
 	exec(`INSERT INTO codex_nodes(node_id,node_key,hostname,platform,architecture,node_mode,node_version,capabilities,codex_installations,approval_status)
  VALUES($1,'test-android','test','android','arm64','android','test','{}','[]','approved')`, nodeID)
 	request := func(method string, auth, csrf bool) *httptest.ResponseRecorder {
@@ -69,6 +69,19 @@ func TestNativeNotificationsDurableOptIn(t *testing.T) {
 	if w := request("POST", true, true); w.Code != 200 {
 		t.Fatalf("subscribe: %d %s", w.Code, w.Body)
 	}
+	return server, nodeID, request
+}
+
+func TestNativeNotificationsDurableOptIn(t *testing.T) {
+	server, nodeID, request := subscribedAndroid(t)
+	pool, ctx := server.pool, context.Background()
+	exec := func(sql string, args ...any) {
+		t.Helper()
+		if _, err := pool.Exec(ctx, sql, args...); err != nil {
+			t.Fatal(err)
+		}
+	}
+	uuid := func() string { id, _ := randomUUID(); return id }
 	version := int64(0)
 	counts := map[string]int{}
 	root, child, imported := uuid(), uuid(), uuid()
@@ -161,6 +174,9 @@ func TestNativeNotificationsDurableOptIn(t *testing.T) {
 	if count("WHERE finished") != 1 || calls != 2 {
 		t.Fatal("restart did not acknowledge retry")
 	}
+	if count("WHERE dismiss_after IS NOT NULL") != 0 {
+		t.Fatal("old APK opted into dismissal without advertising support")
+	}
 	if err := restarted.processNodeNotificationWith(ctx, sender); err != nil {
 		t.Fatal(err)
 	}
@@ -195,7 +211,7 @@ func TestNativeNotificationsDurableOptIn(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if err = enqueuePush(ctx, tx, "codex", "personal", root, 1, fmt.Sprint(i), "bounded"); err != nil {
+		if err = enqueuePush(ctx, tx, "codex", "personal", root, 1, fmt.Sprint(i), "bounded", 1); err != nil {
 			t.Fatal(err)
 		}
 		if err = tx.Commit(ctx); err != nil {
@@ -211,5 +227,134 @@ func TestNativeNotificationsDurableOptIn(t *testing.T) {
 	}
 	if calls != 2 || count("") != 0 {
 		t.Fatal("logout delivered or retained notifications")
+	}
+}
+
+func TestNativeNotificationReadSync(t *testing.T) {
+	server, nodeID, _ := subscribedAndroid(t)
+	ctx := context.Background()
+	thread, _ := randomUUID()
+	f := executionHistoryFixture{t: t, pool: server.pool, store: "personal", thread: thread}
+	reply := func(text string) any {
+		return map[string]any{"type": "event_msg", "payload": map[string]any{"type": "agent_message", "message": text}}
+	}
+	read := func(count int64) {
+		t.Helper()
+		result, err := MarkThreadRead(ctx, f.pool, f.store, thread, map[string]any{"generation": 1, "itemCount": count})
+		if err != nil || result.Status != 200 {
+			t.Fatalf("read: %+v %v", result, err)
+		}
+	}
+	var posted, dismissed []string
+	var offline, loseAck bool
+	sender := notificationTestSender(func(_ context.Context, target string, p map[string]any) (any, error) {
+		t.Helper()
+		id := p["deliveryId"].(string)
+		if target != nodeID {
+			t.Fatal("wrong node")
+		}
+		if p["kind"] == "dismiss" {
+			if len(p) != 2 {
+				t.Fatalf("dismissal should contain only kind and ID: %v", p)
+			}
+			dismissed = append(dismissed, id)
+			if offline {
+				return nil, errors.New("offline")
+			}
+		} else {
+			if p["threadId"] != thread {
+				t.Fatal("wrong thread")
+			}
+			posted = append(posted, id)
+			if loseAck {
+				read(f.count)
+				return nil, errors.New("lost after posting")
+			}
+		}
+		return map[string]any{"accepted": true, "dismissible": true}, nil
+	})
+	tick := func() {
+		t.Helper()
+		// The worker must not depend on in-process read or delivery state.
+		if err := (&Server{pool: f.pool}).processNodeNotificationWith(ctx, sender); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	// The browser saw the answer before the separate terminal commit.
+	f.append("v2", lifecycle("task_started", "early"), reply("already seen"))
+	read(f.count)
+	f.append("v2", lifecycle("task_complete", "early"))
+	tick()
+	if len(posted)+len(dismissed) != 0 {
+		t.Fatal("read before first attempt reached the phone")
+	}
+
+	// Two turns in a single commit have different read boundaries.
+	f.append("v2", lifecycle("task_started", "one"), reply("progress"), reply("first"), lifecycle("task_complete", "one"),
+		lifecycle("task_started", "two"), reply("second"), lifecycle("turn_complete", "two"))
+	idFor := func(turn string) string {
+		t.Helper()
+		var id string
+		if err := f.pool.QueryRow(ctx, `SELECT delivery_id FROM mira_node_notification_deliveries WHERE turn_id=$1`, turn).Scan(&id); err != nil {
+			t.Fatal(err)
+		}
+		return id
+	}
+	one, two := idFor("one"), idFor("two")
+	tick()
+	tick()
+	if len(posted) != 2 {
+		t.Fatalf("posted %v", posted)
+	}
+	// Age one posted notification past the original delivery window.
+	f.exec(`UPDATE mira_node_notification_deliveries
+ SET created_at=created_at-interval '2 days',expires_at=expires_at-interval '2 days' WHERE delivery_id=$1`, one)
+	var retained bool
+	if err := f.pool.QueryRow(ctx, `SELECT title='' AND finished AND expires_at>now() AND expires_at<=created_at+interval '30 days'
+ FROM mira_node_notification_deliveries WHERE delivery_id=$1`, one).Scan(&retained); err != nil || !retained {
+		t.Fatalf("missing or over-retained dismissal metadata: %v", err)
+	}
+	read(5) // progress only
+	tick()
+	if len(dismissed) != 0 {
+		t.Fatal("a partial read dismissed the final answer")
+	}
+	// A different generation must not dismiss either notification.
+	f.exec(`UPDATE mira_thread_read_positions SET generation=2,item_count=100`)
+	tick()
+	if len(dismissed) != 0 {
+		t.Fatal("dismissed using a different generation")
+	}
+	read(6)
+	offline = true
+	tick()
+	tick()
+	if len(dismissed) != 1 || dismissed[0] != one {
+		t.Fatalf("offline dismissal: %v", dismissed)
+	}
+	offline = false
+	f.exec(`UPDATE mira_node_notification_deliveries SET dismiss_after=now() WHERE delivery_id=$1`, one)
+	tick()
+	read(5)
+	tick()
+	if len(dismissed) != 2 || dismissed[1] != one {
+		t.Fatalf("retry or stale read: %v", dismissed)
+	}
+	read(f.count)
+	tick()
+	tick()
+	if len(dismissed) != 3 || dismissed[2] != two || len(posted) != 2 {
+		t.Fatalf("posted %v dismissed %v", posted, dismissed)
+	}
+
+	// A read during delivery wins even when the posting response is lost.
+	f.append("v1", lifecycle("task_started", "race"), reply("racing"), lifecycle("task_complete", "race"))
+	loseAck = true
+	tick()
+	tick()
+	tick()
+	if len(posted) != 3 || len(dismissed) != 4 || dismissed[3] != posted[2] {
+		t.Fatalf("race: posted %v dismissed %v", posted, dismissed)
 	}
 }

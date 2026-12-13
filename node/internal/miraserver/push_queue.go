@@ -27,9 +27,9 @@ func enqueueCodexCompletions(ctx context.Context, tx pgx.Tx, storeID, operationI
 		if !exists || next.Generation != previous.Generation || next.ItemCount <= previous.ItemCount {
 			continue
 		}
-		// Read one lifecycle record at a time. Only its turn ID enters the queue;
-		// any final-answer body stays out of notifications.
-		rows, err := tx.Query(ctx, `SELECT e.payload FROM codex_thread_events e JOIN codex_thread_projections p USING(store_id,thread_id)
+		// Keep the turn ID and its position, leaving final-answer bodies out
+		// of both notification queues.
+		rows, err := tx.Query(ctx, `SELECT e.item_seq,e.payload FROM codex_thread_events e JOIN codex_thread_projections p USING(store_id,thread_id)
 		 WHERE e.store_id=$1 AND e.thread_id=$2 AND e.generation=$3 AND e.item_seq>$4 AND e.operation_id=$5
 		 AND p.parent_thread_id IS NULL AND lower(COALESCE(p.source_kind,'')) NOT LIKE '%subagent%'
 		 AND NOT EXISTS(SELECT 1 FROM mira_agent_graph_edges g WHERE g.store_id=e.store_id AND g.child_thread_id=e.thread_id AND g.child_generation=e.generation)
@@ -38,14 +38,19 @@ func enqueueCodexCompletions(ctx context.Context, tx pgx.Tx, storeID, operationI
 		if err != nil {
 			return err
 		}
-		var turns []string
+		type completion struct {
+			turnID string
+			seq    int64
+		}
+		var turns []completion
 		for rows.Next() {
 			var raw []byte
-			if err = rows.Scan(&raw); err != nil {
+			var seq int64
+			if err = rows.Scan(&seq, &raw); err != nil {
 				break
 			}
 			if turn := completedPushTurn(raw); turn != "" {
-				turns = append(turns, turn)
+				turns = append(turns, completion{turn, seq})
 			}
 		}
 		rows.Close()
@@ -60,7 +65,7 @@ func enqueueCodexCompletions(ctx context.Context, tx pgx.Tx, storeID, operationI
 			if err = tx.QueryRow(ctx, `SELECT COALESCE(title,'') FROM codex_thread_projections WHERE store_id=$1 AND thread_id=$2`, storeID, id).Scan(&title); err != nil {
 				return err
 			}
-			if err = enqueuePush(ctx, tx, "codex", storeID, id, next.Generation, turn, title); err != nil {
+			if err = enqueuePush(ctx, tx, "codex", storeID, id, next.Generation, turn.turnID, title, turn.seq); err != nil {
 				return err
 			}
 		}
@@ -87,7 +92,7 @@ func completedPushTurn(raw []byte) string {
 	return p.TurnID
 }
 
-func enqueuePush(ctx context.Context, tx pgx.Tx, runtime, storeID, threadID string, generation int64, turnID, title string) error {
+func enqueuePush(ctx context.Context, tx pgx.Tx, runtime, storeID, threadID string, generation int64, turnID, title string, completionSeq int64) error {
 	if !operationIDPattern.MatchString(threadID) {
 		return nil
 	}
@@ -104,5 +109,5 @@ func enqueuePush(ctx context.Context, tx pgx.Tx, runtime, storeID, threadID stri
 	if err != nil {
 		return err
 	}
-	return enqueueNodeCompletion(ctx, tx, storeID, threadID, generation, turnID, title)
+	return enqueueNodeCompletion(ctx, tx, storeID, threadID, generation, turnID, title, completionSeq)
 }

@@ -20,6 +20,7 @@ on:
       - "tests/android_capture_regression.py"
       - "tests/android_accessibility_capture_regression.py"
       - "tests/android_input_status_regression.py"
+      - "tests/android_notification_regression.py"
       - "node/openssh/tests/e2e.mjs"
       - ".github/workflows/node-ci.yml"
       - ".github/workflows/openssh.yml"
@@ -41,6 +42,7 @@ on:
       - "tests/android_capture_regression.py"
       - "tests/android_accessibility_capture_regression.py"
       - "tests/android_input_status_regression.py"
+      - "tests/android_notification_regression.py"
       - "node/openssh/tests/e2e.mjs"
       - ".github/workflows/node-ci.yml"
       - ".github/workflows/openssh.yml"
@@ -76,6 +78,8 @@ jobs:
           python3 tests/android_capture_regression.py
           python3 tests/android_accessibility_capture_regression.py
           python3 tests/android_input_status_regression.py
+      - name: Verify Android completion notification dismissal
+        run: python3 tests/android_notification_regression.py
 
   embedded-openssh-linux:
     uses: ./.github/workflows/openssh.yml

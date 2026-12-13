@@ -198,7 +198,7 @@ func TestPushDurableCompletionDelivery(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err = enqueuePush(ctx, tx, "codex", "personal", root, 1, "logout-turn", "test"); err != nil {
+	if err = enqueuePush(ctx, tx, "codex", "personal", root, 1, "logout-turn", "test", 1); err != nil {
 		t.Fatal(err)
 	}
 	if err = tx.Commit(ctx); err != nil {

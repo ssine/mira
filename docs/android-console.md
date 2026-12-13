@@ -47,7 +47,7 @@ correlated `response` frame, `ok: true`, `result: {accepted: true}`. Only the ta
 Node can acknowledge it. Older Nodes ignore this extension; existing control traffic
 and protocol version 1 are unchanged.
 
-Queue entries expire after 24 hours and retry after 30 seconds without holding SQL
+Pending completions expire after 24 hours and retry after 30 seconds without holding SQL
 locks during delivery. At most 128 unfinished events per device are retained; excess
 oldest events are marked finished. IDs remain stable across retry/restart. Android
 keeps up to 512 recent delivery IDs until expiry and reuses the same system notification
@@ -66,6 +66,36 @@ Warm navigation uses the shared frontend handler to save text/attachment drafts.
 If an editor operation or modal is busy, a visible prompt waits for the user to retry.
 The first version opens notifications only for the Node's configured Server; switching
 that Server does not reuse another Server's cookies, opt-in or queued navigation.
+
+### Dismissal after reading on another device
+
+When a Mira console [acknowledges a reply](web-read-state.md), the Server skips
+any unsent Android notification for that reply. It also asks subscribed phones
+to remove the matching notification, even with the WebView closed. The Node
+must be connected. An offline phone catches up on retry. Reading an earlier
+reply leaves later unread replies, system alerts and the service notification
+alone. Swiping away a notification does not mark the conversation read.
+
+Schema 62 records the last visible assistant item for each completed turn in
+the same store, thread and generation. A reply can be read before its completion
+marker arrives. If no qualifying reply is found within the last 32 candidates
+of the turn, the marker's own sequence is used. The worker compares this
+boundary with the shared read position on each delivery or dismissal attempt.
+
+Updated APKs acknowledge a posted or deduplicated completion with
+`{accepted: true, dismissible: true}`. The Server drops the title and keeps
+the delivery ID and matching metadata for up to 30 days from creation while
+the subscription remains valid. After a read it sends `notification.deliver`
+with just `{kind: "dismiss", deliveryId}` and retries every 30 seconds until
+acknowledged or expired. A lost posting acknowledgement can also trigger a
+dismissal during the original 24-hour delivery window. Android cancels the
+exact `completion:<deliveryId>` tag and remembers the ID against late retries.
+An already absent notification is a successful dismissal.
+
+This requires both the Server and APK updates for posted notifications.
+Older APKs omit the acknowledgement flag and reject dismissals without a
+thread ID. Existing rows without a read position remain on the previous
+delivery path. Browser Web Push is independent.
 
 ## System alerts (`mira notify`)
 
