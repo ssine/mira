@@ -100,8 +100,13 @@ try {
   assert.equal(await effortPicker.getAttribute('aria-expanded'),'false');
   const inputBox=await page.locator('#conversationInput').boundingBox(), zoneBox=await page.locator('#conversationDropZone').boundingBox();
   const toolbarBox=await page.locator('#agentView .composer-toolbar').boundingBox();
-  assert.ok(inputBox.width>zoneBox.width-24,'message input owns the full first row');
-  assert.ok(inputBox.y+inputBox.height<=toolbarBox.y+1,'attachment, model, effort and send controls stay on the bottom row');
+  assert.ok(zoneBox.height <= 48 && inputBox.width >= zoneBox.width * .32, 'a one-line draft leaves room to type');
+  assert.ok(inputBox.x + inputBox.width <= toolbarBox.x && Math.abs(inputBox.y + inputBox.height - toolbarBox.y - toolbarBox.height) <= 2,
+    'input and controls share a row without overlapping');
+  await page.locator('#conversationInput').fill('first line\nsecond line');
+  assert.ok((await page.locator('#conversationDropZone').boundingBox()).height > zoneBox.height, 'a multiline draft grows upward');
+  await page.locator('#conversationInput').fill('');
+  assert.equal((await page.locator('#conversationDropZone').boundingBox()).height, zoneBox.height);
   assert.equal(await page.locator('.composer-toolbar #conversationAttach').count(),1);
   assert.equal(await page.locator('.composer-toolbar #conversationSend').count(),1);
   assert.equal(await page.locator('#conversationOptionsToggle').isVisible(),false,'desktop has no options toggle');
@@ -230,5 +235,5 @@ try {
   await page.setViewportSize({width:390,height:844});
   assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth>innerWidth),false);
   assert.deepEqual(errors,[]);
-  console.log('PASS: desktop two-row and mobile single-row composer, styled model/effort menus, Node-scoped refresh, concrete defaults, paginated caching, new-thread/turn settings, project races and failure clearing');
+  console.log('PASS: single-row composer on desktop and mobile, styled model/effort menus, Node-scoped refresh, concrete defaults, paginated caching, new-thread/turn settings, project races and failure clearing');
 } finally { await browser.close(); }

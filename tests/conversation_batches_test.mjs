@@ -1,11 +1,65 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import {
+  ConversationBatches,
+  commonQuestion,
+  lastExchange,
+  parseSelection,
   defaultMultiTargets,
   groupAdjacentBatchEntries,
   indexBatches,
   listNodeAccountChoices,
 } from "../server/public/conversation-batches.js";
+import { activityGroup } from "../server/public/conversation-activity.js";
+
+test("activity distinguishes a confirmed question, failure, unread completion and stale activity", () => {
+  assert.equal(activityGroup("running", false, "Choose"), "waiting");
+  assert.equal(activityGroup("unknown", true, "Choose"), "unknown");
+  assert.equal(activityGroup("running", true), "running");
+  assert.equal(activityGroup("failed", true), "failed");
+  assert.equal(activityGroup("idle", true), "unread");
+});
+
+test("a comparison route preserves order, accepts only unique valid peers and starts on its first thread", () => {
+  const a = "20000000-0000-4000-8000-000000000001", b = "20000000-0000-4000-8000-000000000002";
+  const route = `claude.${a},codex.${b}`;
+  assert.deepEqual(parseSelection(a, route).map(m => [m.engine, m.threadId, m.slotIndex]), [["claude", a, 0], ["codex", b, 1]]);
+  for (const invalid of [`codex.${a}`, route + `,antigravity.${a}`, route.replace("claude", "other"), route + ",codex.bad",
+    Array.from({ length: 7 }, (_, i) => `codex.${a.slice(0,-1)}${i+1}`).join(",")]) {
+    assert.deepEqual(parseSelection(a, invalid), []);
+  }
+  assert.deepEqual(parseSelection(b, route), []);
+});
+
+test("the latest question owns its answer, even when earlier turns have conclusions", () => {
+  const question = { kind: "user", body: "check" }, reply = { kind: "assistant", body: "reply" };
+  const items = [question, reply, { kind: "user", body: "next" }, { kind: "tool" }];
+  assert.equal(lastExchange(items).answer, undefined);
+  assert.equal(lastExchange([...items, reply]).answer, reply);
+  assert.equal(commonQuestion([{ items }, { items }]), "next");
+  assert.equal(commonQuestion([{ items }, { items: [question] }]), null);
+  assert.equal(commonQuestion([{ items }, { items: [{ ...items[2], images: [{}] }] }]), null);
+});
+
+test("comparison timeline merges each cursor independently and reports a stale lane on partial failure", async () => {
+  const source = {
+    membersOfBatch: () => ["a", "b"].map(threadId => ({ threadId, engine: "codex" })),
+    getThread: () => null,
+    threadActivityState: id => ({ state: id === "b" ? "running" : "idle" }),
+  };
+  const read = ConversationBatches.prototype.loadTimeline.bind(source);
+  const first = await read(null, async ({ threadId }) => ({ cursor: threadId + "1",
+    lanes: [{ threadId, turns: [], tools: [], messages: [] }, { threadId: "child" }] }));
+  const second = await read(first.cursor, async ({ threadId }, cursor) => {
+    assert.equal(cursor, threadId + "1");
+    if (threadId === "a") throw new Error("offline");
+    return { cursor: "b2", delta: true, lanes: [{ threadId, unchanged: true }] };
+  });
+  assert.equal(first.partial, false);
+  assert.equal(second.partial, true);
+  assert.deepEqual(second.lanes.map(lane => [lane.threadId, lane.running]), [["a", false], ["b", true]]);
+  assert.deepEqual([...second.cursor.values()].map(data => data.cursor), ["a1", "b2"]);
+});
 
 test("indexBatches orders members by slotIndex and maps both ways", () => {
   const b1 = "10000000-0000-4000-8000-000000000001";

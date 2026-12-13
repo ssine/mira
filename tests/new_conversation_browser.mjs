@@ -49,6 +49,8 @@ try {
     assert.deepEqual(await page.locator("[data-suggest-other] option").allTextContents(), ["共 1 个，选一个…", "gamma — Draft fixture · /repo/gamma"]);
     assert.equal(await page.locator(".suggest-continuation").count(), 0, "an empty draft offers no continuation");
 
+    assert.ok(await page.locator(".recent-thread").count() > 0, "recent conversations are available before typing");
+
     // A draft whose similar conversations concentrate elsewhere moves there on
     // its own, without disturbing the text or the caret.
     await type(page, "投影仪又连不上了");

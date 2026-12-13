@@ -37,14 +37,15 @@ export function highlightNodes(text, terms) {
 }
 
 export class ConversationSearch {
-  constructor({ input, results, list, api, onOpen }) {
-    Object.assign(this, { input, results, list, api, onOpen });
+  constructor({ input, results, list, api, onOpen, onRender }) {
+    Object.assign(this, { input, results, list, api, onOpen, onRender });
     this.timer = null;
     this.controller = null;
     this.query = "";
     input.addEventListener("input", () => this.schedule());
     input.addEventListener("search", () => this.schedule(0));
     input.addEventListener("keydown", event => {
+      if (event.isComposing) return;
       if (event.key === "Escape" && input.value) { event.preventDefault(); event.stopPropagation(); this.clear(); }
       if (event.key === "ArrowDown") { this.results.querySelector("button")?.focus(); event.preventDefault(); }
     });
@@ -84,7 +85,9 @@ export class ConversationSearch {
     if (!query) {
       this.results.hidden = true;
       this.results.replaceChildren();
+      this.results.removeAttribute("aria-busy");
       this.list.hidden = false;
+      this.onRender?.();
       return;
     }
     this.list.hidden = true;
@@ -147,7 +150,10 @@ export class ConversationSearch {
       const when = relativeTime(item.latestAt);
       if (when) parts.push(when);
       meta.textContent = parts.join(" · ");
-      open.append(title, meta);
+      const usage = document.createElement("span");
+      usage.className = "search-result-usage";
+      usage.textContent = "读取用量…";
+      open.append(title, meta, usage);
       entry.append(open);
       for (const hit of item.hits ?? []) {
         const snippet = document.createElement("button");
@@ -169,5 +175,7 @@ export class ConversationSearch {
       list.append(entry);
     }
     this.results.replaceChildren(header, list);
+    this.results.scrollTop = 0;
+    this.onRender?.();
   }
 }

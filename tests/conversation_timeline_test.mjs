@@ -16,7 +16,9 @@ test("running conversations grow unfinished work to now; stale and finished work
   const lanes = [{ threadId: "t", messages: [],
     turns: [{ start: now - 10 * minute, end: now - minute, open: true }, { start: now - 5 * 60 * minute, end: now - 4 * 60 * minute, open: true }, { start: now - 20 * minute, end: now - 15 * minute }],
     tools: [{ start: now - 3 * minute, end: now - 3 * minute, open: true, kind: "tool" }, { start: now - 9 * minute, end: now - 8 * minute, kind: "tool" }] }];
-  const live = liveLanes(lanes, now, true)[0];
+  const frozen = { ...lanes[0], running: false };
+  const [live, unchanged] = liveLanes([...lanes, frozen], now, true);
+  assert.equal(unchanged, frozen, "a running peer cannot extend an inactive lane");
   assert.deepEqual(live.turns.map(turn => [turn.end === now, !!turn.live]), [[true, true], [false, false], [false, false]]);
   assert.deepEqual(live.tools.map(tool => [tool.end === now, !!tool.live]), [[true, true], [false, false]]);
   assert.equal(liveLanes(lanes, now, false), lanes, "idle conversations are unchanged");

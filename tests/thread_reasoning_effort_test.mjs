@@ -61,7 +61,7 @@ function fixture({ effort = "xhigh", cached = true, loaded = true } = {}) {
     threadPager: () => ({ enabled: false, state: () => ({ checkedAt: 1 }) }),
   });
   for (const name of [
-    "writeBrowserRoute", "selectComposerDraft", "resetAgentTranscript", "setConversationTitle",
+    "writeBrowserRoute", "selectComposerDraft", "resetAgentTranscript", "setConversationTitle", "animateConversationEntry",
     "renderTurnDiagnostics", "acceptThreadActivity", "setConversationMeta", "loadConversationModels",
     "syncActiveTurnUi", "renderAgentThreads", "setConversationNotice", "loadAgentTranscript",
     "startAgentRuntime", "scheduleAgentHeartbeat", "updateReplyProgress", "renderReplyProgress",

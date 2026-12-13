@@ -69,21 +69,47 @@ origins. Test the installed mobile PWA on each target network before rollout.
 ## Layout and interaction
 
 - Use semantic CSS tokens for canvas, surfaces, text, state and accent colors.
-  Light is the default theme and dark is a persisted choice. Keep the shell
-  compact, with small control radii and thin borders. Reserve translucent
-  surfaces for narrow navigation or temporary floating feedback.
+  Paper uses cool white, dark ink, a pale blue-gray sidebar and teal highlights. Twilight uses plum surfaces and lavender highlights throughout.
+  Preserve existing `mira.theme` values (`light` and `dark`).
+  Use square controls, thin lines and a distinct leading rule for selection.
+  Animate view changes and panel entry once. Polling and streaming must leave
+  stable containers in place. Both system reduced motion and `mira.motion` set
+  to `reduced` disable decorative motion.
+- The device view groups account bindings by approved Node. Each binding opens
+  its existing account editor. Keep the all-account view for quotas and bulk
+  navigation. Both views use the same account IDs and engine boundaries.
 - Use continuous, dense lists for devices, audit events and debugging. Reserve
   cards for objects such as a Node. Use list/detail or list/Inspector layouts
   for files and tools. Keep selection, hover, status and focus meanings consistent.
-- Give conversation prose an approximately 808 px reading measure, comfortable
+- Give conversation prose a responsive 808–960 px maximum measure, comfortable
   line height, restrained user bubbles and collapsible tool details. Anchor the
-  composer to the workspace. Its top-edge highlight and input placeholder show
+  composer to the workspace. Start with a single row and grow with the draft.
+  Narrow panes and touch devices reveal options on demand. The transcript
+  scrolls behind floating navigation buttons to the top of the screen. Keep the
+  Android status bar inset translucent and the title in the tab and details.
+  The composer's top-edge highlight and input placeholder show
   routine activity, including thinking. The edge opens the details. Reserve
   visible notices for conditions needing attention, such as uncertain activity
   or a pending question.
 - Keep primary navigation, logout, progress, cancellation and destructive actions
   reachable on narrow screens. Respect reduced motion, reduced transparency and
   forced-color preferences.
+
+A pinned timeline floats over the reading surface without changing scroll
+position. In comparison mode it occupies space above the columns so that column
+controls remain visible. Preserve horizontal position on batch and column updates.
+Compare each selected root on a common time axis. Keep independent projection
+cursors and label partial results when one read fails. A running lane must
+never extend another conversation's inactive events.
+
+A comparison can be a persisted batch or an ordered set of two to six existing
+conversations selected in Activity. The latter uses the `peers` route parameter
+and does not change batch membership. Only the first recipient starts selected
+for such comparisons. The latest-answer view keeps unanswered questions and
+errors visible. Identical text questions can share a heading. Quoting another
+reply appends to an unsent draft and selects the destination column. Browser
+drafts, attachments and selected recipients belong to that comparison, separate
+from each individual conversation.
 
 ## Submission and conversation history
 

@@ -6,7 +6,7 @@ const fixture = await startQuestionFixture({ engine: "antigravity" });
 const browser = await chromium.launch({ headless: true });
 try {
   const context = await browser.newContext({ viewport: { width: 1200, height: 900 } });
-  await context.addInitScript(() => { try { localStorage.setItem("mira.timeline.pinned", "1"); } catch { /* No storage. */ } });
+  await context.addInitScript(() => { try { localStorage.setItem("mira.timeline.pinned", "1"); localStorage.setItem("mira.usage", "show"); } catch { /* No storage. */ } });
   const page = await context.newPage();
   const errors = [];
   page.on("pageerror", error => errors.push(error.message));

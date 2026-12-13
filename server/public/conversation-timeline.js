@@ -127,7 +127,7 @@ const liveHorizonMs = 15 * 60 * 1000;
 export function liveLanes(lanes, now, running) {
   if (!running) return lanes;
   const extend = item => item.open && now >= item.end && now - item.end < liveHorizonMs ? { ...item, end: now, live: true } : item;
-  return lanes.map(lane => ({ ...lane, turns: (lane.turns ?? []).map(extend), tools: (lane.tools ?? []).map(extend) }));
+  return lanes.map(lane => lane.running === false ? lane : ({ ...lane, turns: (lane.turns ?? []).map(extend), tools: (lane.tools ?? []).map(extend) }));
 }
 
 export const hourMs = 60 * 60 * 1000;

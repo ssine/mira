@@ -8,6 +8,15 @@ A new conversation is a state of the main composer, not a separate dialog:
 attachments, the account, model and effort menus, per-conversation drafts and
 single-flight submission are the ones every other message uses.
 
+The starting view shows the directory, device with its bound account, and
+model with reasoning effort. The device picker shows accounts grouped under
+their owning Node with the proposed working directory. Changing a binding
+carries the unsent text and files, and counts as a manual project choice.
+Single and parallel sends use the same composer.
+An empty message offers the five most recently updated root conversations.
+Typing replaces them with relevant continuations. Choosing a recent thread
+opens it normally and leaves the new conversation draft in place.
+
 ## Entry points
 
 | Action | Trigger |

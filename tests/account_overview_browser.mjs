@@ -31,6 +31,7 @@ try {
   await page.locator("#password").fill(process.env.MIRA_TEST_ADMIN_PASSWORD ?? "mira-local-admin-password");
   await page.locator('#loginForm button[type="submit"]').click();
   await page.locator("#dashboardView:not(.hidden)").waitFor();
+  await page.evaluate(() => localStorage.setItem("mira.usage", "show"));
   await page.goto(`${origin}/?thread=${threads[0].threadId}`);
   const rows = page.locator(".sidebar-account-row"); await rows.first().waitFor({ state: "attached" });
   assert.equal(await rows.count(), 3);

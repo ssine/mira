@@ -1,4 +1,5 @@
 import { accountNode, accountQuery } from "./codex-accounts.js";
+import { mergeTimeline } from "./conversation-timeline.js";
 import { ClaudeRuntime } from "./claude.js";
 import { conversationPath, engineLabel, isNativeEngine } from "./engines.js";
 import { MiraSocket } from "./mira-socket.js";
@@ -11,6 +12,35 @@ const PRESETS_STORAGE_KEY = "mira.multiSend.presets.v1";
 const FILTER_MODE_STORAGE_KEY = "mira.batchCompare.filterMode";
 const MAX_MULTI_TARGETS = 6;
 const MIN_MULTI_TARGETS = 2;
+
+// A temporary comparison is navigation state only. Persisted batch membership,
+// execution routes and conversation histories remain independent.
+export function parseSelection(first, encoded) {
+  const parts = encoded?.split(",") ?? [];
+  if (parts.length < 2 || parts.length > MAX_MULTI_TARGETS) return [];
+  const members = [];
+  for (const part of parts) {
+    const match = /^(codex|claude|antigravity)\.([a-f\d]{8}(?:-[a-f\d]{4}){3}-[a-f\d]{12})$/i.exec(part);
+    if (!match || members.some(m => m.threadId === match[2].toLowerCase())) return [];
+    members.push({ engine: match[1].toLowerCase(), threadId: match[2].toLowerCase(), slotIndex: members.length });
+  }
+  return members[0].threadId === first?.toLowerCase() ? members : [];
+}
+
+// Never attribute a preceding turn's answer to a new, unanswered question.
+export function lastExchange(items = []) {
+  const index = items.findLastIndex(item => item.kind === "user");
+  const question = items[index];
+  const answer = items.findLast((item, position) => position > index && item.kind === "assistant" && item.body?.trim());
+  return { question, answer, index };
+}
+
+export function commonQuestion(columns) {
+  if (columns.length < 2) return null;
+  const questions = columns.map(column => lastExchange(column?.items).question);
+  const text = questions[0]?.body;
+  return text?.trim() && questions.every(item => item?.body === text && !item.images?.length && !item.attachments?.length) ? text : null;
+}
 
 const EFFORT_LABELS = {
   minimal: "最低",
@@ -276,6 +306,9 @@ export class ConversationBatches {
     this.interruptCodexThread = deps.interruptCodexThread;
     this.renderMarkdown = deps.renderMarkdown;
     this.onOpenThread = deps.onOpenThread;
+    this.onQuote = deps.onQuote;
+    this.onTimelineChange = deps.onTimelineChange;
+    this.selectionRoute = "";
     this.onCompareChange = deps.onCompareChange;
     this.onMultiModeChange = deps.onMultiModeChange;
     this.onRenderThreads = deps.onRenderThreads;
@@ -327,6 +360,8 @@ export class ConversationBatches {
   }
 
   #bindStaticEvents() {
+    this.comparePaneEl?.addEventListener("scroll", () => this.#scheduleRead(), true);
+    window.addEventListener("focus", () => this.#scheduleRead());
     this.multiToggleBtn?.addEventListener("click", () => {
       this.setMultiEnabled(!this.multiEnabled);
     });
@@ -1094,7 +1129,12 @@ export class ConversationBatches {
     if (!targetIds.length) throw new Error("请先勾选至少 1 个要追问的对话");
 
     const threads = targetIds.map(id => this.getThread(id) || this.compareColumns.get(id)?.summary).filter(Boolean);
-    if (!threads.length) throw new Error("未找到选中的对话信息，请稍后重试");
+    if (threads.length !== targetIds.length || threads.some(thread => thread.subpath)) {
+      throw new Error("部分所选对话无法追问，请核对发送对象");
+    }
+    if (this.selectionRoute && threads.some(thread => !thread.runtimeNodeId && !thread.sourceNodeId)) {
+      throw new Error("对话的执行设备尚未确定，请单独打开确认设备");
+    }
 
     // Upload attachments once per unique execution Node
     const preparedByNode = new Map();
@@ -1109,7 +1149,7 @@ export class ConversationBatches {
     const settled = await Promise.allSettled(threads.map(async thread => {
       const engine = normalizedEngine(thread.engine);
       const nodeId = thread.runtimeNodeId || thread.sourceNodeId || this.getCurrentNodeId();
-      const cwd = thread.cwd || this.getCurrentCwd();
+      const cwd = thread.cwd || (this.selectionRoute ? "" : this.getCurrentCwd());
       const prepared = preparedByNode.get(nodeId);
       if (isNativeEngine(engine)) {
         await this.#ensureNativePrepared(engine, nodeId, updatePhase);
@@ -1198,11 +1238,14 @@ export class ConversationBatches {
       return;
     }
 
+    const previousPills = this.batchBarEl.querySelector(".batch-bar-pills");
+    const scrollLeft = previousPills?.scrollLeft ?? 0;
+    const selected = previousPills?.querySelector('[aria-current="true"]')?.dataset.batchSibling;
     this.batchBarEl.hidden = false;
     this.batchBarEl.replaceChildren();
 
     const pills = el("div", "batch-bar-pills");
-    pills.append(el("span", "batch-bar-label", `同批 (${members.length + failedCount})`));
+    pills.append(el("span", "batch-bar-label", this.selectionRoute ? `自由对比 · ${members.length}` : `同批 (${members.length + failedCount})`));
 
     let runningCount = 0;
     members.forEach((member, idx) => {
@@ -1226,7 +1269,7 @@ export class ConversationBatches {
       else if (activity.state === "failed") metaParts.push("失败");
       else if (activity.state === "unknown") metaParts.push("待确认");
       const costText = thread?.costEstimate?.amount != null ? compactCost(thread.costEstimate) : "";
-      if (costText) metaParts.push(costText);
+      if (costText && document.documentElement.dataset.usage === "show") metaParts.push(costText);
       const meta = el("span", "batch-sibling-meta", metaParts.join(" · "));
 
       pill.append(dot, name);
@@ -1259,7 +1302,7 @@ export class ConversationBatches {
       actions.append(seg);
     }
 
-    if (runningCount > 0) {
+    if (runningCount > 0 && !this.selectionRoute) {
       const stopAll = el("button", "batch-stop-all", `■ 全部停止 (${runningCount})`);
       stopAll.type = "button";
       stopAll.addEventListener("click", () => { void this.#stopBatchRunning(batchId); });
@@ -1281,6 +1324,10 @@ export class ConversationBatches {
     actions.append(compareBtn);
 
     this.batchBarEl.append(pills, actions);
+    pills.scrollLeft = scrollLeft;
+    if (!this.comparing && selected !== currentId) {
+      pills.querySelector('[aria-current="true"]')?.scrollIntoView({ inline: "nearest", block: "nearest" });
+    }
   }
 
   async #stopOneMember(member) {
@@ -1312,13 +1359,61 @@ export class ConversationBatches {
     if (this.comparing) void this.refreshCompare({ force: true });
   }
 
+  async restoreSelection(first, encoded) {
+    const members = parseSelection(first, encoded);
+    if (!members.length) { this.toast("对比链接无效"); return; }
+    await this.enterSelection(members, false);
+  }
+
+  async enterSelection(rows, updateRoute = true) {
+    if (this.comparing) this.exitCompare();
+    const members = rows.map(({ engine, threadId }, slotIndex) => ({ engine, threadId, slotIndex }));
+    this.selectionRoute = members.map(m => `${m.engine}.${m.threadId}`).join(",");
+    this.byBatch.set("selection", members);
+    await this.enterCompare("selection", { focusThreadId: members[0].threadId, updateRoute });
+  }
+
+  anyRunning() {
+    return this.membersOfBatch(this.compareBatchId).some(m => this.threadActivityState?.(m.threadId)?.state === "running");
+  }
+
+  // Each server projection has its own generation and cursor. Merge deltas
+  // separately, then put only the selected roots on one absolute time axis.
+  async loadTimeline(cursor, load) {
+    const members = this.membersOfBatch(this.compareBatchId);
+    const reads = await Promise.allSettled(members.map(async member => {
+      const before = cursor?.get?.(member.threadId);
+      const update = await load(member, before?.cursor);
+      return mergeTimeline(before, update);
+    }));
+    const parts = new Map(), lanes = [];
+    let partial = false;
+    members.forEach((member, index) => {
+      const result = reads[index];
+      const data = result.value ?? cursor?.get?.(member.threadId);
+      const lane = data?.lanes?.find(l => l.threadId === member.threadId);
+      if (!lane || data.partial || data.truncated || result.status === "rejected") partial = true;
+      if (data) parts.set(member.threadId, data);
+      if (!lane) return;
+      const summary = this.getThread(member.threadId);
+      lanes.push({ ...lane, depth: 0, parentThreadId: null,
+        running: this.threadActivityState?.(member.threadId)?.state === "running",
+        title: `${index + 1} · ${summary?.model || engineLabel(member.engine)}` });
+    });
+    if (!lanes.length) throw new Error("所选对话暂时没有可用的时间线");
+    return { lanes, partial, engine: "compare", delta: false, cursor: parts };
+  }
+
   async enterCompare(batchId, { focusThreadId = null, updateRoute = true } = {}) {
     if (!batchId) return;
-    await this.#hydrateBatchSummaries(batchId);
+    const opening = ++this.compareEpoch;
+    if (batchId !== "selection") await this.#hydrateBatchSummaries(batchId);
+    if (opening !== this.compareEpoch) return;
     const members = this.membersOfBatch(batchId);
     const failedCount = this.failedSlots.get(batchId)?.size || 0;
     if (members.length + failedCount < 2) return;
 
+    if (batchId !== "selection") this.selectionRoute = "";
     const sameBatch = this.comparing && this.compareBatchId === batchId;
     this.comparing = true;
     this.compareBatchId = batchId;
@@ -1327,7 +1422,10 @@ export class ConversationBatches {
 
     if (!sameBatch) {
       this.compareColumns.clear();
-      this.compareFollowupTargets = new Set(members.map(m => m.threadId));
+      this.compareFollowupTargets = new Set((this.selectionRoute ? members.slice(0, 1) : members).map(m => m.threadId));
+      this.timelineVersion = "";
+      this.renderedVersion = "";
+      this.previousMode = null;
       for (const m of members) {
         this.compareColumns.set(m.threadId, {
           member: m,
@@ -1358,6 +1456,11 @@ export class ConversationBatches {
   exitCompare({ updateRoute = false } = {}) {
     if (!this.comparing) return;
     this.comparing = false;
+    clearTimeout(this.readTimer);
+    this.byBatch.delete("selection");
+    this.selectionRoute = "";
+    this.compareBatchId = null;
+    this.compareColumns.clear();
     this.compareEpoch++;
     clearTimeout(this.comparePollTimer);
     this.comparePollTimer = null;
@@ -1374,6 +1477,12 @@ export class ConversationBatches {
     this.onCompareChange?.(false, this.getCurrentThreadId(), { updateRoute });
   }
 
+  restoreRecipients(ids) {
+    const members = this.membersOfBatch(this.compareBatchId);
+    this.compareFollowupTargets = new Set(members.filter(m => ids.includes(m.threadId)).map(m => m.threadId));
+    this.renderFollowupBar();
+  }
+
   renderFollowupBar() {
     if (!this.followupBarEl) return;
     if (!this.comparing || !this.compareBatchId) {
@@ -1384,19 +1493,22 @@ export class ConversationBatches {
     const members = this.membersOfBatch(this.compareBatchId);
     this.followupBarEl.hidden = false;
     this.followupBarEl.replaceChildren();
-    this.followupBarEl.append(el("span", "compare-followup-label", "追问目标："));
+    this.followupBarEl.append(el("span", "compare-followup-label", "发送给"));
     for (const member of members) {
       const thread = this.getThread(member.threadId) || this.compareColumns.get(member.threadId)?.summary;
       const label = el("label", "compare-target-check");
       const input = document.createElement("input");
       input.type = "checkbox";
       input.checked = this.compareFollowupTargets.has(member.threadId);
+      input.disabled = !!thread?.subpath;
+      if (input.disabled) { input.checked = false; this.compareFollowupTargets.delete(member.threadId); }
       input.addEventListener("change", () => {
         if (input.checked) this.compareFollowupTargets.add(member.threadId);
         else this.compareFollowupTargets.delete(member.threadId);
         this.onMultiModeChange?.(false);
       });
-      const text = el("span", "", `${engineLabel(member.engine)}${thread?.model ? ` · ${thread.model}` : ""}`);
+      const text = el("span", "", `${member.slotIndex + 1} · ${thread?.model || engineLabel(member.engine)}`);
+      label.title = thread?.title || engineLabel(member.engine);
       label.append(input, text);
       this.followupBarEl.append(label);
     }
@@ -1426,10 +1538,31 @@ export class ConversationBatches {
     await Promise.allSettled(members.map(m => this.#refreshColumn(m, force, epoch)));
     if (!this.comparing || epoch !== this.compareEpoch) return;
 
-    this.renderBatchBar();
-    this.renderFollowupBar();
-    this.renderComparePane();
-    this.onRenderThreads?.();
+    // Do not tear down text selections, focused buttons and question forms
+    // every few seconds while the server has no new content.
+    const view = JSON.stringify(members.map(m => {
+      const state = this.compareColumns.get(m.threadId);
+      const summary = state.summary;
+      return [m.threadId, summary?.generation, summary?.itemCount, summary?.updatedAt, summary?.title,
+        summary?.model, summary?.reasoningEffort, state.runtime?.cursor, state.session?.activeTurn,
+        state.items.length, state.error, this.threadActivityState?.(m.threadId)];
+    }));
+    if (force || view !== this.renderedVersion) {
+      this.renderedVersion = view;
+      this.renderBatchBar();
+      this.renderFollowupBar();
+      this.renderComparePane();
+      this.onRenderThreads?.();
+    }
+    this.#scheduleRead();
+    const version = JSON.stringify(members.map(m => {
+      const state = this.compareColumns.get(m.threadId);
+      return [m.threadId, state?.summary?.generation, state?.summary?.itemCount, this.threadActivityState?.(m.threadId)?.state];
+    }));
+    if (version !== this.timelineVersion) {
+      this.timelineVersion = version;
+      this.onTimelineChange?.();
+    }
 
     const anyActive = members.some(m => {
       const st = this.threadActivityState?.(m.threadId)?.state;
@@ -1439,6 +1572,27 @@ export class ConversationBatches {
     this.comparePollTimer = setTimeout(() => {
       if (!document.hidden) void this.refreshCompare({ epoch });
     }, anyActive ? 2000 : 6000);
+  }
+
+  #scheduleRead() {
+    if (!this.comparing) return;
+    clearTimeout(this.readTimer);
+    this.readTimer = setTimeout(() => {
+      if (!this.comparing || document.hidden || !document.hasFocus() || document.querySelector("dialog[open]")) return;
+      const grid = this.comparePaneEl?.querySelector(".compare-columns");
+      if (!grid?.clientWidth) return;
+      const bounds = grid.getBoundingClientRect();
+      for (const column of grid.querySelectorAll("[data-thread-id]")) {
+        const id = column.dataset.threadId;
+        const state = this.compareColumns.get(id);
+        const view = column.querySelector(".compare-column-scroll");
+        if (!view?.clientHeight || !state || state.error || state.loading || !state.items.length) continue;
+        const rect = view.getBoundingClientRect();
+        if (Math.min(rect.right, bounds.right) - Math.max(rect.left, bounds.left) < rect.width * .8) continue;
+        if (view.scrollHeight - view.scrollTop - view.clientHeight > 24) continue;
+        this.onMarkRead?.(id, state.generation ?? state.summary?.generation ?? 1, state.itemCount ?? state.summary?.itemCount);
+      }
+    }, 800);
   }
 
   async #refreshColumn(member, force, epoch) {
@@ -1457,13 +1611,12 @@ export class ConversationBatches {
         col.questions = result.questions || new Map();
         col.loading = false;
         col.error = "";
-        this.onMarkRead?.(member.threadId);
       } else {
         const summary = await this.api(`/v1/codex/threads/${encodeURIComponent(member.threadId)}?storeId=personal&includeCost=1`);
         if (epoch !== this.compareEpoch) return;
         col.summary = summary;
         this.upsertThread(summary);
-        const changed = force || col.loading || col.generation !== summary.generation || col.itemCount !== summary.itemCount;
+        const changed = force || col.loading || col.error || col.generation !== summary.generation || col.itemCount !== summary.itemCount;
         if (changed) {
           const transcript = await this.api(`/v1/codex/threads/${encodeURIComponent(member.threadId)}/transcript?storeId=personal&tail=1&toolDetails=1&limit=120`);
           if (epoch !== this.compareEpoch) return;
@@ -1473,7 +1626,6 @@ export class ConversationBatches {
         }
         col.loading = false;
         col.error = "";
-        this.onMarkRead?.(member.threadId);
       }
     } catch (error) {
       if (epoch !== this.compareEpoch) return;
@@ -1514,6 +1666,16 @@ export class ConversationBatches {
     ].sort((a, b) => a.slotIndex - b.slotIndex);
 
     const grid = el("div", "compare-columns");
+    const shared = commonQuestion(members.map(member => this.compareColumns.get(member.threadId)));
+    this.sharedQuestion = shared;
+    const previous = this.comparePaneEl.querySelector(".compare-question");
+    const question = shared ? el("details", "compare-question") : null;
+    if (question) {
+      question.open = previous?.open || false;
+      question.append(el("summary", "", `共同提问　${shared}`), el("p", "", shared));
+    }
+    const modeChanged = this.previousMode !== this.filterMode;
+    this.previousMode = this.filterMode;
     for (const slot of combined) {
       if (slot.kind === "failed") {
         grid.append(this.#renderFailedSlotColumn(this.compareBatchId, slot.slotIndex, slot.entry));
@@ -1521,7 +1683,9 @@ export class ConversationBatches {
         grid.append(this.#renderMemberColumn(slot.member));
       }
     }
-    this.comparePaneEl.replaceChildren(grid);
+    const left = this.comparePaneEl.querySelector(".compare-columns")?.scrollLeft ?? 0;
+    this.comparePaneEl.replaceChildren(...(question ? [question, grid] : [grid]));
+    grid.scrollLeft = left;
 
     // Restore scroll positions (auto-follow bottom if previously near bottom or first render)
     for (const colEl of this.comparePaneEl.querySelectorAll(".compare-column[data-thread-id]")) {
@@ -1529,9 +1693,11 @@ export class ConversationBatches {
       const scroller = colEl.querySelector(".compare-column-scroll");
       if (!scroller) continue;
       const prev = scrollInfo.get(tid);
-      if (!prev || prev.nearBottom) scroller.scrollTop = scroller.scrollHeight;
+      if (this.filterMode === "final") scroller.scrollTop = modeChanged ? 0 : prev?.top ?? 0;
+      else if (!prev || prev.nearBottom || modeChanged) scroller.scrollTop = scroller.scrollHeight;
       else scroller.scrollTop = prev.top;
     }
+    this.#scheduleRead();
   }
 
   #renderFailedSlotColumn(batchId, slotIndex, entry) {
@@ -1572,7 +1738,7 @@ export class ConversationBatches {
     const state = this.compareColumns.get(member.threadId);
     const thread = state?.summary || this.getThread(member.threadId);
     const activity = this.threadActivityState?.(member.threadId) || { state: "idle" };
-    const isRunning = activity.state === "running" || Boolean(state?.session?.activeTurn);
+    const isRunning = activity.state === "running" || (activity.state === "idle" && Boolean(state?.session?.activeTurn));
 
     const head = el("header", "compare-column-head");
     const top = el("div", "compare-column-head-top");
@@ -1604,14 +1770,40 @@ export class ConversationBatches {
       actions.append(stopBtn);
     }
 
+    const { answer } = lastExchange(state?.items);
+    const target = el("button", "compare-col-btn", "只问它");
+    target.type = "button";
+    target.disabled = Boolean(thread?.subpath);
+    target.addEventListener("click", () => this.#selectTarget(member));
+    const quote = el("button", "compare-col-btn", "引用其他回答");
+    quote.type = "button";
+    quote.disabled = Boolean(thread?.subpath);
+    quote.title = "仅选中此对话，将其他栏的最新回复写入草稿，确认后再发送";
+    quote.addEventListener("click", () => {
+      const quotes = [];
+      for (const other of this.membersOfBatch(this.compareBatchId)) {
+        if (other.threadId === member.threadId) continue;
+        const source = this.compareColumns.get(other.threadId);
+        const reply = lastExchange(source?.items).answer;
+        if (!reply || source.error || source.loading) continue;
+        const name = [engineLabel(other.engine), source.summary?.model].filter(Boolean).join(" · ");
+        quotes.push(`[${other.slotIndex + 1} · ${name}]\n${reply.body.split("\n").map(line => "> " + line).join("\n")}`);
+      }
+      if (!quotes.length) { this.toast("其他栏还没有可引用的回复"); return; }
+      if (this.onQuote?.(quotes.join("\n\n"))) {
+        this.#selectTarget(member);
+        this.toast(`已将 ${quotes.length} 段回复放入草稿，仅选中第 ${member.slotIndex + 1} 栏`);
+      }
+    });
+
     const copyBtn = el("button", "compare-col-btn", "复制");
     copyBtn.type = "button";
     copyBtn.title = "复制此对话最新回复";
     copyBtn.addEventListener("click", () => {
-      const last = [...(state?.items || [])].reverse().find(i => i.kind === "assistant" && i.body?.trim());
-      if (!last) { this.toast("暂无可复制的回复"); return; }
-      navigator.clipboard?.writeText(last.body).catch(() => {});
-      this.toast(`已复制 ${engineLabel(member.engine)} 最新回复`);
+      if (!answer) { this.toast("暂无可复制的回复"); return; }
+      if (!navigator.clipboard?.writeText) { this.toast("剪贴板不可用"); return; }
+      void navigator.clipboard.writeText(answer.body).then(() => this.toast(`已复制 ${engineLabel(member.engine)} 最新回复`),
+        () => this.toast("复制失败，请手动选择文字"));
     });
 
     const openBtn = el("button", "compare-col-btn primary-link", "单独打开 →");
@@ -1622,8 +1814,9 @@ export class ConversationBatches {
       void this.onOpenThread?.(member.threadId);
     });
 
-    actions.append(copyBtn, openBtn);
-    top.append(identity, actions);
+    identity.prepend(el("span", "compare-ordinal", String(member.slotIndex + 1).padStart(2, "0")));
+    actions.append(target, quote, copyBtn, openBtn);
+    top.append(identity);
 
     const sub = el("div", "compare-column-sub");
     const statusText = el("span", "compare-column-status",
@@ -1631,7 +1824,8 @@ export class ConversationBatches {
         : state?.error ? `加载出错：${state.error}`
           : isRunning ? "运行中…"
             : activity.state === "failed" ? "失败"
-              : activity.state === "unknown" ? "状态待确认" : "已完成");
+              : activity.state === "unknown" ? "状态待确认"
+                : activity.state === "interrupted" ? "已中断" : "已完成");
     statusText.dataset.status = isRunning ? "running" : activity.state;
     const metrics = el("span", "compare-column-metrics");
     const usageObj = thread?.tokenUsageSummary?.total || thread?.tokenUsageSummary || thread?.tokenUsage;
@@ -1641,6 +1835,12 @@ export class ConversationBatches {
     sub.append(statusText, metrics);
 
     head.append(top, sub);
+    if (this.selectionRoute && thread?.title) {
+      const title = el("div", "compare-subject", thread.title);
+      title.title = thread.title;
+      head.append(title);
+    }
+    head.append(actions);
 
     const scroller = el("div", "compare-column-scroll");
     const body = el("div", "compare-column-trace");
@@ -1661,9 +1861,25 @@ export class ConversationBatches {
     return col;
   }
 
+  #selectTarget(member) {
+    this.compareFollowupTargets = new Set([member.threadId]);
+    this.renderFollowupBar();
+    this.onMultiModeChange?.(false);
+    this.cardEl?.querySelector("#conversationInput")?.focus();
+  }
+
   #renderColumnItems(member, colState) {
     const frag = document.createDocumentFragment();
-    const items = colState.items || [];
+    const { answer, question, index } = lastExchange(colState.items);
+    let items = colState.items || [];
+    if (this.filterMode === "final") {
+      items = items.filter((item, i) => item === answer || item === question || item.questionState === "pending" ||
+        (i > index && item.kind === "error"));
+    }
+    if (this.sharedQuestion) items = items.filter(item => item !== question);
+    if (this.filterMode === "final" && !answer && !items.some(item => item.kind === "error" || item.questionState === "pending")) {
+      items = [...items, { kind: "status" }];
+    }
     let toolBatch = null;
     let toolBatchIdx = 0;
 
@@ -1721,7 +1937,9 @@ export class ConversationBatches {
       }
       flushTools();
 
-      if (item.kind === "user") {
+      if (item.kind === "status") {
+        frag.append(el("p", "muted", "本轮还没有回复"));
+      } else if (item.kind === "user") {
         const card = el("article", "trace-card user");
         card.append(el("div", "trace-body", item.body || ""));
         frag.append(card);
@@ -1734,8 +1952,8 @@ export class ConversationBatches {
         const footerParts = [];
         if (Number.isFinite(item.turnElapsedMs)) footerParts.push(formatActivityDuration(item.turnElapsedMs));
         const rate = item.turnOutputRate ? formatOutputRate(item.turnOutputRate) : "";
-        if (rate) footerParts.push(rate);
-        if (item.turnCostEstimate?.amount != null) footerParts.push(compactCost(item.turnCostEstimate));
+        if (rate && document.documentElement.dataset.usage === "show") footerParts.push(rate);
+        if (document.documentElement.dataset.usage === "show" && item.turnCostEstimate?.amount != null) footerParts.push(compactCost(item.turnCostEstimate));
         if (footerParts.length) {
           const footer = el("div", "trace-footer");
           for (const part of footerParts) footer.append(el("span", "", part));

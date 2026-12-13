@@ -24,6 +24,12 @@ try {
   await context.route("**/v1/codex/threads?*", route => { calls++; return route.fulfill({ json: { data: rows } }); });
   await context.route(/\/v1\/codex\/threads\/[^?]+\?/, route => {
     const path = new URL(route.request().url()).pathname;
+    if (path.endsWith("/timeline")) {
+      const row = rows.find(row => path.includes(row.threadId));
+      return route.fulfill({ json: { lanes: [{ threadId: row.threadId,
+        turns: [{ id: "t", start: 1, end: 5000 }], tools: [{ turnId: "t", start: 3000, end: 3500 }],
+        messages: [{ role: "user", at: 1, seq: 1, preview: "Start" }, { role: "assistant", at: 4800, seq: 2, preview: row.title }] }] } });
+    }
     if (path.endsWith("/read")) {
       const row = rows.find(row => path.includes(row.threadId));
       const position = route.request().postDataJSON();
@@ -54,6 +60,21 @@ try {
   await status.waitFor({ state: "visible" });
   assert.equal(await runningLabel.getAttribute("data-state"), "running");
   assert.equal(await runningLabel.textContent(), "进行中");
+  await page.locator("#agentActivityToggle").click();
+  assert.deepEqual(await page.locator("#agentActivityList [data-activity-id]").filter({ hasText: "进行中" }).evaluateAll(rows => rows.map(row => row.dataset.activityId).sort()), [runningId, otherId]);
+  await page.locator('#activityFilters [data-scope="running"]').click();
+  assert.equal(await page.locator(".activity-thread").count(), 2);
+  await page.locator("#activityQuery").fill("Windows");
+  await page.locator(".activity-message").filter({ hasText: "Windows conversation" }).waitFor();
+  assert.equal(await page.locator(".activity-track .tool").count(), 1);
+  await page.locator(".activity-check").check();
+  await page.locator("#activityQuery").fill("Running");
+  await page.locator(".activity-check").check();
+  assert.equal(await page.locator("#activityCompare").isEnabled(), true, "filters preserve selection");
+  await page.locator("#activityClear").click();
+  assert.equal(await page.locator("#activityCompare").isEnabled(), false);
+  assert.equal(acknowledgments.some(position => position.threadId === otherId), false);
+  await page.locator("#agentActivityDetails [data-close-popover]").click();
   assert.equal(await page.locator(".thread-activity-icon").count(), 0, "list status uses the whole row, without a spinner");
   assert.equal(await idleLabel.getAttribute("data-state"), "idle");
   assert.equal(sockets, 0, "reading persisted activity never resumes a thread or starts a runtime");
@@ -126,8 +147,8 @@ try {
     "hover uses a one-pixel candidate border");
   await page.locator(`[data-thread-id="${idleId}"]`).click();
   assert.equal(await idleRow.evaluate(row => getComputedStyle(row).backgroundColor), unreadBackground, "selection keeps the status color");
-  assert.match(await idleRow.evaluate(row => getComputedStyle(row).boxShadow), /0px 0px 0px 2px/,
-    "selection adds a heavier independent border");
+  assert.match(await idleRow.evaluate(row => getComputedStyle(row).boxShadow), /3px 0px 0px 0px/,
+    "selection adds a separate three-pixel leading rule");
   if (process.env.MIRA_WEB_SCREENSHOT_DIR) {
     await fs.mkdir(process.env.MIRA_WEB_SCREENSHOT_DIR, { recursive: true });
     await page.screenshot({ path: `${process.env.MIRA_WEB_SCREENSHOT_DIR}/thread-states-desktop.png` });

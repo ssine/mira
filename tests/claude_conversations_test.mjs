@@ -110,7 +110,7 @@ test("reloading an unknown Claude or Antigravity turn retains its input reservat
  const agent={persistedActivity:new Map(),activeTurns:new Map(),turnThreads:new Map(),threads:[]};
  const context=vm.createContext({agent,isNativeEngine,acceptThreadTokenUsage(){},rememberThreadCost(){},
   $:()=>({querySelector:()=>null}),threadActivity:id=>agent.persistedActivity.get(id)});
- vm.runInContext(app.slice(start,app.indexOf("\nfunction renderThreadStates",start)),context);
+ vm.runInContext(app.slice(start,app.indexOf("\n}",start)+2),context);
  context.acceptThreadActivity({threadId:"claude",engine:"claude",activity:{state:"unknown",turnId:"turn",generation:1,itemCount:5}});
  assert.equal(agent.activeTurns.get("claude"),"turn");
  assert.equal(agent.persistedActivity.get("claude").state,"unknown");

@@ -74,7 +74,7 @@ const element = (tag, className = "", text = null) => {
 // `context()` supplies { selected, origin, originReason, fallback, projects,
 // usable(project), describe(project) -> { name, location }, projectOf(hit) }.
 export class NewConversationSuggestions {
-  constructor({ root, api, context, onPick, onContinue }) {
+  constructor({ root, api, context, onPick, onContinue, onRecent }) {
     Object.assign(this, { root, api, context, onPick, onContinue });
     this.text = "";
     this.hits = [];
@@ -87,6 +87,8 @@ export class NewConversationSuggestions {
     root.addEventListener("click", event => {
       const pick = event.target.closest("[data-suggest-project]");
       if (pick) { this.pick(this.candidates.find(candidate => candidate.project.key === pick.dataset.suggestProject)?.project); return; }
+      const recent = event.target.closest("[data-recent-thread]");
+      if (recent) { onRecent?.(recent.dataset.recentThread); return; }
       const open = event.target.closest("[data-suggest-thread]");
       if (open) this.onContinue?.(this.hits.find(hit => hit.threadId === open.dataset.suggestThread));
     });
@@ -182,6 +184,10 @@ export class NewConversationSuggestions {
         checked: candidate.project.key === selected?.key, shortcut: candidate.chosen ? 0 : ++shortcut })),
       others: context.projects.filter(project => context.usable(project) && !candidates.some(candidate => candidate.project.key === project.key))
         .map(project => ({ key: project.key, ...context.describe(project) })),
+      recent: this.text ? [] : (context.recent ?? []).map(thread => ({
+        threadId: thread.threadId, title: thread.title || "未命名对话",
+        meta: [directoryName(thread.cwd), engineLabel(thread.engine), relativeTime(thread.updatedAt)].filter(Boolean).join(" · "),
+      })),
       continuations: (this.text ? this.hits.slice(0, continuationLimit) : []).map(hit => ({ threadId: hit.threadId, title: hit.title || "未命名对话",
         meta: [hit.project ? context.describe(hit.project).name : "", engineLabel(hit.engine), relativeTime(hit.updatedAt)].filter(Boolean).join(" · ") })),
     };
@@ -192,7 +198,7 @@ export class NewConversationSuggestions {
     this.painted = painted;
 
     const directories = element("section", "suggest-block");
-    const heading = element("h3", "", "在哪个目录开");
+    const heading = element("h3", "", "选择项目");
     if (view.moved) heading.append(element("span", "suggest-note", "已根据输入自动切换"));
     const group = element("div", "suggest-directories");
     group.setAttribute("role", "radiogroup");
@@ -220,16 +226,21 @@ export class NewConversationSuggestions {
       directories.append(label);
     }
     const blocks = [directories];
-    if (view.continuations.length) {
+    if (view.recent.length || view.continuations.length) {
       const block = element("section", "suggest-block");
-      block.append(element("h3", "", "也可能是在接续这些对话"));
+      block.append(element("h3", "", view.recent.length ? "最近对话" : "带着草稿继续"));
       const list = element("ul", "suggest-continuations");
-      for (const item of view.continuations) {
+      for (const item of view.recent.length ? view.recent : view.continuations) {
         const entry = element("li");
-        const open = element("button", "suggest-continuation");
+        const open = element("button", view.recent.length ? "recent-thread" : "suggest-continuation");
         open.type = "button";
-        open.dataset.suggestThread = item.threadId;
-        open.title = "打开这个对话，并把已输入的内容放进它的输入框（不发送）";
+        if (view.recent.length) {
+          open.dataset.recentThread = item.threadId;
+          open.title = item.title;
+        } else {
+          open.dataset.suggestThread = item.threadId;
+          open.title = "打开这个对话，并把已输入的内容放进它的输入框（不发送）";
+        }
         open.append(element("span", "suggest-continuation-title", item.title), element("span", "suggest-continuation-meta", item.meta));
         entry.append(open);
         list.append(entry);
@@ -239,8 +250,8 @@ export class NewConversationSuggestions {
     }
     // Keep keyboard focus on a re-rendered control.
     const active = this.root.contains(document.activeElement) ? document.activeElement : null;
-    const focusKey = active?.dataset.suggestProject ?? active?.dataset.suggestThread ?? null;
+    const focusKey = active?.dataset.suggestProject ?? active?.dataset.suggestThread ?? active?.dataset.recentThread ?? null;
     this.root.replaceChildren(...blocks);
-    if (focusKey) [...this.root.querySelectorAll("button")].find(button => (button.dataset.suggestProject ?? button.dataset.suggestThread) === focusKey)?.focus();
+    if (focusKey) [...this.root.querySelectorAll("button")].find(button => (button.dataset.suggestProject ?? button.dataset.suggestThread ?? button.dataset.recentThread) === focusKey)?.focus();
   }
 }

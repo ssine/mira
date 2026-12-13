@@ -14,10 +14,17 @@ rows[1].costEstimate = estimate(0); rows[2].costEstimate = {amount:null,status:'
 const browser = await chromium.launch({ headless: true });
 try {
   const context = await browser.newContext({ viewport: { width: 1440, height: 1000 } });
+  const pricingReads = [];
+  const archived = "10000000-0000-4000-8000-000000000004";
+  await context.route(`**/v1/claude/conversations/${archived}`, route => route.fulfill({ json: {
+    threadId: archived, engine: "claude", archived: true, generation: 1, itemCount: 8,
+    tokenUsage: { inputTokens: 1500, outputTokens: 200 }, costEstimate: estimate(0.35),
+  } }));
   // Aggregates are lazy statistics, not embedded in each list response.
   await context.route("**/v1/codex/threads?*", route => route.fulfill({ json: { data: rows.map(({ costEstimate, tokenUsageSummary, ...row }) => row) } }));
   await context.route(/\/v1\/codex\/threads\/[^?]+\?/, route => {
     const url = new URL(route.request().url()), path = url.pathname, row = rows.find(row => path.includes(row.threadId));
+    if (path.endsWith("/costs") || url.searchParams.get("includeCost")) pricingReads.push(url.href);
     if (path.endsWith("/transcript")) {
       assert.equal(url.searchParams.get("includeCost"), null, "transcript first paint does not wait for costs");
       // A whole-conversation outline omits tool bodies just like a paged read without details.
@@ -31,6 +38,10 @@ try {
       trace: [{ key: "message", kind: "assistant", body: "A persisted conversation.", sourceItemSeq: 1,
         turnId: `turn-${row.threadId}`, turnCompletedAt: new Date().toISOString(), turnElapsedMs: 6250 }], nextCursor: null } : row });
   });
+  await context.route("**/v1/conversations/search?*", route => route.fulfill({ json: {
+    terms: ["conversation"], results: [...rows.map(row => ({ threadId: row.threadId, title: row.title, titleMatch: true, engine: "codex" })),
+      { threadId: archived, engine: "claude", title: "Archived conversation", archived: true, titleMatch: true }],
+  } }));
   const page = await context.newPage(), errors = [];
   page.setDefaultTimeout(15_000); page.on("pageerror", error => errors.push(error.message));
   await page.goto(origin);
@@ -38,6 +49,20 @@ try {
   await page.locator('#loginForm button[type="submit"]').click();
   await page.locator("#dashboardView:not(.hidden)").waitFor();
   await page.goto(`${origin}/?thread=${ids[0]}`);
+  await page.locator(".trace-card.assistant").waitFor();
+  await page.locator(`[data-thread-row="${ids[0]}"]`).waitFor();
+  assert.equal(await page.locator("[data-thread-token-usage]").first().isVisible(), false);
+  assert.equal(await page.locator(".trace-cost").first().isVisible(), false);
+  assert.deepEqual(pricingReads, [], "compact reading does not request price summaries");
+  await page.locator("#agentSearchToggle").click();
+  await page.locator("#agentThreadSearch").fill("conversation");
+  await page.waitForFunction(() => document.querySelector(".search-result-usage")?.textContent === "125k in · 8k out · $0.75");
+  await page.waitForFunction(() => document.querySelectorAll(".search-result-usage")[2]?.textContent === "Token 未提供 · 费用未知");
+  assert.equal(await page.locator(".search-result-usage").nth(1).textContent(), "0 in · 0 out · $0.00");
+  await page.waitForFunction(() => document.querySelectorAll(".search-result-usage")[3]?.textContent === "1.5k in · 200 out · $0.35");
+  await page.locator("#agentSearchClose").click();
+  await page.locator("#agentThreadList").waitFor();
+  await sidebarAction(page, "agentUsageToggle");
   await page.waitForFunction(() => document.querySelector(".trace-cost")?.textContent === "费用 $0.21");
   assert.equal(await page.locator(".trace-elapsed").textContent(), "本轮总耗时 6.3 秒");
   assert.equal(await page.locator(".trace-cost").textContent(), "费用 $0.21");
@@ -88,7 +113,10 @@ try {
   await page.keyboard.press('Home');
   assert.equal((await page.locator('#agentThreadDrawer').boundingBox()).width, 240);
   assert.equal(await summary.isVisible(), true, 'narrow desktop keeps a compact token summary');
-  assert.match(await summary.evaluate(element => getComputedStyle(element, '::after').content), /125k↑ 8k↓/);
+  assert.match(await summary.evaluate(element => {
+    const rendered = getComputedStyle(element, "::after").content;
+    return rendered === "attr(data-compact)" ? element.dataset.compact : rendered;
+  }), /125k↑ 8k↓/);
   await page.keyboard.press('Shift+ArrowRight'); await page.keyboard.press('ArrowRight');
   assert.equal((await page.locator('#agentThreadDrawer').boundingBox()).width, 300);
   assert.equal(await page.evaluate(() => document.documentElement.scrollWidth > innerWidth), false);
@@ -191,7 +219,8 @@ try {
   assert.equal(bounds.width, left.width, "desktop navigation and details share the same width");
   const chat = await page.locator("#agentView .conversation-card").boundingBox();
   assert.ok(chat.x + chat.width <= bounds.x + 1, "desktop details reserve a separate column");
-  assert.equal(await panel.evaluate(element => getComputedStyle(element).backgroundColor), await page.locator("#agentThreadDrawer").evaluate(element => getComputedStyle(element).backgroundColor));
+  assert.equal(await panel.evaluate(element => getComputedStyle(element).backgroundColor), "rgb(40, 32, 51)", "details follow the selected dark theme");
+  assert.match(await page.locator("#agentThreadDrawer").evaluate(element => getComputedStyle(element).backgroundImage), /linear-gradient/, "navigation keeps the twilight background");
   assert.equal(await page.locator(".thread-project-summary").first().evaluate(element => getComputedStyle(element).backgroundColor), "rgba(0, 0, 0, 0)", "project headers share the sidebar material");
   await toggle.click(); await panel.waitFor({ state: "hidden" });
   await page.setViewportSize({ width: 390, height: 844 });

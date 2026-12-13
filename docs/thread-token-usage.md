@@ -34,8 +34,11 @@ count. Metadata updates bypass that cache, so updates without new history items 
 All values can be reconstructed from existing canonical metadata/history after a projection rebuild.
 
 The conversation details panel shows all three exact aggregate numbers and an own/descendant
-breakdown. The sidebar's existing second line
-shows a compact `125k in · 8k out` summary when the row has enough width; its hover text includes the
+breakdown. The default compact tree omits usage and cost. Search results and
+conversation details always include these metrics. Enabling “显示用量与费用”
+(`mira.usage=show`) restores the second line, comparison metrics, per-turn
+footers and account spend. The second line shows `125k in · 8k out` when
+the row has enough width. Its hover text includes the
 exact cached-input count. Narrow rows hide only the compact summary. Polling updates text in place,
 keeps selection/status and row height stable, and rejects older generation/item-count responses.
 Unknown input/output does not produce a misleading zero summary. Sidebar prices use `· $0.75`
@@ -72,9 +75,11 @@ Node/project changes discard stale responses.
 
 `GET /v1/codex/threads/:id?storeId=personal&includeCost=1` opts into `costEstimate` and
 `tokenUsageSummary`; ordinary list reads
-do not scan cost history. The sidebar requests the same opt-in detail endpoint only for visible rows,
-with at most two concurrent reads, bounded browser caching, and a ten-second refresh floor for an
-thread. Descendant-only changes refresh both aggregate token counts and costs even when the parent's
+do not scan cost history. The sidebar requests the opt-in detail endpoint for visible
+search results or expanded usage rows. Both share a two-read limit and bounded
+cache. Search resolves each hit by engine, including archived or unpaged threads.
+A matching snapshot is rechecked after five minutes. Failed reads back off
+for thirty seconds. Descendant-only changes refresh both aggregate token counts and costs even when the parent's
 own counters stay fixed. Unchanged history is not repeatedly scanned. The detail panel requests this while open and refreshes on usage/history
 changes. Its server projection reads canonical events in pages of 256
 and incrementally processes appended events in a bounded cache. Each subagent retains its own
@@ -126,9 +131,9 @@ excluded. Token-count events do not identify the server-executed model. In runti
 reconstructed from history. `complete` means all recorded usage was priced on this basis, not that the
 result is an actual bill. Manual model changes are retained in context/settings and priced separately.
 
-The details panel shows a direct dollar amount, the sidebar separates its compact amount from the
-token summary with a middle dot, and completed-turn footers show the per-turn amount; none adds an
-approximation sign.
+The details panel shows a direct dollar amount. Search and expanded usage rows
+separate the compact amount from the token summary with a middle dot. With usage
+enabled, completed-turn footers show the per-turn amount.
 
 Additional validation: the Go views tests, `thread_models_browser.mjs` and
 `thread_token_usage_browser.mjs` cover pricing, model changes, cache writes, long-context thresholds,

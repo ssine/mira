@@ -14,6 +14,19 @@ sidebar. The effective sidebar width is clamped to the available space, up to
 480px. Temporary clamping and drawer fallback preserve the user's preferred width
 and layout. The menu explains when a docked preference temporarily uses a drawer.
 
+The drawer header contains the Mira menu, search and new conversation.
+Ctrl+K (⌘K on macOS) opens and focuses search. Escape clears a query first,
+then closes the empty search box and restores focus. A query temporarily
+replaces the tree with matches. Visible results include token and price
+summaries even when ordinary rows are compact. The optional usage preference
+also controls per-turn metrics, comparison metrics and sidebar spend.
+The footer always offers Activity (`Alt+A`). Its list covers loaded, unarchived
+conversations. Filter by attention, unread or running state, or match title,
+project, machine and model. Counts can overlap. The selected preview uses a
+timeline projection, preserves the underlying scroll position and never
+acknowledges a read. On narrow screens switch between list and preview.
+Checkboxes select two to six conversations across filters for comparison.
+
 The sidebar button controls visibility without changing the preference. Choosing
 a layout from the menu keeps the sidebar visible. Resizing into an overlay closes
 it; returning to a docked layout restores its last expanded/collapsed state in the

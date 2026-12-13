@@ -76,6 +76,7 @@ try {
   const page = await context.newPage(), errors = [];
   page.on("pageerror", error => errors.push(error.message));
   page.setDefaultTimeout(12000);
+  await context.addInitScript(() => { try { localStorage.setItem("mira.usage", "show"); } catch { /* sandbox */ } });
   await page.goto(origin);
   await page.locator("#password").fill(process.env.MIRA_TEST_ADMIN_PASSWORD ?? "mira-local-admin-password");
   await page.locator("#loginForm button[type=submit]").click();

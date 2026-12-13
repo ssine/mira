@@ -174,10 +174,15 @@ export class AccountSidebar {
       if (balance) row.lastChild.textContent = balance + (plan?.data?.stale || plan?.message ? " · 上次结果" : "");
       else if (subscription && !plan && this.planJobs.has(subscription.account.nodeAccountId)) row.lastChild.textContent = "套餐用量…";
       else if (group.engine === "antigravity") row.lastChild.textContent = subscription ? "额度暂不可用" : "未提供套餐额度";
-      row.title = `${engineLabel(group.engine)} · ${group.name} · ${[...new Set(group.members.map(value => value.node.displayName || value.node.hostname))].join("、")}${node.status !== "online" ? " · 上次记录" : ""}`;
+      const machines = [...new Set(group.members.map(value => value.node.displayName || value.node.hostname))].join("、");
+      const showSpend = this.root.ownerDocument.documentElement.dataset.usage === "show";
+      if (!showSpend && !balance && quota.remaining === null && group.engine !== "antigravity") {
+        row.lastChild.textContent = machines;
+      }
+      row.title = `${engineLabel(group.engine)} · ${group.name} · ${machines}${node.status !== "online" ? " · 上次记录" : ""}`;
       if (balance) row.title += ` · ${quota.windows.map(value => `${value.label}${value.resetsAt ? ` ${resetTime(value.resetsAt)} 重置` : ""}`).join("；")}`;
-      else if (quota.remaining === null && group.engine !== "antigravity") row.title += " · 最近 7 天标准 API 价格估算，点击查看每日费用";
-      if (quota.remaining === null && summary?.message) row.title += ` · ${summary.message}`;
+      else if (showSpend && quota.remaining === null && group.engine !== "antigravity") row.title += " · 最近 7 天标准 API 价格估算，点击查看每日费用";
+      if (showSpend && quota.remaining === null && summary?.message) row.title += ` · ${summary.message}`;
       row.setAttribute("aria-label", `${engineLabel(group.engine)} · ${group.name}，${row.lastChild.textContent}`);
     }
     for (const row of existing.values()) row.remove();

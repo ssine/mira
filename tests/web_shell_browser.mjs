@@ -42,7 +42,7 @@ try {
   assert.equal(await page.locator("#globalNav").isVisible(), true);
   assert.equal(await page.locator("#globalNodes").getAttribute("aria-current"), "page");
   assert.equal(await page.locator(".metrics article").count(), 4);
-  assert.equal(await page.evaluate(() => getComputedStyle(document.documentElement).getPropertyValue("--accent").trim()), "#0078d4");
+  assert.equal(await page.evaluate(() => getComputedStyle(document.documentElement).getPropertyValue("--highlight").trim()), "#086d69");
 
   if (screenshotDirectory) {
     await fs.mkdir(screenshotDirectory, { recursive: true });
@@ -57,6 +57,9 @@ try {
   assert.ok(await page.evaluate(() => document.documentElement.scrollHeight <= window.innerHeight + 1));
   assert.equal(await page.locator("#agentThreadDrawer").getAttribute("aria-hidden"), "false");
   assert.equal(await page.locator("#agentNavMenuToggle").isVisible(), true);
+  assert.equal(await page.locator("#agentThreadDrawer").evaluate(el => getComputedStyle(el).colorScheme), "light");
+  assert.equal(await page.locator(".conversation-card").evaluate(el => getComputedStyle(el, "::before").content), "none",
+    "no solid header covers the transcript");
   await closeSidebar(page);
   assert.equal(await page.locator("#agentThreadDrawer").getAttribute("aria-hidden"), "true");
   await page.locator("#agentThreadDrawerToggle").click();
@@ -82,19 +85,24 @@ try {
   await page.locator(".trace-card.assistant").filter({ hasText: `History ${threadA}` }).waitFor();
   await sidebarAction(page, "agentHome");
   await page.locator("#logoutButton").click();
+  await page.locator("#loginView:not(.hidden)").waitFor();
   await page.goto(`${serverUrl}/?thread=${threadA}`);
   await page.locator("#loginView:not(.hidden)").waitFor();
   await page.locator("#password").fill(password);
   await page.locator("#loginForm button[type=submit]").click();
   await page.locator(".trace-card.assistant").filter({ hasText: `History ${threadA}` }).waitFor();
 
+  await sidebarAction(page, "agentMotionToggle");
+  assert.equal(await page.locator("html").getAttribute("data-motion"), "reduced");
   await sidebarAction(page, "agentThemeToggle");
   assert.equal(await page.locator("html").getAttribute("data-theme"), "dark");
   assert.equal(await page.evaluate(() => localStorage.getItem("mira.theme")), "dark");
   await page.reload({ waitUntil: "networkidle" });
   assert.equal(await page.locator("html").getAttribute("data-theme"), "dark");
   await page.locator("#agentView:not(.hidden)").waitFor();
-  assert.equal(await page.evaluate(() => getComputedStyle(document.documentElement).getPropertyValue("--accent").trim()), "#6cb8f6");
+  assert.equal(await page.locator("html").getAttribute("data-motion"), "reduced");
+  assert.equal(await page.locator("#conversationScroll").evaluate(el => getComputedStyle(el).transitionDuration), "0s");
+  assert.equal(await page.evaluate(() => getComputedStyle(document.documentElement).getPropertyValue("--accent").trim()), "#d3b3f7");
   await sidebarAction(page, "agentHome");
 
   await page.setViewportSize({ width: 390, height: 844 });

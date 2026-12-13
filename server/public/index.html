@@ -4,7 +4,7 @@
     <meta charset="utf-8">
     <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content">
     <meta name="color-scheme" content="light dark">
-    <meta name="theme-color" content="#ffffff">
+    <meta name="theme-color" content="#fcfdfd">
     <meta name="application-name" content="Mira">
     <meta name="apple-mobile-web-app-capable" content="yes">
     <meta name="apple-mobile-web-app-status-bar-style" content="default">
@@ -23,10 +23,9 @@
     <header class="topbar">
       <a class="brand" href="/" aria-label="Mira 首页"><span class="mark">M</span><span>Mira</span><span class="brand-section">Personal Compute Fabric</span></a>
       <nav id="globalNav" class="global-nav hidden" aria-label="主要导航">
-        <button id="globalNodes" class="global-nav-item" type="button">设备</button>
+        <button id="globalNodes" class="global-nav-item" type="button">设备与账号</button>
         <button id="globalAgent" class="global-nav-item" type="button">对话</button>
         <button id="globalRuntime" class="global-nav-item" type="button">运行</button>
-		<button id="globalAccounts" class="global-nav-item" type="button">账号</button>
       </nav>
       <div class="server-state"><span id="healthDot" class="dot"></span><span id="healthText">正在连接 Server</span></div>
       <button id="themeToggle" class="topbar-action" type="button" aria-label="切换到深色主题" title="切换外观"><span aria-hidden="true">◐</span><span class="topbar-action-label">深色</span></button>
@@ -68,14 +67,14 @@
 
       <section id="dashboardView" class="dashboard hidden">
         <div class="hero-row">
-          <div><p class="eyebrow">CONTROL PLANE</p><h1>设备网络</h1><p class="muted">批准接入、查看健康状态、选择 Codex 的运行位置。</p></div>
+          <div><p class="eyebrow">MIRA</p><h1>设备与账号</h1></div>
           <div class="hero-actions"><button id="agentConsoleButton" class="approve" type="button">打开对话</button><button class="secondary hidden" type="button" data-install-app>安装 Mira</button><button class="secondary hidden" type="button" data-completion-notifications>开启完成通知</button><button class="secondary hidden" data-route-settings type="button">网络线路</button><button id="refreshButton" class="secondary" type="button">刷新状态</button></div>
         </div>
         <div class="metrics" aria-label="设备摘要">
-          <article><span>在线 Node</span><strong id="onlineCount">—</strong><small>Reverse channel</small></article>
+          <article><span>在线设备</span><strong id="onlineCount">—</strong><small>已连接</small></article>
           <article><span>待审批</span><strong id="pendingCount">—</strong><small>15 分钟内有效</small></article>
-          <article><span>已批准设备</span><strong id="approvedCount">—</strong><small>Trusted fabric</small></article>
-          <article><span>存储后端</span><strong class="word">PG</strong><small>唯一事实来源</small></article>
+          <article><span>已批准设备</span><strong id="approvedCount">—</strong><small>含离线设备</small></article>
+          <article><span>已配置账号</span><strong id="boundAccountCount">—</strong><small>按设备统计</small></article>
         </div>
 
         <details class="panel install-panel">
@@ -96,7 +95,7 @@
         </section>
 
         <section class="panel">
-          <div class="panel-head"><div><p class="eyebrow">NODES</p><h2>已知设备</h2></div><label class="toggle"><input id="showRevoked" type="checkbox"><span></span>显示已撤销</label></div>
+          <div class="panel-head"><div><p class="eyebrow">NODES</p><h2>已知设备</h2></div><button id="globalAccounts" class="ghost" type="button">全部账号</button><label class="toggle"><input id="showRevoked" type="checkbox"><span></span>显示已撤销</label></div>
           <div id="nodeGrid" class="node-grid"></div>
         </section>
 
@@ -148,12 +147,16 @@
           <aside id="agentThreadDrawer" class="chat-drawer" aria-label="会话侧边栏" aria-hidden="true" inert>
             <div class="chat-drawer-nav">
               <button id="agentNavMenuToggle" class="chat-nav-link" type="button" aria-label="Mira 菜单" aria-haspopup="menu" aria-expanded="false" aria-controls="agentNavMenu">Mira <span aria-hidden="true">▾</span></button>
+              <button id="agentSearchToggle" class="chat-icon-button" type="button" aria-label="搜索对话" title="搜索对话" aria-controls="threadSearch" aria-expanded="false">
+                <svg viewBox="0 0 20 20" aria-hidden="true"><circle cx="8.4" cy="8.4" r="5.7"></circle><path d="m12.6 12.6 5 5"></path></svg>
+              </button>
               <button id="agentNewThread" class="ghost sidebar-new-thread" type="button">＋ 新对话</button>
               <div id="agentNavMenu" class="sidebar-popover sidebar-nav-menu" popover="auto" role="menu" aria-label="Mira 菜单">
-                <button id="agentHome" type="button" role="menuitem">Mira 主页</button>
+                <button id="agentHome" type="button" role="menuitem">设备与账号</button>
+                <button id="agentRuntimeHome" type="button" role="menuitem">运行管理</button>
                 <button id="agentNewConversation" class="menu-shortcut" type="button" role="menuitem" aria-keyshortcuts="Alt+N">新对话<kbd>Alt+N</kbd></button>
                 <button id="agentNewProject" type="button" role="menuitem">新建项目</button>
-				<button id="agentManageAccounts" type="button" role="menuitem">管理 Agent 账号</button>
+				<button id="agentManageAccounts" type="button" role="menuitem">全部账号</button>
                 <button id="agentArchiveToggle" type="button" role="menuitemcheckbox" aria-checked="false" aria-pressed="false"><span id="agentArchiveLabel">归档对话</span></button>
                 <hr>
                 <div class="sidebar-layout-menu" role="group" aria-labelledby="agentSidebarLayoutLabel">
@@ -165,6 +168,8 @@
                 </div>
                 <hr>
                 <button class="hidden" data-route-settings type="button" role="menuitem">网络线路</button>
+                <button id="agentUsageToggle" type="button" role="menuitemcheckbox" aria-checked="false">显示用量与费用</button>
+                <button id="agentMotionToggle" type="button" role="menuitemcheckbox" aria-checked="false">减少动效</button>
                 <button id="agentThemeToggle" type="button" role="menuitem">切换外观</button>
                 <button class="hidden" type="button" data-android-settings role="menuitem">设备设置</button>
                 <button class="hidden" type="button" data-install-app role="menuitem">安装 Mira</button>
@@ -173,13 +178,18 @@
               </div>
             </div>
             <section class="thread-browser" aria-label="项目与对话">
-              <div class="thread-search" role="search">
+              <div class="thread-search" role="search" id="threadSearch" hidden>
                 <input id="agentThreadSearch" type="search" placeholder="搜索对话标题与内容" aria-label="搜索对话标题与内容" aria-controls="agentSearchResults" aria-keyshortcuts="Control+K" title="搜索对话（Ctrl+K）" autocomplete="off" enterkeyhint="search">
+                <button id="agentSearchClose" class="chat-icon-button" type="button" aria-label="退出搜索">×</button>
               </div>
               <div id="agentSearchResults" class="agent-search-results" aria-label="搜索结果" hidden></div>
               <div id="agentThreadList" class="agent-thread-list"></div>
             </section>
             <footer class="chat-drawer-footer">
+              <button id="agentActivityToggle" class="sidebar-activity" type="button" aria-expanded="false" aria-haspopup="dialog" aria-controls="agentActivityDetails" aria-keyshortcuts="Alt+A" title="查看动态、选择对话并排比较 (Alt+A)">
+                <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M1 13h5l4-9 4 16 3-7h6"/></svg>
+                <span>动态</span><small id="activityCounts">查看对话</small><span aria-hidden="true">↗</span>
+              </button>
               <section id="agentAccount" class="sidebar-account" aria-label="所有节点的 Agent 账号与额度">
                 <div data-account-list class="sidebar-account-list"></div>
                 <button data-account-more class="sidebar-account-more" type="button" aria-expanded="false" hidden></button>
@@ -226,7 +236,7 @@
               <button id="agentThreadDrawerToggle" class="chat-icon-button drawer-toggle" type="button" aria-label="打开会话侧边栏" aria-expanded="false" title="会话">
                 <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M3.5 5h13M3.5 10h13M3.5 15h13"></path></svg>
               </button>
-              <div class="conversation-identity hidden"><h2 id="conversationTitle">选择或新建会话</h2><p id="conversationMeta" class="muted"><span class="conversation-directory">默认目录</span><span class="conversation-meta-separator">·</span><span class="conversation-model">模型未记录</span></p></div>
+              <div hidden><h2 id="conversationTitle">选择或新建会话</h2><p id="conversationMeta" class="muted"><span class="conversation-directory">默认目录</span><span class="conversation-meta-separator">·</span><span class="conversation-model">模型未记录</span></p></div>
             </header>
             <button id="conversationMenuToggle" class="chat-icon-button conversation-menu-toggle hidden" type="button" aria-label="对话选项" title="对话选项" aria-haspopup="menu">⋯</button>
             <button id="conversationDetailsToggle" class="chat-icon-button conversation-details-toggle hidden" type="button" aria-label="打开会话详情" aria-expanded="false" aria-controls="conversationDetails" title="会话详情">
@@ -271,10 +281,23 @@
             </div>
             </div>
             <div id="conversationScroll" class="conversation-scroll">
+            <div class="new-conversation-title">
+              <header><h1>新对话</h1><button id="newOpenActivity" type="button">查看动态 ↗</button></header>
+              <div class="new-context">
+                <div><small>工作目录</small><strong id="newProjectName"></strong><span id="newProjectPath"></span></div>
+                <button id="newEnvironment" type="button" aria-haspopup="dialog" aria-controls="newEnvironmentPicker"><small>设备与账号 ↗</small><strong id="newMachine"></strong><span id="newAccount"></span></button>
+                <button id="newModel" type="button"><small>模型与思考 ↗</small><strong id="newModelName"></strong><span id="newEffort"></span></button>
+              </div>
+              <div class="new-modes" role="group" aria-label="发送方式">
+                <button type="button" id="newSingle">单个 Agent</button>
+                <button type="button" id="newMultiple">并行对比</button>
+                <span id="newModeNote"></span>
+              </div>
+            </div>
             <div id="conversationTrace" class="conversation-trace" aria-live="polite"><div class="conversation-empty">连接一个运行节点，然后选择会话。</div></div>
             <div id="newConversationSuggest" class="new-conversation-suggest" aria-label="新对话的目录与相关对话" hidden></div>
             </div>
-            <section id="conversationComparePane" class="conversation-compare-pane" hidden aria-label="同批并排对比"></section>
+            <section id="conversationComparePane" class="conversation-compare-pane" hidden aria-label="对话并排对比"></section>
             <nav id="conversationRail" class="message-rail" aria-label="跳转到你的消息" hidden></nav>
             <div id="conversationComposer" class="conversation-compose-area">
             <section id="multiSendTray" class="multi-send-tray" hidden aria-label="多 Agent 同时发送配置"></section>
@@ -339,6 +362,40 @@
             </form>
             </div>
           </section>
+    <dialog id="newEnvironmentPicker" class="new-environment" aria-labelledby="newEnvironmentTitle">
+      <header><h2 id="newEnvironmentTitle">设备与账号</h2><button type="button" class="chat-icon-button" aria-label="关闭设备与账号">×</button></header>
+      <input type="search" aria-label="筛选设备与账号" placeholder="查找设备、目录或账号" autofocus>
+      <div id="newEnvironmentChoices"></div>
+    </dialog>
+    <dialog id="agentActivityDetails" class="activity-view" aria-labelledby="activityTitle">
+      <div class="activity-layout">
+        <header class="activity-head">
+          <button class="chat-icon-button" type="button" data-close-popover aria-label="关闭对话动态" autofocus>←</button>
+          <h1 id="activityTitle">动态</h1>
+          <span id="activityScope"></span>
+          <button type="button" class="ghost" id="activityNew">＋ 新对话</button>
+        </header>
+        <section class="activity-browser" aria-label="选取对话">
+          <nav id="activityFilters" aria-label="筛选动态">
+            <button type="button" data-scope="all">全部</button>
+            <button type="button" data-scope="attention">需关注</button>
+            <button type="button" data-scope="unread">未读</button>
+            <button type="button" data-scope="running">进行中</button>
+          </nav>
+          <input id="activityQuery" type="search" placeholder="筛选标题、项目、设备或模型" aria-label="筛选已加载的对话">
+          <div id="agentActivityList"></div>
+          <div class="activity-actions">
+            <span id="activitySelection" aria-live="polite">勾选 2 至 6 段对话并排比较</span>
+            <button id="activityClear" type="button" class="ghost" hidden>清空</button>
+            <button id="activityCompare" type="button" class="primary" disabled>并排比较 →</button>
+          </div>
+        </section>
+        <section class="activity-preview" aria-label="对话预览">
+          <button type="button" id="activityReturn" class="ghost">← 返回列表</button>
+          <div id="activityPreview"></div>
+        </section>
+      </div>
+    </dialog>
     <dialog id="conversationDetails" class="conversation-details" aria-labelledby="conversationDetailsTitle">
       <div class="conversation-details-head"><strong id="conversationDetailsTitle">会话详情</strong><button id="conversationDetailsClose" class="chat-icon-button" type="button" aria-label="收起会话详情" title="收起会话详情"><svg viewBox="0 0 20 20" aria-hidden="true"><path d="m8 5 5 5-5 5"></path></svg></button></div>
       <div class="conversation-details-body">
@@ -357,7 +414,6 @@
         <label class="toggle"><input id="conversationAutomaticRecovery" type="checkbox" checked disabled><span></span>自动处理不兼容上下文并重试</label>
         <p id="conversationAutomaticRecoveryStatus" class="muted" role="status"></p>
       </section>
-      <dl id="conversationDetailsFacts" class="navigation-facts"></dl>
       <section class="conversation-token-usage" aria-label="会话 Token 用量">
         <h4>Token 用量</h4>
         <dl id="conversationTokenUsageFacts" class="navigation-facts"></dl>
@@ -372,6 +428,7 @@
           <a id="conversationCostPricing" href="https://developers.openai.com/api/docs/pricing" target="_blank" rel="noreferrer">Standard 公开价</a>
         </div>
       </section>
+      <dl id="conversationDetailsFacts" class="navigation-facts"></dl>
       <p id="conversationDetailsStatus" class="muted" role="status"></p>
       </div>
     </dialog>

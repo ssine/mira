@@ -77,11 +77,13 @@ try {
   page.on("pageerror", error => errors.push(error.message)); page.setDefaultTimeout(12_000);
   await page.goto(origin); await page.locator("#password").fill(process.env.MIRA_TEST_ADMIN_PASSWORD ?? "mira-local-admin-password");
   await page.locator("#loginForm button[type=submit]").click(); await page.locator("#dashboardView:not(.hidden)").waitFor();
-  await page.locator("#globalAccounts").click();
-  await page.locator(".codex-account-row").filter({ hasText: "Official" }).click();
+  await page.locator("#nodeGrid .node-account").first().waitFor();
+  assert.equal(await page.locator("#boundAccountCount").textContent(), "2");
+  await page.locator("#nodeGrid .node-account").filter({ hasText: "Official" }).click();
   const dialog = page.locator("#codexAccountDialog");
   assert.equal(await dialog.locator('[name="plaintextContext"]').isChecked(), false, "official OpenAI account defaults to plaintextContext=false");
   await dialog.locator("[data-account-close]").click();
+  await page.locator("#globalAccounts").click();
   await page.locator(".codex-account-row").filter({ hasText: "Provider" }).click();
   assert.equal(await dialog.locator('[name="plaintextContext"]').isChecked(), true, "custom provider defaults to plaintextContext=true");
   assert.equal(await dialog.locator("[data-account-login]").isVisible(), false);

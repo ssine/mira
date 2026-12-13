@@ -225,10 +225,10 @@ async function startBatchFixture() {
             );
           } else {
             s.events.push(
-              { seq: baseSeq + 1, turnId, payload: { kind: "user", text: parsed.text } },
-              { seq: baseSeq + 2, turnId, payload: { kind: "acp", update: { sessionUpdate: "tool_call", toolCallId: `tc-${turnId}`, title: "read_file", status: "completed", rawInput: { Path: "/work/README.md" } } } },
-              { seq: baseSeq + 3, turnId, payload: { kind: "acp", update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text: `Antigravity 回复（${parsed.model || "gemini-4-neon"}）：${parsed.text}` } } } },
-              { seq: baseSeq + 4, turnId, payload: { kind: "turn_completed", stopReason: "end_turn" } },
+              { seq: baseSeq + 1, turnId, payload: { type: "user", text: parsed.text } },
+              { seq: baseSeq + 2, turnId, payload: { type: "update", update: { sessionUpdate: "tool_call", toolCallId: `tc-${turnId}`, title: "read_file", status: "completed", rawInput: { Path: "/work/README.md" } } } },
+              { seq: baseSeq + 3, turnId, payload: { type: "update", update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text: `Antigravity 回复（${parsed.model || "gemini-4-neon"}）：${parsed.text}` } } } },
+              { seq: baseSeq + 4, turnId, payload: { type: "result", result: { stopReason: "end_turn" } } },
             );
           }
           s.summary.itemCount = s.events.length;
@@ -363,8 +363,16 @@ try {
   await page.keyboard.press("Alt+n");
   await page.locator("#conversationMultiSend:not(.hidden)").waitFor();
   await page.locator("#conversationInput").fill("比较三个引擎的并发策略");
-  await page.locator("#conversationMultiSend").click();
+  await page.locator("#newEnvironment").click();
+  await page.locator("#newEnvironmentPicker input").fill("Max");
+  const binding = page.locator("#newEnvironmentChoices button");
+  assert.equal(await binding.count(), 1);
+  await binding.click();
+  assert.match(await page.locator("#newAccount").innerText(), /Claude Max/);
+  assert.equal(await page.locator("#conversationInput").inputValue(), "比较三个引擎的并发策略");
+  await page.locator("#newMultiple").click();
   await page.locator("#multiSendTray:not([hidden])").waitFor();
+  assert.equal(await page.locator("#newMultiple").getAttribute("aria-pressed"), "true");
   assert.equal(await page.locator("#conversationInput").inputValue(), "比较三个引擎的并发策略", "toggling multi-send preserves typed draft");
   assert.equal(await page.locator(".multi-target-row").count(), 3, "defaults to 3 distinct engines");
 
@@ -381,6 +389,9 @@ try {
   assert.equal(await page.locator(".compare-column").count(), 3);
   assert.equal(new URL(page.url()).searchParams.get("compare"), "1");
   await page.locator(".compare-column .trace-card.assistant").nth(2).waitFor({ timeout: 10_000 });
+
+  assert.equal(await page.locator(".compare-question").count(), 1, "the common user question appears only once");
+  assert.equal(await page.locator(".compare-column .trace-card.user").count(), 0);
 
   // 5. Filter toggle (仅看结论 hides tool groups; 完整过程 shows them).
   assert.equal(await page.locator(".compare-column .tool-group").count(), 3);
@@ -418,6 +429,36 @@ try {
   await page.reload();
   await page.locator(".compare-column").nth(2).waitFor({ timeout: 15_000 });
   assert.equal(await page.locator(".compare-column").count(), 3);
+
+  // Compare independent conversations without changing their original persisted batch.
+  await page.locator("#agentActivityToggle").click();
+  const picks = page.locator(".activity-check:enabled");
+  await picks.nth(0).check();
+  await picks.nth(1).check();
+  await page.locator("#activityCompare").click();
+  await page.locator(".batch-bar-label").filter({ hasText: "自由对比" }).waitFor();
+  await page.locator(".compare-column .trace-card.assistant").nth(1).waitFor();
+  assert.equal(await page.locator(".compare-column").count(), 2);
+  const recipients = () => page.locator(".compare-target-check input").evaluateAll(inputs => inputs.map(input => input.checked));
+  assert.deepEqual(await recipients(), [true, false]);
+  await page.locator("#conversationInput").fill("Check the difference");
+  await page.getByRole("button", { name: "引用其他回答" }).nth(1).click();
+  const quoted = await page.locator("#conversationInput").inputValue();
+  assert.match(quoted, /^Check the difference\n\n\[1 · .*\]\n> /);
+  assert.deepEqual(await recipients(), [false, true]);
+  await page.waitForFunction(() => document.querySelector("#conversationDraftStatus").getAttribute("aria-busy") === "false");
+  assert.equal(new URL(page.url()).searchParams.get("peers")?.split(",").length, 2);
+  await page.reload();
+  await page.locator(".compare-column").nth(1).waitFor();
+  await page.waitForFunction(text => document.querySelector("#conversationInput").value === text, quoted);
+  assert.deepEqual(await recipients(), [false, true]);
+  const afterQuote = await (await fetch(`${fixture.origin}/__test/state`)).json();
+  assert.equal(afterQuote.batches.length, stateAfterFollowup.batches.length);
+  assert.equal(afterQuote.followupCalls.length, 2, "quoting never sends");
+  await page.locator(".compare-col-btn.primary-link").first().click();
+  await page.locator("#conversationInput:enabled").waitFor();
+  assert.equal(await page.locator("#conversationInput").inputValue(), "", "ordinary drafts remain independent");
+  assert.equal(await page.locator(".batch-sibling-pill").count(), 3);
 
   // 9. Partial failure + inline retry in Compare View!
   await fetch(`${fixture.origin}/__test/fail-agy`, { method: "POST", body: JSON.stringify({ fail: true }) });

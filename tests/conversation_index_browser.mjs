@@ -262,6 +262,9 @@ try {
 
   // Search replaces the list and jumps to the matching message.
   const search = page.locator("#agentThreadSearch");
+  assert.equal(await search.isVisible(), false);
+  await page.locator("#agentSearchToggle").click();
+  assert.equal(await search.isVisible(), true);
   await search.fill("needle");
   const results = page.locator("#agentSearchResults");
   await results.locator(".search-result").first().waitFor();

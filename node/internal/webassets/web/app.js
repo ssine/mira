@@ -18,6 +18,7 @@ import { ComposerDrafts } from "/composer-drafts.js";
 import { ClientCache } from "/client-cache.js";
 import { ViewportRenderer } from "/viewport-renderer.js";
 import { MessageRail, NavigationMenu, revealCard } from "/conversation-nav.js";
+import { ActivityView, activityGroup } from "/conversation-activity.js";
 import { ConversationTimeline } from "/conversation-timeline.js";
 import { ConversationSearch } from "/conversation-search.js";
 import { NewConversationSuggestions, directoryName } from "/new-conversation.js";
@@ -37,7 +38,7 @@ import { collectCodexTranscript, collectImages, embedDiagrams, exportedImages, e
 import { invalidateModelCatalog, readModelCatalog } from "/thread-model.js";
 import { buildThreadTree, splitProjectThreads } from "/thread-list.js";
 import { ThreadPager, mergeThreadPages } from "/thread-pages.js";
-import { ConversationBatches, groupAdjacentBatchEntries } from "/conversation-batches.js";
+import { ConversationBatches, groupAdjacentBatchEntries, listNodeAccountChoices } from "/conversation-batches.js";
 
 const $ = (selector) => document.querySelector(selector);
 const composerDrafts = new ComposerDrafts();
@@ -86,9 +87,14 @@ function writeBrowserRoute(view, threadId = null, { replace = false, compare = f
   url.searchParams.delete("claude");
   url.searchParams.delete("view");
   url.searchParams.delete("compare");
+  url.searchParams.delete("peers");
+  url.searchParams.delete("activity");
   if (view === "agent" && threadId) {
     url.searchParams.set("thread", threadId);
-    if (compare) url.searchParams.set("compare", "1");
+    if (compare) {
+      url.searchParams.set("compare", "1");
+      if (conversationBatches.selectionRoute) url.searchParams.set("peers", conversationBatches.selectionRoute);
+    }
   } else if (view !== "nodes") url.searchParams.set("view", view);
   if (url.href === window.location.href) return;
   browserRouteEpoch++;
@@ -101,6 +107,7 @@ async function restoreBrowserRoute() {
   const url = new URL(window.location.href);
   const threadId = url.searchParams.get("thread") || url.searchParams.get("claude");
   const wantCompare = url.searchParams.get("compare") === "1";
+  const activity = url.searchParams.get("activity") === "1";
   const view = threadId || url.searchParams.get("view") === "claude" ? "agent" : url.searchParams.get("view");
   rememberAppRoute();
   if (agent.sendPromise) {
@@ -126,8 +133,11 @@ async function restoreBrowserRoute() {
         setConversationNotice("会话链接中的 ID 无效。", "error");
         return;
       }
+      conversationBatches.exitCompare({ updateRoute: false });
       await resumeAgentThread(threadId, { updateRoute: false });
-      if (wantCompare && epoch === browserRouteEpoch) {
+      if (wantCompare && epoch === browserRouteEpoch && url.searchParams.has("peers")) {
+        await conversationBatches.restoreSelection(threadId, url.searchParams.get("peers"));
+      } else if (wantCompare && epoch === browserRouteEpoch) {
         const batchId = await conversationBatches.ensureForThread(threadId);
         if (batchId && epoch === browserRouteEpoch) await conversationBatches.enterCompare(batchId, { focusThreadId: threadId, updateRoute: false });
       }
@@ -136,6 +146,10 @@ async function restoreBrowserRoute() {
       try { project = await composerDrafts.read("personal:new-project"); } catch { /* The composer reports storage failures. */ }
       if (epoch !== browserRouteEpoch) return;
       newAgentThread({ updateRoute: false, project });
+    }
+    if (activity && epoch === browserRouteEpoch) {
+      await list.catch(() => {});
+      if (epoch === browserRouteEpoch) activityView.open();
     }
   } else if (view === "runtime") {
     conversationBatches.exitCompare({ updateRoute: false });
@@ -167,13 +181,28 @@ function terminalTheme() {
 
 function syncThemeControl() {
   const dark = document.documentElement.dataset.theme === "dark";
-  document.querySelector('meta[name="theme-color"]').content = dark ? "#1f2226" : "#ffffff";
+  document.querySelector('meta[name="theme-color"]').content = dark ? "#211a2d" : "#fcfdfd";
   const button = $("#themeToggle");
   button.setAttribute("aria-label", `切换到${dark ? "浅色" : "深色"}主题`);
   button.querySelector(".topbar-action-label").textContent = dark ? "浅色" : "深色";
   const agentButton = $("#agentThemeToggle");
-  if (agentButton) agentButton.setAttribute("aria-label", `切换到${dark ? "浅色" : "深色"}主题`);
+  if (agentButton) {
+    agentButton.textContent = dark ? "切换到纸白" : "切换到暮光";
+    agentButton.setAttribute("aria-label", `切换到${dark ? "浅色（纸白）" : "深色（暮光）"}主题`);
+  }
   if (workspace.terminal) workspace.terminal.options.theme = terminalTheme();
+}
+
+function bindReadingPreference(id, key, enabled, disabled, onChange) {
+  const button = $(id), root = document.documentElement;
+  const selected = () => root.dataset[key] === enabled;
+  button.setAttribute("aria-checked", String(selected()));
+  button.addEventListener("click", () => {
+    root.dataset[key] = selected() ? disabled : enabled;
+    try { localStorage.setItem(`mira.${key}`, root.dataset[key]); } catch { /* optional preference */ }
+    button.setAttribute("aria-checked", String(selected()));
+    onChange?.(selected());
+  });
 }
 
 function toggleTheme() {
@@ -336,21 +365,31 @@ const transcriptPageSize = 60;
 const accountSidebar = new AccountSidebar($("#agentAccount"));
 const messageRail = new MessageRail({ rail: $("#conversationRail"), scroller: $("#conversationScroll"),
   resolveCard: (key, materialize) => transcriptCardForKey(key, materialize), readingOffset: () => readingOffset() });
+function readTimeline({ threadId, engine }, cursor, signal) {
+  const thread = agent.threads.find(item => item.threadId === threadId);
+  const query = cursor ? `cursor=${encodeURIComponent(cursor)}` : "";
+  return api(isNativeEngine(engine)
+    ? `/v1/${engine}/sessions/${encodeURIComponent(thread?.sessionId || threadId)}/timeline${query ? `?${query}` : ""}`
+    : `/v1/codex/threads/${encodeURIComponent(threadId)}/timeline?storeId=personal${query ? `&${query}` : ""}`, { signal });
+}
+
+function openReadingThread(threadId, seq = null, role = null) {
+  if (agent.sendPromise || agent.forkPromise || agent.threadActionPromise) return;
+  conversationBatches.exitCompare({ updateRoute: agent.threadId === threadId });
+  closeAgentThreadDrawerIfOverlaid();
+  return openConversationAt(threadId, seq, role);
+}
+
 const conversationTimeline = new ConversationTimeline({
   root: $("#conversationTimeline"),
   onPinnedChange: pinned => { conversationNavigation?.reflectPinned(pinned); reflectTimelineButton(pinned); },
   // Focus whichever header control is shown on this screen.
   returnFocus: () => ($("#conversationTimelineToggle").offsetParent ? $("#conversationTimelineToggle") : $("#conversationNavToggle")).focus(),
-  // With a cursor from the previous response, only what changed since.
-  load: (threadId, cursor) => {
-    const thread = agent.threads.find(item => item.threadId === threadId);
-    const query = cursor ? `cursor=${encodeURIComponent(cursor)}` : "";
-    return isNativeEngine(engineOf(threadId))
-      ? api(`/v1/${engineOf(threadId)}/sessions/${encodeURIComponent(thread?.sessionId || threadId)}/timeline${query ? `?${query}` : ""}`)
-      : api(`/v1/codex/threads/${encodeURIComponent(threadId)}/timeline?storeId=personal${query ? `&${query}` : ""}`);
-  },
-  onJump: (threadId, seq, role) => void openConversationAt(threadId, seq, role),
-  onOpenThread: threadId => void openConversationAt(threadId, null, null),
+  load: (threadId, cursor) => conversationBatches.comparing
+    ? conversationBatches.loadTimeline(cursor, readTimeline)
+    : readTimeline({ threadId, engine: engineOf(threadId) }, cursor),
+  onJump: (threadId, seq, role) => void openReadingThread(threadId, seq, role),
+  onOpenThread: threadId => void openReadingThread(threadId),
 });
 const conversationNavigation = new NavigationMenu({
   toggle: $("#conversationNavToggle"), menu: $("#conversationNavMenu"), rail: messageRail, timeline: conversationTimeline,
@@ -366,7 +405,7 @@ function reflectTimelineButton(pinned) {
 $("#conversationTimelineToggle").addEventListener("click", () => conversationTimeline.setPinned(!conversationTimeline.pinned));
 reflectTimelineButton(conversationTimeline.pinned);
 const conversationSearch = new ConversationSearch({
-  input: $("#agentThreadSearch"), results: $("#agentSearchResults"), list: $("#agentThreadList"), api,
+  input: $("#agentThreadSearch"), results: $("#agentSearchResults"), list: $("#agentThreadList"), api, onRender: scheduleSidebarCosts,
   onOpen: ({ threadId, itemSeq, role }) => {
     closeAgentThreadDrawerIfOverlaid();
     void openConversationAt(threadId, itemSeq, role);
@@ -376,6 +415,7 @@ const conversationSearch = new ConversationSearch({
 const newConversationSuggestions = new NewConversationSuggestions({
   root: $("#newConversationSuggest"), api, context: newConversationContext,
   onPick: retargetNewConversation, onContinue: hit => void continueFromSuggestion(hit),
+  onRecent: id => void openReadingThread(id),
 });
 const conversationBatches = new ConversationBatches({
   api,
@@ -405,7 +445,30 @@ const conversationBatches = new ConversationBatches({
   interruptCodexThread: interruptThread,
   renderMarkdown: source => DOMPurify.sanitize(marked.parse(String(source ?? ""))),
   onOpenThread: threadId => resumeAgentThread(threadId),
+  onQuote: text => {
+    const input = $("#conversationInput");
+    if (agent.sendPromise || composerDraftLoading || !composerDraftKey) { toast("请等草稿加载完成"); return false; }
+    input.value += (input.value ? "\n\n" : "") + text + "\n\n";
+    agent.composerValue = input.value;
+    resizeConversationInput();
+    // Selecting the recipient saves the quote and its destination together.
+    input.focus();
+    input.setSelectionRange(input.value.length, input.value.length);
+    return true;
+  },
+  onTimelineChange: () => {
+    conversationTimeline.setRunning(conversationBatches.anyRunning());
+    conversationTimeline.notify();
+  },
   onCompareChange: (active, focusThreadId, { updateRoute = false } = {}) => {
+    if (active) {
+      void selectComposerDraft(`personal:compare:${conversationBatches.selectionRoute || conversationBatches.compareBatchId}`);
+    } else if (agent.threadId) {
+      void selectComposerDraft(`personal:thread:${agent.threadId}`);
+    }
+    conversationTimeline.select(null);
+    conversationTimeline.select(active ? focusThreadId : agent.threadId);
+    conversationTimeline.setRunning(active ? conversationBatches.anyRunning() : agent.activeTurns.has(agent.threadId));
     if (updateRoute && (focusThreadId || agent.threadId)) {
       writeBrowserRoute("agent", focusThreadId || agent.threadId, { replace: false, compare: active });
     }
@@ -413,6 +476,7 @@ const conversationBatches = new ConversationBatches({
     renderThreadStates();
   },
   onMultiModeChange: () => {
+    if (conversationBatches.comparing) saveComposerDraft();
     syncConversationSendUi();
   },
   onRenderThreads: () => {
@@ -428,13 +492,12 @@ const conversationBatches = new ConversationBatches({
       void regenerateThreadTitle(summary.threadId, { automatic: true, firstMessage });
     }
   },
-  onMarkRead: threadId => {
+  onMarkRead: (threadId, generation, itemCount) => {
     const read = agent.readStates.get(threadId);
-    if (!read || !(read.latestItemSeq > read.readItemCount)) return;
+    if (!read || !(read.latestItemSeq > read.readItemCount) || !(itemCount > read.readItemCount) ||
+        read.generation !== generation || !Number.isSafeInteger(itemCount)) return;
     const thread = agent.threads.find(t => t.threadId === threadId);
-    const generation = isNativeEngine(thread?.engine) ? 1 : (thread?.generation ?? read.generation ?? 1);
-    const itemCount = thread?.itemCount ?? read.latestItemSeq ?? 0;
-    if (!(itemCount > 0)) return;
+    if (!thread) return;
     const url = isNativeEngine(thread?.engine)
       ? `/v1/${thread.engine}/sessions/${encodeURIComponent(thread.sessionId || threadId)}/read`
       : `/v1/codex/threads/${encodeURIComponent(threadId)}/read?storeId=personal`;
@@ -442,7 +505,7 @@ const conversationBatches = new ConversationBatches({
       .then(saved => { acceptThreadReadState(threadId, saved); renderThreadStates(); })
       .catch(() => {});
   },
-  onAfterBatchSend: async ({ primaryThreadId }) => {
+  onAfterBatchSend: async ({ batchId, primaryThreadId }) => {
     agent.threadId = primaryThreadId;
     agent.draftProject = null;
     const primary = agent.threads.find(t => t.threadId === primaryThreadId);
@@ -452,7 +515,7 @@ const conversationBatches = new ConversationBatches({
       setConversationMeta(primary.cwd, primary.model);
     }
     composerDraftRemoveKey = composerDraftKey;
-    composerDraftKey = `personal:thread:${primaryThreadId}`;
+    composerDraftKey = `personal:compare:${batchId}`;
     saveComposerDraft();
     renderAgentThreads();
     void loadAgentThreads().catch(() => {});
@@ -985,8 +1048,7 @@ $("#claudeReconcile").addEventListener("click", async () => {
 
 function engineOf(threadId) { return agent.threads.find(t => t.threadId === threadId)?.engine || "codex"; }
 function conversationEngine() { return agent.threadId ? engineOf(agent.threadId) : selectedAccountNode()?.engine || "codex"; }
-async function readConversation(threadId, { includeCost = false, ...options } = {}) {
-  const engine = engineOf(threadId);
+async function readConversation(threadId, { includeCost = false, engine = engineOf(threadId), ...options } = {}) {
   if (isNativeEngine(engine)) return api(`${conversationPath(engine)}/${encodeURIComponent(threadId)}`, options);
   for (const candidate of ["codex", "claude", "antigravity"]) {
     const query = candidate === "codex" ? `?storeId=personal${includeCost ? "&includeCost=1" : ""}` : "";
@@ -1373,8 +1435,60 @@ function acceptThreadActivity(thread, checkedAt = Date.now()) {
   }
 }
 
+// The tree can be paginated. Never imply that these are server-wide counts.
+function activityEntry(thread) {
+  const id = thread.threadId;
+  const read = agent.readStates.get(id);
+  const unread = Boolean(read && read.latestItemSeq > read.readItemCount);
+  const { state, turnId } = threadActivity(id);
+  const trace = agent.transcriptThreadId === id ? agent.transcriptItems : conversationBatches.comparing && conversationBatches.compareColumns.get(id)?.items;
+  const question = state === "running" && isNativeEngine(thread.engine) && trace
+    ? trace.findLast(item => item.turnId === turnId && item.questionState === "pending")?.body : "";
+  return { unread, question, group: activityGroup(state, unread, question) };
+}
+
+const activityView = new ActivityView({
+  root: $("#agentActivityDetails"), toggle: $("#agentActivityToggle"),
+  getRows: () => agent.threads.filter(thread => !thread.archived).map(thread => {
+    const project = projectForThread(thread), node = dashboardNodes.get(project.nodeId);
+    return { id: thread.threadId, engine: thread.engine || "codex", title: thread.title || "未命名对话",
+      project: directoryName(project.cwd), machine: node ? nodeUserName(node) : "", model: thread.model,
+      time: Date.parse(thread.updatedAt) || 0, when: thread.updatedAt ? threadTimestamp(thread.updatedAt) : "",
+      revision: [thread.generation, thread.itemCount], child: Boolean(thread.subpath), ...activityEntry(thread) };
+  }),
+  // Preview text lives inside a jump button. No links or external resources.
+  formatReply: text => DOMPurify.sanitize(marked.parseInline(text), {
+    ALLOWED_TAGS: ["strong", "em", "del", "code"], ALLOWED_ATTR: [], RETURN_DOM_FRAGMENT: true,
+  }),
+  load: (row, signal) => readTimeline({ threadId: row.id, engine: row.engine }, null, signal),
+  openThread: openReadingThread, newThread: () => openNewConversation(),
+  compare: async members => {
+    if (agent.sendPromise || agent.forkPromise || agent.threadActionPromise) { toast("请等当前操作完成"); return; }
+    closeAgentThreadDrawerIfOverlaid();
+    conversationBatches.exitCompare({ updateRoute: false });
+    const first = members[0].threadId;
+    if (agent.threadId !== first) await resumeAgentThread(first, { updateRoute: false });
+    if (agent.threadId === first) await conversationBatches.enterSelection(members);
+  },
+});
+function renderActivityOverview(threads) {
+  let attention = 0, running = 0, unread = 0;
+  for (const thread of threads) {
+    if (thread.archived) continue;
+    const entry = activityEntry(thread);
+    if (["failed", "waiting", "unknown"].includes(entry.group)) attention++;
+    if (entry.group === "running") running++;
+    if (entry.unread) unread++;
+  }
+  const summary = [attention && `${attention} 需关注`, running && `${running} 进行中`, unread && `${unread} 未读`].filter(Boolean).join("  ·  ");
+  const label = $("#activityCounts");
+  if (label.textContent !== (summary || "并排比较")) label.textContent = summary || "并排比较";
+  activityView.render();
+}
+
 function renderThreadStates() {
   const threadsById = new Map(agent.threads.map(thread => [thread.threadId, thread]));
+  renderActivityOverview(threadsById.values());
   for (const label of $("#agentThreadList").querySelectorAll("[data-thread-activity]")) {
     const id = label.dataset.threadActivity;
     const activity = threadActivity(id);
@@ -1392,6 +1506,7 @@ function renderThreadStates() {
     label.textContent = stateLabel || label.dataset.recency || "";
     label.dataset.state = activity.state;
     label.title = stateLabel ? activity.state === "idle" ? stateLabel : activityLabel(activity, id) : label.dataset.recency || "";
+    if (document.documentElement.dataset.usage !== "show") continue;
     const { usage, summary } = threadTokenDisplay(id, threadsById.get(id));
     const usageLabel = row.querySelector("[data-thread-token-usage]");
     if (usageLabel) {
@@ -1438,7 +1553,7 @@ function rememberThreadCost(thread) {
   const previous = agent.costEstimates.get(thread.threadId);
   if (previous && (previous.generation > thread.generation || previous.generation === thread.generation && previous.itemCount > thread.itemCount)) return;
   agent.costEstimates.set(thread.threadId, { estimate: thread.costEstimate ?? {amount:null,status:"unavailable"}, generation: thread.generation, itemCount: thread.itemCount,
-    tokenUsageSummary: thread.tokenUsageSummary,
+    tokenUsageSummary: thread.tokenUsageSummary, tokenUsage: thread.tokenUsage,
     key: JSON.stringify([thread.threadId, thread.generation, thread.itemCount, thread.tokenUsage]), at: Date.now() });
   while (agent.costEstimates.size > 1000) agent.costEstimates.delete(agent.costEstimates.keys().next().value);
   clientCache.writeSnapshot("costs", [...agent.costEstimates].slice(-300));
@@ -1451,32 +1566,68 @@ function scheduleSidebarCosts() {
   agent.costFrame = requestAnimationFrame(() => { agent.costFrame = null; loadVisibleSidebarCosts(); });
 }
 
+function paintSearchUsage(row, cached, retrying) {
+  const label = row.querySelector(".search-result-usage");
+  if (!cached) {
+    label.textContent = retrying ? "用量暂不可用" : "读取用量…";
+    label.title = "";
+    return;
+  }
+  const summary = cached.tokenUsageSummary;
+  const snapshot = agent.tokenUsages.get(row.dataset.searchThread);
+  const thread = agent.threads.find(item => item.threadId === row.dataset.searchThread);
+  const requiresSummary = thread?.hasSubagents || thread?.forkedFromId;
+  const usage = summary?.total ?? (requiresSummary ? null : snapshot?.usage ?? cached.tokenUsage);
+  const { estimate } = cached;
+  label.textContent = `${compactTokenUsage(usage) || "Token 未提供"} · ${estimate.amount == null ? "费用未知" : compactCost(estimate)}`;
+  label.title = `${tokenUsageTitle(usage, summary)}\n${estimate.status === "partial" ? "部分费用" : "估算费用"} ${formatEstimatedCost(estimate.amount)}`;
+}
+
 function loadVisibleSidebarCosts() {
   if (!agentThreadDrawerOpen || document.hidden || document.body.dataset.view !== "agentView") return;
-  const bounds = $("#agentThreadList").getBoundingClientRect();
-  for (const row of $("#agentThreadList").querySelectorAll("[data-thread-row]")) {
-    if (agent.costRequests.size >= 2) break;
-    const id = row.dataset.threadRow, usage = agent.tokenUsages.get(id);
-    const cached = agent.costEstimates.get(id);
-    // An estimate for the same usage snapshot stays valid; descendant usage can
-    // still advance under a fixed parent history, so recheck those slowly.
-    const age = Date.now() - (cached?.at ?? 0);
-    if (!usage || cached && (cached.key === conversationCostKey(id) ? age < costRecheckMs : cached.generation === usage.generation && age < 30_000) ||
-        agent.costRequests.has(id) || agent.costRetryAfter.get(id) > Date.now()) continue;
+  const searching = !$("#agentSearchResults").hidden;
+  if (!searching && document.documentElement.dataset.usage !== "show") return;
+  const root = searching ? $("#agentSearchResults") : $("#agentThreadList");
+  const bounds = root.getBoundingClientRect();
+  for (const row of root.querySelectorAll(searching ? ".search-result-title" : "[data-thread-row]")) {
+    if (!searching && agent.costRequests.size >= 2) break;
     if (row.closest("details:not([open])")) continue;
     const rect = row.getBoundingClientRect();
     if (!rect.height || rect.bottom <= bounds.top || rect.top >= bounds.bottom) continue;
-    const job = readConversation(id, { includeCost: true, signal: AbortSignal.timeout(15_000) });
+    const id = row.dataset.searchThread ?? row.dataset.threadRow, usage = agent.tokenUsages.get(id);
+    const cached = agent.costEstimates.get(id), retrying = agent.costRetryAfter.get(id) > Date.now();
+    // Search also includes archived conversations and children outside the loaded pages.
+    const matches = cached && (!usage || cached.key === conversationCostKey(id));
+    if (searching) paintSearchUsage(row, matches ? cached : null, retrying);
+    const age = Date.now() - (cached?.at ?? 0);
+    if (agent.costRequests.size >= 2 || (!searching && !usage) || agent.costRequests.has(id) || retrying ||
+        (matches ? age < costRecheckMs : !searching && cached?.generation === usage?.generation && age < 30_000)) continue;
+    const checkedAt = Date.now();
+    const job = readConversation(id, { includeCost: true, engine: row.dataset.searchEngine, signal: AbortSignal.timeout(15_000) });
     agent.costRequests.set(id, job);
     void job.then(thread => {
       // Reject stale generations; a newer token snapshot can briefly lead history.
       const current = agent.tokenUsages.get(id);
-      if (current && (current.generation > thread.generation || current.generation === thread.generation && current.itemCount > thread.itemCount)) return;
+      if (thread.threadId !== id || current && (current.generation > thread.generation ||
+          current.generation === thread.generation && current.itemCount > thread.itemCount)) {
+        throw new Error("会话统计尚未同步");
+      }
+      acceptThreadTokenUsage(thread, checkedAt);
       rememberThreadCost(thread);
+      // A later poll can win the race even at the same history position.
+      // Apply the normal backoff instead of issuing a request each frame.
+      if (agent.tokenUsages.has(id) && agent.costEstimates.get(id)?.key !== conversationCostKey(id)) {
+        throw new Error("会话用量已更新");
+      }
+      agent.costRetryAfter.delete(id);
     }).catch(() => {
       agent.costRetryAfter.set(id, Date.now() + 30_000);
       while (agent.costRetryAfter.size > 1000) agent.costRetryAfter.delete(agent.costRetryAfter.keys().next().value);
-    }).finally(() => { agent.costRequests.delete(id); renderThreadStates(); });
+    }).finally(() => {
+      agent.costRequests.delete(id);
+      if ($("#agentSearchResults").hidden) renderThreadStates();
+      else scheduleSidebarCosts();
+    });
   }
 }
 
@@ -1493,7 +1644,7 @@ function acceptThreadReadState(threadId, state) {
 }
 
 function visibleReadPosition() {
-  if (document.hidden || !document.hasFocus() || document.body.dataset.view !== "agentView" ||
+  if (document.hidden || !document.hasFocus() || document.body.dataset.view !== "agentView" || conversationBatches.comparing ||
       (!agentSidebarDocked && agentThreadDrawerOpen) ||
       agent.transcriptGap || agent.transcriptLoadingOlder || agent.transcriptThreadId !== agent.threadId) return null;
   const generation = agent.transcriptGeneration, itemCount = agent.transcriptActivityCount;
@@ -1702,6 +1853,8 @@ function show(view) {
   if (view !== "agentView") clearTimeout(claudePollTimer);
   closeSidebarPopovers();
   if (view !== "agentView") $("#conversationDetails").close();
+  if ($("#agentActivityDetails").open) $("#agentActivityDetails").close();
+  if ($("#newEnvironmentPicker").open) $("#newEnvironmentPicker").close();
   for (const id of ["loginView", "setupView", "connectionView", "dashboardView", "workspaceView", "agentView", "runtimeView"]) {
     $("#" + id).classList.toggle("hidden", id !== view);
   }
@@ -2031,7 +2184,13 @@ function renderEnrollments(items) {
 }
 
 
+function accountsOnNode(node) {
+  return [...(node.codexAccounts ?? []), ...(node.claudeAccounts ?? []), ...(node.antigravityAccounts ?? [])].filter(a => !a.deletedAt);
+}
+
 function renderNodes(nodes) {
+  $("#boundAccountCount").textContent = nodes.reduce((sum, node) =>
+    sum + (node.approvalStatus === "approved" ? accountsOnNode(node).length : 0), 0);
   const grid = clear($("#nodeGrid"));
   if (!nodes.length) {
     grid.append(element("div", "empty", "还没有已知设备。启动 mira node-worker 来提交第一台设备。"));
@@ -2060,6 +2219,8 @@ function renderNodes(nodes) {
       userMetadata.append(element("span", "node-label", `${key}=${value}`));
     }
 
+    const accounts = accountsOnNode(node);
+    const bindings = element("div", "node-accounts");
     const actions = element("div", "node-actions");
     actions.append(actionButton("编辑名称与标签", "metadata", node.nodeId, "secondary"));
     if (node.approvalStatus === "approved") {
@@ -2068,12 +2229,20 @@ function renderNodes(nodes) {
         const refreshModels = actionButton("刷新模型", "refresh-models", node.nodeId, "secondary");
         refreshModels.disabled = node.status !== "online";
         refreshModels.title = node.status === "online" ? "刷新此节点的 Codex 模型目录" : "节点离线，无法刷新模型";
-        const accountCount = [...(node.codexAccounts ?? []), ...(node.claudeAccounts ?? []), ...(node.antigravityAccounts ?? [])].filter(a => !a.deletedAt).length;
-        actions.append(refreshModels, actionButton(`账号 (${node.codexAccounts ? accountCount : 1})`, "accounts", node.nodeId, "secondary"));
+        actions.append(refreshModels);
+      }
+      if (node.capabilities?.appServer || node.capabilities?.claudeAccountsV1 || node.capabilities?.antigravityRuntimeV1) {
+        for (const account of accounts) {
+          const button = element("button", "node-account", `${engineLabel(account.engine)} · ${account.name}`);
+          button.type = "button";
+          button.addEventListener("click", () => codexAccounts.edit(node, account));
+          bindings.append(button);
+        }
+        actions.append(actionButton("管理账号", "accounts", node.nodeId, "secondary"));
       }
       actions.append(actionButton("撤销设备", "revoke", node.nodeId, "danger"));
     }
-    card.append(top, metadata, capabilities, userMetadata, actions);
+    card.append(top, metadata, bindings, capabilities, userMetadata, actions);
     grid.append(card);
   }
 }
@@ -3235,8 +3404,16 @@ function setConversationNotice(message = "", kind = "") {
   notice.className = `workspace-notice${message ? "" : " hidden"}${kind ? ` ${kind}` : ""}`;
 }
 
+// Animate the viewport once per selection. Streaming and pagination leave it in place.
+function animateConversationEntry() {
+  if (document.documentElement.dataset.motion === "reduced" || matchMedia("(prefers-reduced-motion: reduce)").matches) return;
+  traceScroller().animate([{ opacity: .45, translate: "18px 0" }, { opacity: 1, translate: "0 0" }],
+    { duration: 300, easing: "cubic-bezier(.1,.9,.2,1)" });
+}
+
 function setConversationTitle(title) {
   $("#conversationTitle").textContent = title;
+  $("#conversationTitle").title = title;
   if (document.body.dataset.view === "agentView") document.title = `${title} · Mira`;
 }
 
@@ -3489,7 +3666,7 @@ function syncActiveTurnUi() {
   $("#conversationNavToggle").classList.toggle("hidden", !agent.threadId);
   $("#conversationTimelineToggle").classList.toggle("hidden", !agent.threadId);
   // An expanded timeline follows a running conversation and settles once more.
-  const running = !!agent.threadId && agent.activeTurns.has(agent.threadId), wasRunning = conversationTimeline.running;
+  const running = conversationBatches.comparing ? conversationBatches.anyRunning() : !!agent.threadId && agent.activeTurns.has(agent.threadId), wasRunning = conversationTimeline.running;
   conversationTimeline.setRunning(running);
   // A finished conversation settles with one whole read.
   if (wasRunning && !running) void conversationTimeline.refresh({ full: true });
@@ -3519,9 +3696,9 @@ function syncConversationSendUi() {
     (comparing ? conversationBatches.compareFollowupTargets.size === 0
       : multiSend ? conversationBatches.targets.length < 2
         : native && (running || child));
-  $("#conversationInput").disabled = !composerDraftKey || composerDraftLoading || child || (comparing && conversationBatches.compareFollowupTargets.size === 0);
+  $("#conversationInput").disabled = !composerDraftKey || composerDraftLoading || child;
   syncComposerPlaceholder();
-  $("#conversationInput").setAttribute("aria-label", multiSend ? "给多个 Agent 发消息" : comparing ? "向同批对话追问" : `给 ${engineLabel(conversationEngine())} 发消息`);
+  $("#conversationInput").setAttribute("aria-label", multiSend ? "给多个 Agent 发消息" : comparing ? "向勾选的对话追问" : `给 ${engineLabel(conversationEngine())} 发消息`);
   const stop = $("#agentInterrupt");
   stop.classList.toggle("hidden", comparing || !running);
   stop.disabled = stopping || !agent.turnId;
@@ -3800,6 +3977,7 @@ function renderConversationModel() {
   }
   detailsModel.disabled = !current || select.disabled;
   detailsEffort.disabled = !current || effortSelect.disabled;
+  renderNewContext();
   $("#conversationDetailsModelStatus").textContent = error || (waiting ? "正在读取模型…" : busy ? "当前操作完成后可修改" : "用于下一条消息");
 }
 
@@ -4163,7 +4341,8 @@ function cancelTraceStreamRender(card) {
 
 // Reserve roughly the height a body will take. A wide (CJK) character takes two columns.
 function estimatedTraceHeight(value, width) {
-  const columns = Math.max(20, Math.min(808, width - 48) / 8);
+  const readingWidth = Math.min(960, Math.max(808, innerWidth * .59));
+  const columns = Math.max(20, Math.min(readingWidth, width - 48) / 8);
   let lines = 1, column = 0;
   for (let index = 0; index < value.length; index++) {
     const code = value.charCodeAt(index);
@@ -4172,7 +4351,7 @@ function estimatedTraceHeight(value, width) {
     if (column + size > columns) { lines++; column = 0; }
     column += size;
   }
-  return Math.max(24, lines * 25);
+  return Math.max(26, lines * 27);
 }
 
 function setTraceBody(card, body, kind = card.dataset.traceKind) {
@@ -5030,6 +5209,7 @@ async function loadToolDetails(card) {
 }
 
 function scheduleTranscriptCosts(threadId, transcript) {
+  if (document.documentElement.dataset.usage !== "show") return;
   const engine = engineOf(threadId);
   // A running native turn is priced by its summary; fetch its footer once it settles.
   const running = isNativeEngine(engine) ? agent.activeTurns.get(threadId) : null;
@@ -6260,6 +6440,7 @@ function renderAgentThreadRow(thread) {
   renderThreadResidency(residency, thread);
   meta.append(residency, status, usage, cost);
   button.append(element("strong", "", button.title), meta);
+  button.title = `${engineLabel(thread.engine)} · ${button.title}`;
   meta.prepend(element("span", "thread-engine", engineLabel(thread.engine)));
   row.append(button);
   return row;
@@ -6616,7 +6797,7 @@ function closeConversationDetailsPanel() {
   if (!panel.open || conversationDetailsCloseTimer) return;
   resetConversationDetailsDrag();
   panel.classList.remove("revealed");
-  if (conversationDetailsWide.matches || window.matchMedia("(prefers-reduced-motion: reduce)").matches) panel.close();
+  if (conversationDetailsWide.matches || document.documentElement.dataset.motion === "reduced" || window.matchMedia("(prefers-reduced-motion: reduce)").matches) panel.close();
   else conversationDetailsCloseTimer = setTimeout(() => panel.close(), 210);
 }
 
@@ -7797,7 +7978,7 @@ async function refreshActiveTurn(threadId, socket) {
 async function resumeAgentThread(threadId, { updateRoute = true } = {}) {
   if (agent.sendPromise) return;
   const batches = typeof conversationBatches !== "undefined" ? conversationBatches : null;
-  if (batches?.comparing && batches.batchIdOf(threadId) !== batches.compareBatchId) {
+  if (batches?.comparing) {
     batches.exitCompare({ updateRoute: false });
   }
   saveOpenTranscript();
@@ -7820,6 +8001,7 @@ async function resumeAgentThread(threadId, { updateRoute = true } = {}) {
   void selectComposerDraft(`personal:thread:${threadId}`);
   resetAgentTranscript(threadId);
   agent.threadRuntimeNodeId = null;
+  animateConversationEntry();
   setConversationTitle("正在打开会话…");
   $("#conversationMeta").textContent = "";
   clear($("#conversationTrace")).append(element("div", "conversation-empty", "正在加载最近消息…"));
@@ -7831,12 +8013,15 @@ async function resumeAgentThread(threadId, { updateRoute = true } = {}) {
     try {
       const fresh = await readConversation(threadId);
       if (epoch !== agent.selectionEpoch) return;
-      // Update in place: list rows and running reads hold this object.
+      // Initial list loading races the deep link. Reuse a row that arrived
+      // while the metadata request was in flight, or it will be counted twice.
+      projected = currentAgentThread();
       if (projected) Object.assign(projected, fresh); else agent.threads.push(projected = fresh);
       agent.cachedThreadIds?.delete(threadId);
       acceptThreadActivity(projected);
     } catch (error) {
       if (epoch !== agent.selectionEpoch) return;
+      projected = currentAgentThread() ?? projected;
       if (!projected) {
         stopAgentRecovery();
         setConversationTitle("会话不可用");
@@ -7911,7 +8096,7 @@ async function prepareEditedThread(threadId, epoch) {
 // `chosen` marks a directory the user picked themselves, which suggestions then
 // leave alone. `keepDraft` moves an unsent new conversation to another
 // directory without disturbing what is being typed.
-function newAgentThread({ updateRoute = true, project = null, force = false, chosen = false, keepDraft = false } = {}) {
+function newAgentThread({ updateRoute = true, project = null, force = false, chosen = false, keepDraft = false, bindingId } = {}) {
   if (agent.sendPromise && !force) return;
   project ??= agent.threadId ? projectForThread(currentAgentThread()) : agent.draftProject;
   const previousNodeId = $("#agentRuntimeNode").value;
@@ -7927,8 +8112,8 @@ function newAgentThread({ updateRoute = true, project = null, force = false, cho
   // its machine, not that of the conversation which happened to be open.
   const sameNode = $("#agentRuntimeNode").value === previousNodeId;
   const kept = keepDraft && sameNode ? { account: $("#conversationAccount").value, model: agent.modelChoice, effort: agent.effortChoice, fast: agent.fastChoice } : null;
-  const preferredAccount = kept ? undefined : recentSendAccount($("#agentRuntimeNode").value);
-  if (!keepDraft) {
+  const preferredAccount = bindingId ?? (kept ? undefined : recentSendAccount($("#agentRuntimeNode").value));
+  if (!keepDraft || chosen) {
     agent.newConversationOrigin = project;
     agent.newConversationChosen = chosen;
     newConversationSuggestions.begin({ manual: chosen });
@@ -7958,6 +8143,7 @@ function newAgentThread({ updateRoute = true, project = null, force = false, cho
   agent.previousRuntimeNodeId = null;
   syncActiveTurnUi();
   resetAgentTranscript();
+  animateConversationEntry();
   setConversationTitle("新会话");
   const node = dashboardNodes.get($("#agentRuntimeNode").value);
   $("#conversationCwd").value = project?.cwd || node?.desiredAppServer?.defaultCwd || "";
@@ -8032,6 +8218,8 @@ function newConversationContext() {
   const nodeId = origin?.nodeId || $("#agentRuntimeNode").value;
   const defaultCwd = dashboardNodes.get(nodeId)?.desiredAppServer?.defaultCwd;
   return {
+    recent: agent.threads.filter(t => !t.archived && !t.parentThreadId && !t.subpath)
+      .sort((a, b) => Date.parse(b.updatedAt) - Date.parse(a.updatedAt)).slice(0, 5),
     selected: agent.draftProject, origin, originReason: agent.newConversationChosen ? "你选的目录" : "刚才所在的目录",
     fallback: defaultCwd ? projectForThread({ runtimeNodeId: nodeId, cwd: defaultCwd }) : null,
     projects: knownProjects(), usable: runnableProject, describe: describeProject,
@@ -8039,10 +8227,36 @@ function newConversationContext() {
   };
 }
 
+function renderNewContext() {
+  if (agent.threadId || !agent.draftProject) return;
+  const { cwd, nodeId } = agent.draftProject;
+  const node = dashboardNodes.get(nodeId);
+  const multi = conversationBatches.multiEnabled, trigger = $("#conversationMultiSend");
+  const values = {
+    newProjectName: directoryName(cwd) || "默认目录", newProjectPath: cwd || "使用设备默认目录",
+    newMachine: node ? nodeUserName(node) : "未选择设备",
+    newAccount: multi ? "每栏分别选择账号" : $("#conversationAccount").selectedOptions[0]?.textContent || "选择账号",
+    newModelName: multi ? `${conversationBatches.targets.length} 个 Agent` : $("#conversationModelLabel").textContent,
+    newEffort: multi ? "在下方分别配置" : $("#conversationEffortLabel").textContent,
+    newModeNote: !node || node.status !== "online" ? "设备离线" : multi ? "同一条消息，分别回答" : "",
+  };
+  for (const [key, text] of Object.entries(values)) {
+    const field = $("#" + key);
+    if (field.textContent !== text) { field.textContent = text; field.title = text; }
+  }
+  $("#newSingle").setAttribute("aria-pressed", String(!multi));
+  $("#newMultiple").setAttribute("aria-pressed", String(multi));
+  $("#newSingle").disabled = trigger.disabled;
+  $("#newMultiple").disabled = trigger.disabled || trigger.classList.contains("hidden");
+  $("#newModel").disabled = multi;
+  $("#newEnvironment").disabled = multi || trigger.disabled;
+}
+
 function syncNewConversationSuggestions(typed = false) {
   const visible = document.body.dataset.view === "agentView" && !agent.threadId && !agent.sendPromise && Boolean(agent.draftProject);
   // The editor is blank while its draft is read; wait for the real text.
   if (visible && composerDraftLoading) return;
+  if (visible) renderNewContext();
   newConversationSuggestions.sync({ visible, text: visible ? $("#conversationInput").value : "", typed });
 }
 
@@ -8090,9 +8304,18 @@ function openNewConversation({ multi = false } = {}) {
   focusComposer();
 }
 
+function closeConversationSearch() {
+  conversationSearch.clear();
+  $("#threadSearch").hidden = true;
+  $("#agentSearchToggle").setAttribute("aria-expanded", "false");
+  $("#agentSearchToggle").focus({ preventScroll: true });
+}
+
 function focusConversationSearch() {
   closeSidebarPopovers();
   if (!agentThreadDrawerOpen) setAgentThreadDrawer(true, { focus: false });
+  $("#threadSearch").hidden = false;
+  $("#agentSearchToggle").setAttribute("aria-expanded", "true");
   const input = $("#agentThreadSearch");
   input.focus({ preventScroll: true });
   input.select();
@@ -8105,6 +8328,15 @@ function focusConversationSearch() {
 const primaryModifier = /mac|iphone|ipad/i.test(navigator.platform) ? "metaKey" : "ctrlKey";
 $("#agentThreadSearch").title = primaryModifier === "metaKey" ? "搜索对话（⌘K）" : "搜索对话（Ctrl+K）";
 $("#agentThreadSearch").setAttribute("aria-keyshortcuts", primaryModifier === "metaKey" ? "Meta+K" : "Control+K");
+$("#agentSearchToggle").title = $("#agentThreadSearch").title;
+$("#agentSearchToggle").addEventListener("click", () => $("#threadSearch").hidden ? focusConversationSearch() : closeConversationSearch());
+$("#agentSearchClose").addEventListener("click", closeConversationSearch);
+$("#threadSearch").addEventListener("keydown", event => {
+  if (event.key !== "Escape" || event.isComposing || event.defaultPrevented) return;
+  event.preventDefault();
+  event.stopPropagation();
+  closeConversationSearch();
+});
 function modalDialogOpen() {
   try { return Boolean(document.querySelector("dialog:modal")); }
   catch { return Boolean(document.querySelector("dialog[open]")); } // engines without :modal
@@ -8113,6 +8345,7 @@ document.addEventListener("keydown", event => {
   if (event.isComposing || event.keyCode === 229 || event.repeat) return;
   if (document.body.dataset.view !== "agentView" || modalDialogOpen()) return;
   const alt = event.altKey && !event.ctrlKey && !event.metaKey;
+  if (alt && !event.shiftKey && event.code === "KeyA") { event.preventDefault(); activityView.open(); return; }
   if (alt && event.shiftKey && event.code === "KeyN") { event.preventDefault(); openNewConversation({ multi: true }); return; }
   if (event.shiftKey) return;
   const primary = event[primaryModifier] && !event.altKey && event.ctrlKey !== event.metaKey;
@@ -8164,7 +8397,7 @@ async function selectComposerDraft(key) {
   try {
     let draft = await composerDrafts.read(key);
     const legacyKey = key.startsWith("personal:thread:") ? `claude:${key.slice("personal:thread:".length)}`
-      : conversationEngine() === "claude" ? "claude:new" : null;
+      : key.startsWith("personal:new:") && conversationEngine() === "claude" ? "claude:new" : null;
     if (draft === undefined && legacyKey) {
       draft = await composerDrafts.read(legacyKey);
       if (draft !== undefined) await composerDrafts.write(key, draft, { removeKey: legacyKey });
@@ -8172,6 +8405,9 @@ async function selectComposerDraft(key) {
     if (epoch !== composerDraftEpoch) return;
     $("#conversationInput").value = agent.composerValue = draft?.text ?? "";
     agent.attachments = draft?.files ?? [];
+    if (key.startsWith("personal:compare:") && Array.isArray(draft?.recipients)) {
+      conversationBatches.restoreRecipients(draft.recipients);
+    }
     const unsaved = composerDrafts.pending.has(key);
     setComposerDraftStatus(unsaved ? "草稿尚未保存，关闭页面后可能丢失" : "", unsaved);
   } catch {
@@ -8196,6 +8432,9 @@ function saveComposerDraft() {
   const text = $("#conversationInput").value;
   const files = [...agent.attachments];
   const value = text || files.length ? { text, files } : undefined;
+  if (value && key.startsWith("personal:compare:") && conversationBatches.comparing) {
+    value.recipients = [...conversationBatches.compareFollowupTargets];
+  }
   // A failed read must not let an empty editor overwrite an unseen saved draft.
   if (composerDraftReadFailed) {
     composerDrafts.pending.set(key, value);
@@ -8369,6 +8608,17 @@ function resizeConversationInput() {
   input.style.overflowY = input.scrollHeight > maximum ? "auto" : "hidden";
   if (follow) scrollTraceToBottom();
 }
+
+// The sidebar, details and model options can all change the line wrapping
+// without a window resize. Ignore height changes from typing.
+let composerInputWidth = 0;
+const composerWidthObserver = new ResizeObserver(([entry]) => {
+  const width = entry.contentRect.width;
+  if (!width || width === composerInputWidth) return;
+  composerInputWidth = width;
+  if (entry.target.value) requestAnimationFrame(resizeConversationInput);
+});
+composerWidthObserver.observe($("#conversationInput"));
 
 function addComposerFiles(files) {
   if (!composerDraftKey || composerDraftLoading) return;
@@ -8628,6 +8878,15 @@ $("#logoutButton").addEventListener("click", async () => {
 
 $("#themeToggle").addEventListener("click", toggleTheme);
 $("#agentThemeToggle").addEventListener("click", toggleTheme);
+bindReadingPreference("#agentMotionToggle", "motion", "reduced", "auto");
+bindReadingPreference("#agentUsageToggle", "usage", "show", "compact", enabled => {
+  if (enabled && agent.threadId && agent.threadId === agent.transcriptThreadId) {
+    scheduleTranscriptCosts(agent.threadId, { trace: agent.transcriptItems, generation: agent.transcriptGeneration, itemCount: agent.transcriptActivityCount });
+  }
+  accountSidebar.renderOverview();
+  renderThreadStates();
+});
+$("#agentRuntimeHome").addEventListener("click", () => navigateGlobal("runtime").catch(error => toast(error.message)));
 $("#globalNodes").addEventListener("click", () => navigateGlobal("nodes").catch((error) => toast(error.message)));
 
 $("#globalAgent").addEventListener("click", () => navigateGlobal("agent").catch((error) => toast(error.message)));
@@ -8650,6 +8909,70 @@ $("#resumeProgressCancel").addEventListener("click", () => {
 });
 $("#agentLogout").addEventListener("click", () => $("#logoutButton").click());
 $("#agentNavMenuToggle").addEventListener("click", event => openSidebarPopover($("#agentNavMenu"), event.currentTarget));
+$("#agentActivityDetails").addEventListener("close", () => {
+  scheduleThreadRead();
+  if (new URL(location.href).searchParams.has("activity")) writeBrowserRoute("agent", agent.threadId, { replace: true, compare: conversationBatches.comparing });
+});
+$("#newOpenActivity").addEventListener("click", () => activityView.open());
+$("#newSingle").addEventListener("click", () => conversationBatches.setMultiEnabled(false));
+$("#newMultiple").addEventListener("click", () => conversationBatches.setMultiEnabled(true));
+$("#newModel").addEventListener("click", async () => {
+  await openConversationDetails(null);
+  if ($("#conversationDetails").open) $("#conversationDetailsModel").focus();
+});
+const environmentPicker = $("#newEnvironmentPicker");
+const environmentSearch = environmentPicker.querySelector("input");
+environmentPicker.querySelector("button").addEventListener("click", () => environmentPicker.close());
+environmentSearch.addEventListener("input", renderEnvironmentChoices);
+$("#newEnvironment").addEventListener("click", () => {
+  environmentSearch.value = "";
+  renderEnvironmentChoices();
+  environmentPicker.showModal();
+});
+
+// A binding never travels between Nodes. Show the destination directory before
+// the user chooses, then retarget the unsent draft and account in a single step.
+function renderEnvironmentChoices() {
+  const target = clear($("#newEnvironmentChoices"));
+  const origin = agent.draftProject;
+  if (!origin) return;
+  const term = environmentSearch.value.trim().toLocaleLowerCase();
+  const recent = knownProjects();
+  const nodes = [...dashboardNodes.values()].sort((a, b) =>
+    Number(b.nodeId === origin.nodeId) - Number(a.nodeId === origin.nodeId) ||
+    Number(b.status === "online") - Number(a.status === "online"));
+  for (const node of nodes) {
+    const project = node.nodeId === origin.nodeId ? origin : recent.find(p => p.nodeId === node.nodeId) ??
+      projectForThread({ runtimeNodeId: node.nodeId, cwd: node.desiredAppServer?.defaultCwd });
+    if (!runnableProject(project)) continue;
+    const name = nodeUserName(node);
+    const group = element("section", "environment-group");
+    const heading = element("h3", "", name);
+    heading.append(element("small", "", node.status === "online" ? "在线" : "离线"));
+    group.append(heading, element("p", "", project.cwd || "默认目录"));
+    for (const choice of listNodeAccountChoices(node)) {
+      if (![name, project.cwd, choice.label].some(s => s?.toLocaleLowerCase().includes(term))) continue;
+      const button = element("button", "", choice.label);
+      button.type = "button";
+      button.disabled = !choice.enabled || !choice.configured;
+      const selected = node.nodeId === origin.nodeId && choice.nodeAccountId === $("#conversationAccount").value;
+      button.setAttribute("aria-pressed", String(selected));
+      button.addEventListener("click", () => {
+        if (agent.threadId || agent.draftProject !== origin || agent.sendPromise || composerDraftLoading || agent.newThreadRequestId) {
+          environmentPicker.close();
+          toast("对话状态已变化，请重新选择设备与账号");
+          return;
+        }
+        environmentPicker.close();
+        if (!selected) newAgentThread({ project, bindingId: choice.nodeAccountId, chosen: true, keepDraft: true, updateRoute: false });
+        focusComposer();
+      });
+      group.append(button);
+    }
+    if (group.querySelector("button")) target.append(group);
+  }
+  if (!target.childElementCount) target.append(element("p", "muted", "没有匹配的设备与账号"));
+}
 $("#agentAccountToggle").addEventListener("click", event => {
   accountSidebar.render();
   openSidebarPopover($("#agentAccountDetails"), event.currentTarget, true);
@@ -8726,7 +9049,7 @@ $("#agentThreadDrawerBackdrop").addEventListener("click", () => setAgentThreadDr
 installAgentDrawerSwipe();
 installSidebarResize();
 syncSidebarLayout();
-$("#agentThreadList").addEventListener("scroll", scheduleSidebarCosts, { passive: true });
+for (const id of ["agentThreadList", "agentSearchResults"]) $("#" + id).addEventListener("scroll", scheduleSidebarCosts, { passive: true });
 window.addEventListener("popstate", () => {
   if (["loginView", "setupView"].includes(document.body.dataset.view)) return;
   agent.selectionEpoch++;

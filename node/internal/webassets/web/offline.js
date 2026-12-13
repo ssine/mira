@@ -1,5 +1,5 @@
 try { document.documentElement.dataset.theme = localStorage.getItem("mira.theme") === "dark" ? "dark" : "light"; } catch { /* optional preference */ }
-document.querySelector('meta[name="theme-color"]').content = document.documentElement.dataset.theme === "dark" ? "#1f2226" : "#ffffff";
+document.querySelector('meta[name="theme-color"]').content = document.documentElement.dataset.theme === "dark" ? "#211a2d" : "#fcfdfd";
 let checking = false;
 async function reconnect() {
   if (checking || document.hidden) return;
