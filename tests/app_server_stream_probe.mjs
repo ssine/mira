@@ -32,7 +32,7 @@ const server=http.createServer(async(req,res)=>{
   if (!req.url.startsWith('/vendor/') && !publicAssets.has(req.url)) {res.writeHead(404);res.end();return;}
   const assetPath=req.url==='/'?'index.html':req.url.slice(1);
   let body=await fs.readFile(path.join(root,assetPath),'utf8');
-  if(req.url==='/app.js')body=body.replace('void bootstrap();',`show('agentView'); window.streamProbe={agent,call:rpc,upsertTrace,renderTranscript,ready:false};
+  if(req.url==='/app.js')body=body.replace(/^void bootstrap\(\);$/m,`show('agentView'); window.streamProbe={agent,call:rpc,upsertTrace,renderTranscript,ready:false};
   const probeSocket=new WebSocket('ws://'+location.host+'/stream'); agent.socket=probeSocket; agent.socketNodeId='probe';
   probeSocket.addEventListener('message',onAgentSocketMessage);
   probeSocket.addEventListener('open',async()=>{ await rpc('initialize',{clientInfo:{name:'mira_stream_probe',version:'1'},capabilities:{experimentalApi:true}});probeSocket.send(JSON.stringify({method:'initialized'}));agent.socketInitialized=true;window.streamProbe.ready=true;});`);

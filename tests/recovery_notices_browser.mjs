@@ -10,7 +10,7 @@ try {
   let notice = { retryCount: 3, status: "dispatching" };
   await context.route("**/app.js", async route => {
     const response = await route.fetch();
-    await route.fulfill({ response, body: (await response.text()).replace("void bootstrap();",
+    await route.fulfill({ response, body: (await response.text()).replace(/^void bootstrap\(\);$/m,
       "window.recoveryRegression = { retainTurnError, handleAgentNotification, renderTranscript, recoveryNotices }; void bootstrap();") });
   });
   await context.route("**/v1/codex/threads?*", route => route.fulfill({ json: { data: [thread] } }));

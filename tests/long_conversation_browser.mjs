@@ -61,7 +61,7 @@ try {
   await (await context.newCDPSession(page)).send("Emulation.setCPUThrottlingRate", { rate: 4 });
   // Prose inside the reading area whose text is not on screen.
   await page.route("**/app.js*", async route => { const response = await route.fetch();
-    await route.fulfill({ response, body: (await response.text()).replace("void bootstrap();", "window.__notify = handleAgentNotification; void bootstrap();") }); });
+    await route.fulfill({ response, body: (await response.text()).replace(/^void bootstrap\(\);$/m, "window.__notify = handleAgentNotification; void bootstrap();") }); });
   await page.addInitScript(() => { window.__empty = () => {
     const view = document.querySelector("#conversationScroll").getBoundingClientRect();
     return [...document.querySelectorAll("#conversationTrace .trace-card")].filter(card => {
