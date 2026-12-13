@@ -1,3 +1,4 @@
+import { decorateTraceDiagrams } from "./trace-diagrams.js";
 import { Marked } from "./vendor/marked.js";
 import markedCjkFriendly from "./vendor/marked-cjk-friendly.js";
 
@@ -16,3 +17,32 @@ export const marked = new Marked({
     },
   },
 });
+
+// Both readers sanitize and resolve their own links before adding interactive
+// content. Only the conversation needs to preserve its follow-scroll behavior.
+export function decorateMarkdown(root, beforeDiagramChange) {
+  decorateTraceDiagrams(root, beforeDiagramChange);
+  for (const table of root.querySelectorAll("table")) {
+    if (table.parentElement?.closest("table, .trace-table-scroll")) continue;
+    const scroll = document.createElement("div");
+    scroll.className = "trace-table-scroll";
+    scroll.tabIndex = 0;
+    scroll.setAttribute("role", "region");
+    scroll.setAttribute("aria-label", "表格，可横向滚动");
+    table.replaceWith(scroll);
+    scroll.append(table);
+    let listDepth = 0, itemDepth = 0, quoteDepth = 0;
+    for (let ancestor = scroll.parentElement; ancestor && ancestor !== root; ancestor = ancestor.parentElement) {
+      if (ancestor.tagName === "UL" || ancestor.tagName === "OL") listDepth++;
+      else if (ancestor.tagName === "LI") itemDepth++;
+      else if (ancestor.tagName === "BLOCKQUOTE") quoteDepth++;
+    }
+    if (listDepth || itemDepth || quoteDepth) {
+      const parts = [];
+      if (listDepth) parts.push(`${listDepth} * var(--markdown-list-padding)`);
+      if (itemDepth) parts.push(`${itemDepth} * var(--markdown-item-padding)`);
+      if (quoteDepth) parts.push(`${quoteDepth} * var(--markdown-quote-inset)`);
+      scroll.style.setProperty("--trace-table-inset", `calc(${parts.join(" + ")})`);
+    }
+  }
+}

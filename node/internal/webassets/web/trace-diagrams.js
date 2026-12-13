@@ -1,4 +1,4 @@
-let renderer;
+let renderer, themeObserver;
 let renderQueue = Promise.resolve();
 const diagrams = new WeakMap();
 
@@ -75,6 +75,14 @@ function renderDiagram(figure) {
 export function decorateTraceDiagrams(root, beforeChange) {
   for (const code of root.querySelectorAll("pre > code.language-mermaid, pre > code.language-flowchart")) {
     if (code.closest(".trace-diagram")) continue;
+    if (!themeObserver) {
+      themeObserver = new MutationObserver(() => {
+        for (const figure of document.querySelectorAll(".trace-diagram")) {
+          if (diagrams.has(figure)) renderDiagram(figure);
+        }
+      });
+      themeObserver.observe(document.documentElement, { attributes: true, attributeFilter: ["data-theme"] });
+    }
     const pre = code.parentElement;
     const figure = document.createElement("figure");
     figure.className = "trace-diagram";
@@ -108,9 +116,3 @@ export function decorateTraceDiagrams(root, beforeChange) {
     renderDiagram(figure);
   }
 }
-
-new MutationObserver(() => {
-  for (const figure of document.querySelectorAll(".trace-diagram")) {
-    if (diagrams.has(figure)) renderDiagram(figure);
-  }
-}).observe(document.documentElement, { attributes: true, attributeFilter: ["data-theme"] });

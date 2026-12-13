@@ -15,7 +15,7 @@
 .file-status.error { color: var(--danger); }
 .file-reader-body { flex: 1; min-height: 0; padding: 16px; overflow: auto; scrollbar-gutter: stable; }
 .file-reader-more { flex-shrink: 0; width: 100%; border-top: 1px solid var(--line); border-radius: 0; }
-.file-markdown { max-width: 808px; margin: 0 auto; }
+.file-markdown { width: 100%; max-width: 808px; margin: 0 auto; }
 .file-markdown img { max-width: 100%; }
 .file-markdown pre { position: relative; }
 .file-markdown pre > button { float: right; }

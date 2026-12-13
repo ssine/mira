@@ -1,51 +1,99 @@
 // Exercise the shipped parser and the actual file reader in a real browser.
 export async function runMarkdownChecks() {
-  const { marked } = await import('/markdown.js');
+  const { decorateMarkdown, marked } = await import('/markdown.js');
   const { FileReader } = await import('/file-preview.js');
   const { default: purify } = await import('/vendor/dompurify.js');
   const assert = (ok, message) => { if (!ok) throw new Error(message); };
+  const waitForDiagrams = async root => {
+    const end = Date.now() + 20000;
+    while (root.querySelectorAll('.trace-diagram-preview img').length !== 2 ||
+           !root.querySelector('.trace-diagram details[open]')) {
+      if (Date.now() > end) throw new Error('File diagrams or source fallback missing');
+      await new Promise(resolve => setTimeout(resolve, 50));
+    }
+  };
   const source = [
     '# 邮件草稿', '**主送：**account；reviewer', '**抄送：**finance',
     '**Review 时还需注意一处：**你贴出的回复。',
     '| 部门 | 接口人 |\n|---|---|\n| **部门：**AI Infra | account |',
     '`**主送：**account`', '```md\n**抄送：**finance\n```',
+    '```mermaid\nflowchart LR\n A[开始] --> B[结束]\n```',
+    '```flowchart\nflowchart TD\n A --> B\n```',
+    '```mermaid\nflowchart TD\n A[broken\n```',
+    '| 甲 | 乙 | 丙 |\n|---|---|---|\n|' + '宽表内容'.repeat(10).concat('|').repeat(3),
     '<img src="data:," onerror="alert(1)">',
     '[unsafe](javascript:alert(1))',
   ].join('\n\n');
-  const conversation = document.createElement('article');
-  conversation.className = 'markdown-body';
+  const card = document.createElement('article');
+  card.className = 'trace-card assistant';
+  const conversation = document.createElement('div');
+  conversation.className = 'trace-body markdown-body';
+  card.append(conversation);
   const host = document.createElement('section');
-  document.body.append(conversation, host);
+  host.className = 'file-reader';
+  host.style.width = '560px';
+  document.body.append(card, host);
   const reader = new FileReader(host);
+  reader.toolbar = document.createElement('div');
+  reader.status = document.createElement('p');
   reader.body = document.createElement('div');
-  host.append(reader.body);
+  reader.body.className = 'file-reader-body';
+  host.append(reader.toolbar, reader.status, reader.body);
   reader.text = source;
+  reader.stat = { size: new TextEncoder().encode(source).length };
   reader.markdown = true;
   reader.baseLine = 1;
   reader.ref = { nodeId: 'fixture', path: '/work/draft.md' };
+  reader.enableTextMode();
   try {
     conversation.innerHTML = purify.sanitize(marked.parse(source));
+    decorateMarkdown(conversation);
     reader.renderText();
-    for (const root of [conversation, host.querySelector('.file-markdown')]) {
+    const file = host.querySelector('.file-markdown');
+    for (const property of ['fontSize', 'lineHeight', 'fontFamily', 'overflowWrap']) {
+      assert(getComputedStyle(file)[property] === getComputedStyle(conversation)[property], 'matching prose ' + property);
+    }
+    for (const root of [conversation, file]) {
       const bold = [...root.querySelectorAll('strong')].map(el => el.textContent);
       assert(JSON.stringify(bold) === JSON.stringify(['主送：', '抄送：', 'Review 时还需注意一处：', '部门：']), 'all CJK labels render bold');
       assert(Number(getComputedStyle(root.querySelector('strong')).fontWeight) > Number(getComputedStyle(root).fontWeight), 'bold is visually emphasized');
-      assert(root.querySelector('table'), 'GFM table survives');
+      assert(root.querySelectorAll('.trace-table-scroll > table').length === 2, 'tables scroll locally');
       assert(root.querySelector('pre code').textContent.trim() === '**抄送：**finance', 'fenced code stays literal');
       assert(root.querySelector('p code').textContent === '**主送：**account', 'inline code stays literal');
       assert(!root.querySelector('[onerror], a[href^="javascript:"]'), 'sanitization remains active');
     }
+    await waitForDiagrams(file);
+    const table = file.querySelectorAll('.trace-table-scroll')[1];
+    assert(table.scrollWidth > table.clientWidth && file.scrollWidth <= file.clientWidth + 1, 'wide table stays inside file');
+    const figure = file.querySelector('.trace-diagram');
+    const image = figure.querySelector('img');
+    assert(image.naturalWidth > 0 && !file.querySelector('svg'), 'decoded diagram stays isolated');
+    assert(figure.querySelector('details pre > button') && !figure.querySelector('details').open, 'diagram source supports copying');
+    assert(file.querySelector('details[open] code').textContent.includes('A[broken'), 'invalid graph exposes its source');
+    figure.querySelector('.trace-diagram-zoom').click();
+    reader.search.value = '开始';
+    reader.search.dispatchEvent(new Event('input'));
+    assert(image.isConnected && image.parentElement.classList.contains('trace-diagram-expanded'), 'search preserves diagram zoom');
+    assert(reader.status.textContent.includes('匹配 1 次'), 'search counts the original Markdown');
     reader.source = true;
     reader.renderText();
+    assert(!reader.status.textContent.includes('切换原文'), 'source mode clears the reading hint');
     assert(!host.querySelector('.file-markdown'), 'source view hides rendered output');
     assert(host.querySelector('.file-source').textContent.includes('**主送：**account'), 'source preserves original Markdown');
     reader.split = true;
     reader.renderText();
+    await waitForDiagrams(host);
+    const split = host.querySelector('.file-markdown');
+    const original = host.querySelector('.file-source');
+    if (getComputedStyle(reader.body).display === 'grid') {
+      assert(split.getBoundingClientRect().right <= original.getBoundingClientRect().left, 'split preview stays in its column');
+    }
+    assert(original.querySelector('mark')?.textContent === '开始', 'source highlights the query');
     assert(host.querySelector('.file-markdown strong').textContent === '主送：', 'split view also renders CJK bold');
     assert(reader.text === source, 'rendering never rewrites the file source');
-    return { passed: true, cases: ['conversation Markdown', 'file reader', 'CJK bold', 'GFM table', 'literal code', 'sanitization', 'source and split views'] };
+    return { passed: true, cases: ['prose typography', 'CJK bold', 'wide tables', 'file diagrams', 'search', 'literal code', 'sanitization', 'source and split views'] };
   } finally {
-    conversation.remove();
+    card.remove();
     host.remove();
   }
 }
@@ -63,7 +111,7 @@ if (typeof window === 'undefined') {
       const path = new URL(request.url, 'http://localhost').pathname;
       const file = path === '/tests/markdown_browser.mjs' ? new URL('.' + path, root)
         : new URL('node/internal/webassets/web' + path, root);
-      const data = path === '/' ? '<!doctype html><html data-theme="light"><meta charset="utf-8"><link rel="stylesheet" href="/styles.css"><body></body></html>' : await readFile(file);
+      const data = path === '/' ? '<!doctype html><html data-theme="light"><meta charset="utf-8"><link rel="stylesheet" href="/styles.css"><link rel="stylesheet" href="/file-preview.css"><body></body></html>' : await readFile(file);
       response.writeHead(200, { 'Content-Type': path === '/' ? 'text/html' : path.endsWith('.css') ? 'text/css' : 'text/javascript', 'Content-Security-Policy': csp });
       response.end(data);
     } catch { response.writeHead(404); response.end(); }

@@ -29,7 +29,7 @@ function fixture(clipboard) {
     marked: { parse: (text) => `<p>${text}</p>` },
     DOMPurify: { sanitize: (html) => html },
     decorateTraceFileReferences: () => {},
-    decorateTraceDiagrams: () => {},
+    decorateMarkdown: () => {},
     traceStreamRenders: new WeakMap(),
     cancelAnimationFrame: () => {},
   });

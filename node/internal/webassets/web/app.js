@@ -11,8 +11,8 @@ import { conversationPageReader, withCollaborationDirectory } from "/conversatio
 import { FitAddon } from "/vendor/xterm-addon-fit.js";
 import { Terminal } from "/vendor/xterm.js";
 import DOMPurify from "/vendor/dompurify.js";
-import { marked } from "/markdown.js";
-import { decorateTraceDiagrams, renderMermaidImage } from "/trace-diagrams.js";
+import { decorateMarkdown, marked } from "/markdown.js";
+import { renderMermaidImage } from "/trace-diagrams.js";
 import { toolItemView, activitySummary, summarizeActivities, activityStatus, formatActivityDuration, formatOutputRate, formatTraceTimestamp as traceClock, reasoningText, reasoningParts, reasoningHeading } from "/trace-activity.js";
 import { ComposerDrafts } from "/composer-drafts.js";
 import { ClientCache } from "/client-cache.js";
@@ -4212,7 +4212,7 @@ function setTraceBody(card, body, kind = card.dataset.traceKind) {
     } });
     node.innerHTML = DOMPurify.sanitize(html);
     decorateTraceFileReferences(node, fileReferences, sourceContext);
-    decorateTraceDiagrams(node, () => {
+    decorateMarkdown(node, () => {
       const scroller = traceScroller();
       const follow = traceNearBottom(scroller);
       const top = scroller.scrollTop;
@@ -4221,28 +4221,6 @@ function setTraceBody(card, body, kind = card.dataset.traceKind) {
         else scroller.scrollTop = top;
       };
     });
-    for (const table of node.querySelectorAll("table")) {
-      if (table.parentElement?.closest("table")) continue;
-      const scroll = element("div", "trace-table-scroll");
-      scroll.tabIndex = 0;
-      scroll.setAttribute("role", "region");
-      scroll.setAttribute("aria-label", "表格，可横向滚动");
-      table.replaceWith(scroll);
-      scroll.append(table);
-      let listDepth = 0, itemDepth = 0, quoteDepth = 0;
-      for (let ancestor = scroll.parentElement; ancestor && ancestor !== node; ancestor = ancestor.parentElement) {
-        if (ancestor.tagName === "UL" || ancestor.tagName === "OL") listDepth++;
-        else if (ancestor.tagName === "LI") itemDepth++;
-        else if (ancestor.tagName === "BLOCKQUOTE") quoteDepth++;
-      }
-      if (listDepth || itemDepth || quoteDepth) {
-        const parts = [];
-        if (listDepth) parts.push(`${listDepth} * var(--markdown-list-padding)`);
-        if (itemDepth) parts.push(`${itemDepth} * var(--markdown-item-padding)`);
-        if (quoteDepth) parts.push(`${quoteDepth} * var(--markdown-quote-inset)`);
-        scroll.style.setProperty("--trace-table-inset", `calc(${parts.join(" + ")})`);
-      }
-    }
   }
   else node.textContent = value;
 }

@@ -1,6 +1,6 @@
 import { miraFetch, routes } from "./endpoint-router.js";
 import DOMPurify from '/vendor/dompurify.js';
-import { marked } from '/markdown.js';
+import { decorateMarkdown, marked } from '/markdown.js';
 
 const chunkBytes = 128 * 1024;
 export const fileName = ref => (ref.archive ? ref.archiveEntry : ref.path).replace(/[\\/]+$/, '').split(/[\\/]/).at(-1) || ref.path;
@@ -239,7 +239,7 @@ export class FileReader {
       this.toolbar.append(button('阅读 / 原文', () => { this.source = !this.source; this.split = false; this.renderText(); }), button('分屏', () => { this.split = !this.split; this.renderText(); }));
     }
     this.search = el('input'); this.search.type = 'search'; this.search.placeholder = '搜索已加载内容'; this.search.setAttribute('aria-label', '搜索已加载内容');
-    this.search.oninput = () => { if (!this.search.value) this.updateTextStatus(); this.renderText(); };
+    this.search.oninput = () => this.renderSearch();
     this.toolbar.append(this.search);
     this.more = button('继续读取', () => this.loadMore().catch(e => this.showError(e))); this.more.classList.add('file-reader-more'); this.more.hidden = true; this.host.append(this.more);
   }
@@ -312,7 +312,7 @@ export class FileReader {
         this.text=saved.text; this.offset=saved.offset; this.baseLine=saved.baseLine; this.decoder=saved.decoder; this.encoding=saved.encoding||'utf-8';
         this.asciiOnly=saved.asciiOnly ?? false; this.stoppedBinary=Boolean(saved.stoppedBinary); this.etag=saved.etag;
         this.source=Boolean(ref.line)||saved.source; this.split=saved.split;
-        this.enableTextMode(); this.updateTextStatus(); this.renderText(); this.body.scrollTop=saved.top;
+        this.enableTextMode(); this.renderText(); this.body.scrollTop=saved.top;
         this.more.hidden=this.stoppedBinary||this.offset>=Number(this.stat.size);this.more.textContent=`继续读取 · ${this.offset.toLocaleString()} / ${Number(this.stat.size).toLocaleString()} 字节`;
       } else if (Number(this.stat.size) === 0) {
         this.encoding = 'utf-8'; this.decoder = new TextDecoder('utf-8', { fatal: true });
@@ -373,7 +373,6 @@ export class FileReader {
         this.offset += bytes;
         this.text = detected.text;
         this.enableTextMode();
-        this.updateTextStatus();
         this.renderText();
         this.more.hidden = end;
         this.more.textContent = `继续读取 · ${this.offset.toLocaleString()} / ${total.toLocaleString()} 字节`;
@@ -398,7 +397,6 @@ export class FileReader {
       if (this.asciiOnly && !isAllAsciiBytes(chunk)) this.asciiOnly = false;
       this.offset += bytes;
       this.text += decoded;
-      this.updateTextStatus();
       this.renderText();
       this.more.hidden = end;
       this.more.textContent = `继续读取 · ${this.offset.toLocaleString()} / ${total.toLocaleString()} 字节`;
@@ -417,15 +415,41 @@ export class FileReader {
       for (const link of render.querySelectorAll('a[href]')) { const href = link.getAttribute('href'); const ref = relativeResource(this.ref,href); if (ref) { link.href = workspaceURL(ref); link.onclick = e => { e.preventDefault(); this.navigate(ref); }; } else if (href.startsWith('#')) { link.onclick=e=>{e.preventDefault();try{render.querySelector(`#${CSS.escape(decodeURIComponent(href.slice(1)))}`)?.scrollIntoView({block:'start'});}catch{}}; } else if (!href.startsWith('#')) { link.target = '_blank'; link.rel = 'noopener noreferrer'; } }
       for (const code of render.querySelectorAll('pre')) code.prepend(button('复制代码', () => navigator.clipboard.writeText(code.querySelector('code')?.textContent || '')));
       this.body.append(render);
+      decorateMarkdown(render);
     }
     if (!this.markdown || this.source || this.split) {
-      const pre = el('pre','file-source'); pre.style.counterReset=`file-line ${this.baseLine-1}`; const query = this.search?.value || '';
-      for (const [i, line] of this.text.split('\n').entries()) { const row = el('span','file-source-line'); row.dataset.line = i + this.baseLine; if (this.ref.line === i+this.baseLine) row.classList.add('selected');
-        if (query && line.includes(query)) { const parts = line.split(query); parts.forEach((part,index) => { if (index) row.append(el('mark','',query)); row.append(document.createTextNode(part)); }); } else highlightLine(row,line); pre.append(row); }
+      const pre = el('pre', 'file-source');
+      pre.style.counterReset = `file-line ${this.baseLine - 1}`;
       this.body.append(pre);
     }
-    if (this.search?.value && this.markdown && !this.source && !this.split) this.status.textContent = `已加载内容中匹配 ${this.text.split(this.search.value).length - 1} 次；切换原文可定位`;
+    this.renderSearch();
     this.body.scrollTop = top;
+  }
+  // Searching only changes the match count or the source highlights. Keep
+  // rendered diagrams, their zoom and their expanded source in place.
+  renderSearch() {
+    const query = this.search?.value || '';
+    const pre = this.body.querySelector(':scope > pre.file-source');
+    if (!pre && query && !this.stoppedBinary) {
+      this.status.textContent = `已加载内容中匹配 ${this.text.split(query).length - 1} 次；切换原文可定位`;
+      return;
+    }
+    this.updateTextStatus();
+    if (!pre) return;
+    const rows = document.createDocumentFragment();
+    for (const [i, line] of this.text.split('\n').entries()) {
+      const row = el('span', 'file-source-line');
+      row.dataset.line = i + this.baseLine;
+      if (this.ref.line === i + this.baseLine) row.classList.add('selected');
+      if (query && line.includes(query)) {
+        line.split(query).forEach((part, index) => {
+          if (index) row.append(el('mark', '', query));
+          row.append(document.createTextNode(part));
+        });
+      } else highlightLine(row, line);
+      rows.append(row);
+    }
+    pre.replaceChildren(rows);
   }
 }
 
