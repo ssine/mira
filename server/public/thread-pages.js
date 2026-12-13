@@ -13,6 +13,7 @@ export class ThreadPager {
     this.archived = archived;
     this.enabled = false;
     this.projects = [];
+    this.collaborationEdges = null;
     this.pages = new Map();
   }
   state(view, key = "") {
@@ -43,6 +44,10 @@ export class ThreadPager {
         }
         if (epoch !== this.epoch) return;
         this.enabled = page.paged === true;
+        if (page.collaborationEdges !== undefined) {
+          needsRender ||= JSON.stringify(this.collaborationEdges) !== JSON.stringify(page.collaborationEdges);
+          this.collaborationEdges = page.collaborationEdges;
+        }
         if (Array.isArray(page.projects)) {
           needsRender ||= JSON.stringify(this.projects) !== JSON.stringify(page.projects);
           this.projects = page.projects;

@@ -1,4 +1,5 @@
 import { engineLabel } from "./engines.js";
+import { buildThreadTree } from "./thread-list.js";
 
 const $ = selector => document.querySelector(selector);
 const statusName = { queued: "排队中", dispatching: "正在投递", running: "执行中", completed: "已完成", failed: "失败", cancelled: "已取消", unknown: "待确认" };
@@ -15,10 +16,10 @@ const make = (tag, text, css) => {
 
 // Only the sidebar projection gets the additional parent edge. Native thread
 // lists, archive/fork actions and account handoff keep their original scope.
-export function collaborationTree(threads, parents) {
+export function collaborationTree(threads, parents, unloaded) {
   if (!parents.size) return threads;
   const byID = new Map(threads.map(t => [t.threadId, t]));
-  const counts = new Map();
+  const counts = new Map(unloaded);
   for (const t of threads) {
     const parent = parents.get(t.threadId);
     if (parent && byID.has(parent) && !t.parentThreadId) counts.set(parent, (counts.get(parent) || 0) + 1);
@@ -33,6 +34,39 @@ export function collaborationTree(threads, parents) {
       ...(count ? { childCount: (t.childCount || 0) + count, subagentCount: undefined, collaborationParent: true } : {}),
     };
   });
+}
+
+// Engine catalogs count each delegated main session as a root in its own
+// execution directory. Subtract it once, even when it is outside the page.
+// A loaded child with no usable parent must remain reachable as a root.
+export function sidebarTree(threads, parents, projects, edges, projectForThread) {
+  const groups = new Map(projects.map(p => [p.key, { ...p, threads: [] }]));
+  const loaded = new Set(threads.map(t => t.threadId));
+  const links = new Map(parents);
+  const missing = new Map();
+  const subtract = thread => {
+    const group = groups.get(projectForThread(thread).key);
+    if (!group) return;
+    group.count--;
+    if (group.count <= 0) groups.delete(group.key);
+  };
+  for (const edge of edges ?? []) {
+    links.set(edge.threadId, edge.parentId);
+    if (loaded.has(edge.threadId)) continue;
+    subtract(edge);
+    missing.set(edge.parentId, (missing.get(edge.parentId) || 0) + 1);
+  }
+  const projected = collaborationTree(threads, links, missing);
+  const { roots, parentById } = buildThreadTree(projected);
+  for (const thread of projected) {
+    if (thread.collaborationChild && parentById.has(thread.threadId)) subtract(thread);
+  }
+  for (const entry of roots) {
+    const project = projectForThread(entry.thread);
+    if (!groups.has(project.key)) groups.set(project.key, { ...project, threads: [] });
+    groups.get(project.key).threads.push(entry);
+  }
+  return { groups, parentById };
 }
 
 export class Collaboration {

@@ -9,7 +9,7 @@ disposable, may be stale, and is replaced by the next successful Server read.
 `client-cache.js` stores copies in the IndexedDB database `mira-client-cache`:
 
 - `snapshots` hold small whole-view values: the root conversation list (at most 400
-  non-archived rows with pager projects), the Node list, model catalogs per Node and
+  non-archived rows with pager projects and collaboration directory links), the Node list, model catalogs per Node and
   account (at most 24), cost estimates (at most 300) and residency observations.
 - `entries` hold per-conversation transcripts, with `meta` recording each entry's
   size and last use. Entries are evicted least recently used first once the total

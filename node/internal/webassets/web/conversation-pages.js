@@ -39,3 +39,77 @@ export function conversationPageReader(api, engineOf) {
       paged: pages[0].paged === true, removed: pages.flatMap(page => page.removed || []) };
   };
 }
+
+// Read the lightweight cross-engine directory alongside the global roots head.
+// Older Servers still support the per-page POST lookup for loaded conversations.
+async function collaborationDirectory(api, archived) {
+  const query = new URLSearchParams({ archived });
+  const signal = AbortSignal.timeout(5000);
+  const edges = [];
+  do {
+    const page = await api(`/v1/collaboration/parents?${query}`, { signal });
+    if (!Array.isArray(page.data)) return null;
+    edges.push(...page.data);
+    if (!page.nextCursor) return edges;
+    query.set("cursor", page.nextCursor);
+  } while (!signal.aborted);
+  return null;
+}
+
+export function withCollaborationDirectory(readPage, api, current) {
+  return async query => {
+    const archived = query.get("archived") || "0";
+    const head = query.get("view") === "roots" && !query.has("projectKey") && !query.has("cursor");
+    const [page, directory] = await Promise.all([
+      readPage(query),
+      head ? collaborationDirectory(api, archived).catch(() => null) : undefined,
+    ]);
+    if (!page.paged) return page;
+    const { threads, cached, edges } = current();
+    // Keep the last successful directory for this filter across transient errors.
+    if (directory) page.collaborationEdges = directory;
+    const links = directory ?? edges;
+    if (!links?.length) return page;
+
+    // A child may be more recent than its host. Load just the missing ancestors
+    // of the current page. Fetch older children only on expanding their host.
+    const inScope = row => Boolean(row.archived) === (archived === "1");
+    const known = new Set(threads.filter(t => !cached?.has(t.threadId) && inScope(t)).map(t => t.threadId));
+    for (const row of page.data) known.add(row.threadId);
+    const needed = new Map();
+    const parent = query.get("parentThreadId");
+    if (parent && !query.has("cursor")) {
+      for (const edge of links) {
+        if (edge.parentId === parent && !known.has(edge.threadId)) needed.set(edge.threadId, edge.engine);
+      }
+    } else if (!parent) {
+      const byId = new Map(links.map(e => [e.threadId, e]));
+      for (const id of known) {
+        let edge = byId.get(id);
+        while (edge && !known.has(edge.parentId) && !needed.has(edge.parentId)) {
+          needed.set(edge.parentId, edge.parentEngine);
+          edge = byId.get(edge.parentId);
+        }
+      }
+    }
+    if (!needed.size) return page;
+    const signal = AbortSignal.timeout(10_000);
+    const requests = [...needed];
+    for (let offset = 0; offset < requests.length; offset += 4) {
+      const rows = await Promise.all(requests.slice(offset, offset + 4).map(async ([id, engine]) => {
+        try {
+          const scope = engine === "codex" ? "?storeId=personal" : "";
+          const row = await api(`${conversationPath(engine)}/${encodeURIComponent(id)}${scope}`, { signal });
+          if (row.threadId === id && inScope(row)) return row;
+        } catch (error) {
+          // A failed ancestor read leaves the child visible in its own project.
+          // Child expansions have the pager's normal error and retry control.
+          if (parent && error.status !== 404) throw error;
+        }
+      }));
+      page.data.push(...rows.filter(Boolean));
+      if (signal.aborted) break;
+    }
+    return page;
+  };
+}

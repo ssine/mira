@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { Collaboration, collaborationTree } from "../server/public/collaboration.js";
+import { withCollaborationDirectory } from "../server/public/conversation-pages.js";
+import { Collaboration, collaborationTree, sidebarTree } from "../server/public/collaboration.js";
 import { buildThreadTree } from "../server/public/thread-list.js";
 
 test("cross-engine creation is a sidebar projection and preserves native ownership", () => {
@@ -21,6 +22,105 @@ test("cross-engine creation is a sidebar projection and preserves native ownersh
   assert.deepEqual(threads, snapshot);
   const filtered = buildThreadTree(collaborationTree(threads.slice(2), parents));
   assert.equal(filtered.roots[0].threadId, "a");
+});
+
+const project = ({ runtimeNodeId = "local", cwd }) => ({ key: runtimeNodeId + cwd, nodeId: runtimeNodeId, cwd });
+const catalog = (...rows) => rows.map(([cwd, count, runtimeNodeId]) => ({ ...project({ cwd, runtimeNodeId }), count }));
+
+test("only independent roots contribute workspaces and hidden counts across engines and nodes", () => {
+  const threads = [
+    { threadId: "host", cwd: "/work", engine: "antigravity" },
+    { threadId: "a1", cwd: "/work/a1", engine: "codex", listRoot: true },
+    { threadId: "a2", cwd: "/work/a2", engine: "antigravity", runtimeNodeId: "remote" },
+    { threadId: "shared", cwd: "/work", engine: "claude" },
+    { threadId: "native", cwd: "/work", parentThreadId: "host", listRoot: false },
+    { threadId: "ordinary", cwd: "/work/a1" },
+    { threadId: "orphan", cwd: "/unpaired" },
+  ];
+  const projects = catalog(["/work", 2], ["/work/a1", 3], ["/work/a2", 1, "remote"], ["/work/a2", 1], ["/old", 6], ["/unpaired", 1]);
+  const snapshot = structuredClone({ threads, projects });
+  const parents = new Map([["a1", "host"], ["a2", "host"], ["shared", "a1"], ["native", "host"], ["orphan", "filtered"]]);
+  const edges = threads.slice(1, 4).map(t => ({ ...t, parentId: parents.get(t.threadId) }));
+  for (const directory of [edges, null]) {
+    const { groups, parentById } = sidebarTree(threads, parents, projects, directory, project);
+    assert.deepEqual([...groups.values()].map(p => [p.key, p.count, p.threads.map(t => t.threadId)]), [
+      ["local/work", 1, ["host"]], ["local/work/a1", 2, ["ordinary"]],
+      ["local/work/a2", 1, []], ["local/old", 6, []], ["local/unpaired", 1, ["orphan"]],
+    ]);
+    assert.equal(parentById.get("shared"), "a1");
+    assert.equal(parentById.get("native"), "host");
+  }
+  assert.deepEqual({ threads, projects }, snapshot);
+});
+
+test("off-page participants do not produce empty projects and load on disclosure", async () => {
+  const host = { threadId: "host", cwd: "/work", childCount: 0, subagentCount: 0 };
+  const child = { threadId: "child", cwd: "/work/a1", engine: "claude" };
+  const edge = { ...child, parentId: "host", parentEngine: "codex" };
+  const projects = catalog(["/work", 1], ["/work/a1", 1]);
+  const state = { threads: [], edges: null };
+  const calls = [];
+  const read = withCollaborationDirectory(async q => ({ paged: true, data: q.has("parentThreadId") ? [] : [host] }), async url => {
+    calls.push(url);
+    if (url.endsWith("archived=0")) return { data: [], nextCursor: "next" };
+    if (url.endsWith("cursor=next")) return { data: [edge] };
+    assert.equal(url, "/v1/claude/conversations/child");
+    return child;
+  }, () => state);
+  const page = await read(new URLSearchParams({ view: "roots", head: "1" }));
+  state.threads = page.data;
+  state.edges = page.collaborationEdges;
+  assert.equal(calls.length, 2);
+  for (const rows of [[], state.threads]) {
+    const { groups } = sidebarTree(rows, new Map(), projects, state.edges, project);
+    assert.deepEqual([...groups.keys()], ["local/work"]);
+    if (rows.length) {
+      const root = groups.get("local/work").threads[0];
+      assert.equal(root.thread.childCount, 1);
+      assert.equal(root.descendantCount, 1);
+      assert.equal(root.children.length, 0);
+    }
+  }
+  const children = new URLSearchParams({ view: "children", parentThreadId: "host" });
+  state.threads.push(...(await read(children)).data);
+  await read(children);
+  assert.equal(calls.length, 3);
+  const { groups } = sidebarTree(state.threads, new Map(), projects, state.edges, project);
+  assert.deepEqual([...groups.keys()], ["local/work"]);
+  assert.equal(groups.get("local/work").threads[0].children[0].threadId, "child");
+});
+
+test("a participant with its own off-page child keeps a disclosure under the original host", () => {
+  const threads = [{ threadId: "host", cwd: "/work" }, { threadId: "child", cwd: "/a" }];
+  const edges = [
+    { threadId: "child", parentId: "host", cwd: "/a" },
+    { threadId: "grandchild", parentId: "child", cwd: "/b" },
+  ];
+  const projects = catalog(["/work", 1], ["/a", 1], ["/b", 1]);
+  const { groups } = sidebarTree(threads, new Map(), projects, edges, project);
+  assert.deepEqual([...groups.keys()], ["local/work"]);
+  const [root] = groups.get("local/work").threads;
+  assert.equal(root.descendantCount, 2);
+  assert.equal(root.children[0].thread.childCount, 1);
+});
+
+test("a recent child brings its older host into the page, with a reachable fallback if the host disappears", async () => {
+  const child = { threadId: "child", cwd: "/work/a1", engine: "codex" };
+  const host = { threadId: "host", cwd: "/work", engine: "antigravity" };
+  const edges = [{ ...child, parentId: "host", parentEngine: "antigravity" }];
+  let unavailable = false;
+  const read = withCollaborationDirectory(async () => ({ paged: true, data: [child] }), async url => {
+    if (url.includes("collaboration/parents")) return { data: edges };
+    assert.equal(url, "/v1/antigravity/conversations/host");
+    if (unavailable) throw new Error("deleted");
+    return host;
+  }, () => ({ threads: [host], cached: new Set(["host"]) }));
+  const query = new URLSearchParams({ view: "roots" });
+  assert.deepEqual((await read(query)).data, [child, host]);
+  unavailable = true;
+  const page = await read(query);
+  const { groups } = sidebarTree(page.data, new Map(), catalog(["/work/a1", 1]), page.collaborationEdges, project);
+  assert.equal(groups.get("local/work/a1").threads[0].threadId, "child");
 });
 
 test("parent lookup is paged and only fetches newly visible IDs", async () => {

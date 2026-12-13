@@ -116,7 +116,7 @@ func TestCollaborationRoundTrip(t *testing.T) {
 			return nil
 		}
 	}
-	in := collaborationInput{Source: host, Agent: "a1", TopicID: config.TopicID, Notify: true}
+	in := collaborationInput{Source: host, Agent: "a1", TopicID: config.TopicID, Notify: true, Cwd: "/work/a1"}
 	a := f.collabCLI("create", in, 200)
 	if a["remainingCreates"] != float64(31) || a["targetId"] == "" {
 		t.Fatal(a)
@@ -159,6 +159,27 @@ func TestCollaborationRoundTrip(t *testing.T) {
 	case m := <-turns:
 		t.Fatalf("unexpected recursive callback %v", m)
 	case <-time.After(1200 * time.Millisecond):
+	}
+	f.collabCLI("parents?archived=0", nil, 403)
+	directory := func(query string) []any {
+		return f.call("GET", collabPrefix+"parents?"+query, nil)["data"].([]any)
+	}
+	edges := directory("archived=0")
+	if len(edges) != 1 || object(edges[0])["threadId"] != id || object(edges[0])["parentId"] != host ||
+		object(edges[0])["runtimeNodeId"] != f.nodeID || object(edges[0])["cwd"] != "/work/a1" ||
+		object(edges[0])["engine"] != "antigravity" || object(edges[0])["parentEngine"] != "claude" {
+		t.Fatal(edges)
+	}
+	if len(directory("cursor="+id)) != 0 {
+		t.Fatal("cursor repeated a child")
+	}
+	exec("UPDATE mira_claude_sessions SET archived=true WHERE session_id=$1", host)
+	if len(directory("archived=0")) != 0 || len(directory("archived=1")) != 0 {
+		t.Fatal("split archive filters must leave the child reachable")
+	}
+	exec("UPDATE mira_agy_sessions SET archived=true WHERE id=$1", id)
+	if len(directory("archived=1")) != 1 {
+		t.Fatal("archived pair lost its relationship")
 	}
 }
 func TestCollaborationSharedLimit(t *testing.T) {
@@ -292,6 +313,10 @@ func TestCollaborationCodex(t *testing.T) {
 			}
 			time.Sleep(150 * time.Millisecond)
 		}
+	}
+	edges := f.call("GET", collabPrefix+"parents?archived=0", nil)["data"].([]any)
+	if len(edges) != 1 || object(edges[0])["threadId"] != h.thread || object(edges[0])["engine"] != "codex" {
+		t.Fatal(edges)
 	}
 }
 

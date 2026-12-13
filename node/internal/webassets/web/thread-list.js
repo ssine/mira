@@ -30,7 +30,9 @@ export function buildThreadTree(threads) {
       entry.descendantCount += 1 + child.descendantCount;
       if ((Date.parse(child.updatedAt) || 0) > (Date.parse(entry.updatedAt) || 0)) entry.updatedAt = child.updatedAt;
     }
-    entry.descendantCount = entry.thread.subagentCount ?? entry.descendantCount;
+    // The direct-child count can include rows fetched only on disclosure.
+    const unloaded = Math.max(0, (entry.thread.childCount ?? 0) - entry.children.length);
+    entry.descendantCount = entry.thread.subagentCount ?? (entry.descendantCount + unloaded);
     entry.children.sort(compareThreadsByRecency);
   }
   roots.sort(compareThreadsByRecency);

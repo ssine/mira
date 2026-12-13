@@ -70,6 +70,8 @@ func (s *Server) withPrompt(ctx context.Context, id, base string) (string, error
 func (s *Server) collaborationAdmin(ctx context.Context, w http.ResponseWriter, r *http.Request, op string) error {
 	if r.Method == "GET" {
 		switch op {
+		case "parents":
+			return s.collaborationDirectory(ctx, w, r)
 		case "templates":
 			data := []promptConfiguration{{ID: "auto", Name: "自动协作", Prompt: collaborationPrompt, Revision: 1}}
 			rows, err := s.pool.Query(ctx, "SELECT id::text,name,prompt,revision FROM mira_prompt_templates ORDER BY updated_at DESC")
@@ -362,4 +364,66 @@ func (s *Server) controlCollaboration(ctx context.Context, w http.ResponseWriter
 		}
 	}
 	return writeJSON(w, 200, map[string]string{"state": c.Action})
+}
+
+// The project catalogs cover every root, even when neither end of a creation
+// edge is on the first page. Read only navigation metadata for those edges.
+// A missing or separately archived parent leaves its child independently visible.
+func (s *Server) collaborationDirectory(ctx context.Context, w http.ResponseWriter, r *http.Request) error {
+	q := r.URL.Query()
+	cursor := q.Get("cursor")
+	if cursor != "" && !claudeUUID(cursor) {
+		return collabError(400, "Invalid directory cursor")
+	}
+	const limit = 500
+	rows, err := s.pool.Query(ctx, `WITH edges AS (
+ SELECT target_id,source_id FROM mira_collaboration_requests
+ WHERE kind='create' AND source_id IS NOT NULL AND target_id IS NOT NULL
+ AND target_id>coalesce(nullif($1,'')::uuid,'00000000-0000-0000-0000-000000000000'::uuid)
+ ORDER BY target_id LIMIT $2
+), ids AS (
+ SELECT target_id AS id FROM edges UNION SELECT source_id FROM edges
+), visible AS (
+ SELECT i.id,'claude' AS engine,c.node_id::text AS node_id,c.cwd FROM ids i
+ JOIN mira_claude_sessions c ON c.session_id=i.id WHERE c.archived=$3
+ UNION ALL SELECT i.id,'antigravity',a.node_id::text,a.cwd FROM ids i
+ JOIN mira_agy_sessions a ON a.id=i.id WHERE a.archived=$3
+ UNION ALL SELECT i.id,'codex',coalesce(r.node_id::text,''),coalesce(p.cwd,'') FROM ids i
+ JOIN codex_thread_projections p ON p.store_id='personal' AND p.thread_id=i.id::text
+ LEFT JOIN mira_codex_thread_runtimes r ON r.store_id=p.store_id AND r.thread_id=p.thread_id
+ LEFT JOIN LATERAL (SELECT action FROM mira_thread_actions WHERE store_id=p.store_id AND thread_id=p.thread_id ORDER BY action_seq DESC LIMIT 1) t ON true
+ WHERE coalesce(p.parent_thread_id,'')='' AND coalesce(t.action,'')<>'delete' AND coalesce(t.action='archive',false)=$3
+)
+SELECT e.target_id::text,e.source_id::text,coalesce(c.engine,''),coalesce(p.engine,''),coalesce(c.node_id,''),coalesce(c.cwd,'')
+FROM edges e LEFT JOIN visible c ON c.id=e.target_id LEFT JOIN visible p ON p.id=e.source_id ORDER BY e.target_id`, cursor, limit, q.Get("archived") == "1")
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	type edge struct {
+		ThreadID      string `json:"threadId"`
+		ParentID      string `json:"parentId"`
+		Engine        string `json:"engine"`
+		ParentEngine  string `json:"parentEngine"`
+		RuntimeNodeID string `json:"runtimeNodeId"`
+		Cwd           string `json:"cwd"`
+	}
+	data := []edge{}
+	var next string
+	for n := 1; rows.Next(); n++ {
+		var e edge
+		if err := rows.Scan(&e.ThreadID, &e.ParentID, &e.Engine, &e.ParentEngine, &e.RuntimeNodeID, &e.Cwd); err != nil {
+			return err
+		}
+		if n == limit {
+			next = e.ThreadID
+		}
+		if e.Engine != "" && e.ParentEngine != "" {
+			data = append(data, e)
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return err
+	}
+	return writeJSON(w, 200, map[string]any{"data": data, "nextCursor": next})
 }

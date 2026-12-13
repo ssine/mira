@@ -6,6 +6,18 @@ cycles cannot hide a conversation. Ordinary forks remain roots. A complete,
 lightweight project directory keeps old projects reachable even when their
 conversations are not in the first page.
 
+The engine catalogs count a main session created by another Agent as a root
+in its execution directory. The sidebar reads `GET /v1/collaboration/parents?archived=0`
+alongside the global roots page to reconcile those counts across engines.
+This administrator read scans at most 500 creation links per page. Continue with
+`cursor=nextCursor` until the cursor is empty, even after an empty page. Only
+links with both endpoints in the current archive filter are returned. Each link
+supplies the two IDs, engines and the child's Node and cwd. The sidebar subtracts
+each nested session once from its original project, including off-page sessions.
+It fetches missing ancestor summaries for recent children and reads older
+participants on expansion. If a parent cannot be read, a loaded child remains
+accessible at its own cwd. Native ownership and execution directories never change.
+
 `GET /v1/codex/threads?storeId=personal&view=roots&limit=50&archived=0`
 returns `{paged, data, projects, total, nextCursor}`. Limits are 1–100 (default 50).
 The legacy endpoint without `view` retains its existing contract.

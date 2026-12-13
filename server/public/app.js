@@ -7,7 +7,7 @@ import { FileReader, FileWorkspace, detectTextChunk, encodingLabel, fileActions,
 import { FileLinks, defaultFileAction } from "/file-links.js";
 import { ClaudeRuntime, claudeHistoryAcknowledgementRequired, claudeTrace } from "/claude.js";
 import { antigravityTrace, summarizeSteps } from "/antigravity.js";
-import { conversationPageReader } from "/conversation-pages.js";
+import { conversationPageReader, withCollaborationDirectory } from "/conversation-pages.js";
 import { FitAddon } from "/vendor/xterm-addon-fit.js";
 import { Terminal } from "/vendor/xterm.js";
 import DOMPurify from "/vendor/dompurify.js";
@@ -35,9 +35,9 @@ import { compactTokenUsage, compactTokenCount, tokenCount, tokenUsageTitle, form
 import { TraceImages } from "/trace-images.js";
 import { collectCodexTranscript, collectImages, embedDiagrams, exportedImages, exportFilename, exportMarkdownRenderer, renderConversationHtml } from "/conversation-export.js";
 import { invalidateModelCatalog, readModelCatalog } from "/thread-model.js";
-import { buildThreadTree, splitProjectThreads } from "/thread-list.js";
+import { splitProjectThreads } from "/thread-list.js";
 import { ThreadPager, mergeThreadPages } from "/thread-pages.js";
-import { Collaboration, collaborationTree } from "/collaboration.js";
+import { Collaboration, sidebarTree } from "/collaboration.js";
 import { ConversationComparison, AgentTargets } from "/conversation-batches.js";
 
 const $ = (selector) => document.querySelector(selector);
@@ -6321,11 +6321,10 @@ function renderAgentThreads(revealSelection = false) {
     : active?.dataset.pageView ? ["pageView", active.dataset.pageView, active.dataset.pageKey]
     : active?.tagName === "SUMMARY" ? ["summary", active.parentElement.dataset.subagentParent || active.parentElement.dataset.projectKey || active.parentElement.dataset.historyKey] : null;
   clear(list);
-  const groups = new Map();
   const paged = agent.threadPager?.enabled;
-  if (paged) for (const project of agent.threadPager.projects) groups.set(project.key, { ...project, threads: [] });
   const threads = agent.threads.filter(thread => Boolean(thread.archived) === agent.showArchived);
-  const { roots, parentById } = buildThreadTree(collaborationTree(threads, collaboration.parents));
+  const { groups, parentById } = sidebarTree(threads, collaboration.parents,
+    paged ? agent.threadPager.projects : [], agent.threadPager?.collaborationEdges, projectForThread);
   const selectedAncestors = new Set();
   let selectedRoot = agent.threadId;
   while (parentById.has(selectedRoot)) {
@@ -6334,11 +6333,9 @@ function renderAgentThreads(revealSelection = false) {
     if (revealSelection) agent.subagentOpen.set(selectedRoot, true);
   }
   const renderedAt = Date.now();
-  for (const entry of roots) {
-    const project = projectForThread(entry.thread);
-    if (!groups.has(project.key)) groups.set(project.key, { ...project, threads: [] });
-    groups.get(project.key).threads.push(entry);
-    if (revealSelection && entry.threadId === selectedRoot) agent.projectOpen.set(project.key, true);
+  if (revealSelection) {
+    const root = threads.find(thread => thread.threadId === selectedRoot);
+    if (root) agent.projectOpen.set(projectForThread(root).key, true);
   }
   if (agent.draftProject && !groups.has(agent.draftProject.key)) groups.set(agent.draftProject.key, { ...agent.draftProject, threads: [] });
   if (!groups.size) list.append(element("div", "agent-list-empty", agent.showArchived ? "没有已归档的对话" : "添加项目目录，开始新的对话"));
@@ -7254,7 +7251,11 @@ async function showProjectDialog() {
 
 function threadPager() {
   agent.threadPager ??= new ThreadPager(
-    conversationPageReader(api, engineOf),
+    withCollaborationDirectory(conversationPageReader(api, engineOf), api, () => ({
+      edges: agent.threadPager.collaborationEdges,
+      threads: agent.threads,
+      cached: agent.cachedThreadIds,
+    })),
     page => {
       const previous = new Map(agent.threads.map(thread => [thread.threadId, thread.updatedAt]));
       const changed = mergeAgentThreadSummaries(page.data ?? [], page.removed);
@@ -7274,7 +7275,7 @@ function saveThreadListSnapshot() {
   if (agent.cachedThreadIds || agent.showArchived || !pager || pager.archived) return;
   const rows = agent.threads.filter(thread => !thread.archived)
     .sort((a, b) => (Date.parse(b.updatedAt) || 0) - (Date.parse(a.updatedAt) || 0)).slice(0, 400);
-  clientCache.writeSnapshot("threads", { rows, projects: pager.projects, enabled: pager.enabled });
+  clientCache.writeSnapshot("threads", { rows, projects: pager.projects, enabled: pager.enabled, collaborationEdges: pager.collaborationEdges });
 }
 
 function restoreThreadListSnapshot(snapshot) {
@@ -7282,6 +7283,7 @@ function restoreThreadListSnapshot(snapshot) {
   const pager = threadPager();
   pager.enabled = snapshot.enabled === true;
   pager.projects = Array.isArray(snapshot.projects) ? snapshot.projects : [];
+  pager.collaborationEdges = Array.isArray(snapshot.collaborationEdges) ? snapshot.collaborationEdges : null;
   agent.threads = snapshot.rows;
   agent.cachedThreadIds = new Set(snapshot.rows.map(thread => thread.threadId));
   for (const thread of snapshot.rows) acceptThreadTokenUsage(thread, 0);
@@ -7395,7 +7397,7 @@ async function loadThreadPath(threadId, epoch) {
 }
 
 function mergeAgentThreadSummaries(threads, removed = []) {
-  void collaboration.loadParents(threads);
+  if (!agent.threadPager?.collaborationEdges) void collaboration.loadParents(threads);
   const previous = new Map(agent.threads.map(thread => [thread.threadId, thread]));
   const selected = currentAgentThread();
   agent.threads = agent.threadPager?.enabled ? mergeThreadPages(agent.threads, threads, removed) : [...threads];

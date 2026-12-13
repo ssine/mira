@@ -80,6 +80,9 @@ async function startCollaborationFixture() {
   const nowMs = Date.now();
   const iso = offsetMs => new Date(nowMs + offsetMs).toISOString();
   const tinyPng = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=";
+  codexThreads.set(prodHostId, {
+    ...codexThreads.get(soloId), threadId: prodHostId, title: "主持调研", updatedAt: iso(-40_000),
+  });
   codexThreads.set(soloInterleavedId, {
     engine: "codex",
     threadId: soloInterleavedId,
@@ -147,7 +150,7 @@ async function startCollaborationFixture() {
       engine: "claude",
       threadId: prodClaudeId,
       sessionId: prodClaudeId,
-      cwd: "/work",
+      cwd: "/work/a1",
       title: "调研企微规则",
       runtimeNodeId: nodeId,
       nodeAccountId: claudeAcct,
@@ -170,7 +173,7 @@ async function startCollaborationFixture() {
       engine: "antigravity",
       threadId: prodAgyId,
       sessionId: prodAgyId,
-      cwd: "/work",
+      cwd: "/work/a2",
       title: "调研企微规则",
       runtimeNodeId: nodeId,
       nodeAccountId: agyAcct,
@@ -224,6 +227,12 @@ async function startCollaborationFixture() {
       activation = parsed;
       return json({ instructions: "TEMPLATE FIXTURE --original " + parsed.topicId });
     }
+    if (path === "/v1/collaboration/parents" && req.method === "GET") {
+      return json({ data: children.map(threadId => {
+        const { engine, runtimeNodeId, cwd } = codexThreads.get(threadId) ?? nativeSessions.get(threadId).summary;
+        return { threadId, parentId: prodHostId, engine, parentEngine: "codex", runtimeNodeId, cwd };
+      }) });
+    }
     if (path === "/v1/collaboration/parents") return json({ parents: Object.fromEntries(children.map(id => [id, prodHostId])) });
     if (path === "/v1/collaboration/overview") {
       const id = url.searchParams.get("threadId");
@@ -249,6 +258,7 @@ async function startCollaborationFixture() {
 
     // Codex routes
     if (path === "/v1/codex/threads" && req.method === "GET") {
+      if (url.searchParams.get("view") === "children") return json({ paged: true, data: [], nextCursor: null });
       const data = [...codexThreads.values()].map(({ trace, ...summary }) => summary);
       return json({ paged: true, data, projects: [{ key: JSON.stringify([nodeId, "/work"]), nodeId, cwd: "/work", count: data.length, updatedAt: new Date().toISOString() }], total: data.length, nextCursor: null });
     }
@@ -287,7 +297,9 @@ async function startCollaborationFixture() {
       const engine = nativeMatch[1], rest = nativeMatch[2];
       if (rest === "conversations") {
         const data = [...nativeSessions.values()].filter(s => s.engine === engine).map(s => s.summary);
-        return json({ paged: true, data, projects: data.length ? [{ key: JSON.stringify([nodeId, "/work"]), nodeId, cwd: "/work", count: data.length, updatedAt: new Date().toISOString() }] : [], total: data.length, nextCursor: null });
+        const projects = data.map(({ cwd, updatedAt }) => ({ key: JSON.stringify([nodeId, cwd]), nodeId, cwd, count: 1, updatedAt }));
+        // The older Claude participant is in the project catalog but outside the first page.
+        return json({ paged: true, data: data.filter(t => t.threadId !== prodClaudeId), projects, total: data.length, nextCursor: null });
       }
       if (rest.startsWith("conversations/")) {
         const id = rest.slice("conversations/".length);
@@ -502,6 +514,15 @@ try {
   await page.goto(`${fixture.origin}/?thread=${soloId}`);
   await page.locator(".trace-card.assistant").waitFor();
   assert.equal(await page.locator("#conversationBatchBar").isHidden(), true, "solo conversation must not show batch bar");
+
+  // The same-directory participant and two isolated workspaces all belong to the host.
+  const branch = page.locator(`#agentThreadList details[data-subagent-parent="${prodHostId}"]`);
+  await branch.locator("summary").first().click();
+  await branch.locator(`[data-thread-row="${prodClaudeId}"]`).waitFor();
+  assert.equal(await branch.locator("[data-thread-row]").count(), 3);
+  assert.deepEqual(await page.locator("#agentThreadList .thread-project-identity strong").allTextContents(), ["work"]);
+  assert.equal(await page.locator("#agentThreadList .thread-project-count").textContent(), "3 对话");
+  assert.equal(await page.locator("#agentThreadList .thread-project-history").count(), 0);
 
   await page.keyboard.press("Alt+n");
   await page.locator("#conversationInput").fill("  比较三个引擎的并发策略\n保留原文。  ");
