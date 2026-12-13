@@ -265,57 +265,11 @@ func (server *Server) routeClaude(ctx context.Context, w http.ResponseWriter, r 
 			if err != nil {
 				return true, err
 			}
-			requestID, nodeID, cwd := claudeString(body, "requestId"), claudeString(body, "nodeId"), claudeString(body, "cwd")
-			if !claudeUUID(requestID) || !claudeUUID(nodeID) || cwd == "" || strings.ContainsRune(cwd, 0) {
-				return true, claudeError(400, "requestId, nodeId and an absolute cwd are required")
-			}
-			node, err := server.nodes.Get(ctx, nodeID, false)
+			created, err := server.createClaudeSession(ctx, body)
 			if err != nil {
 				return true, err
 			}
-			if node == nil || node.ApprovalStatus != "approved" || node.Capabilities["claudeRuntimeV1"] != true {
-				return true, claudeError(409, "Choose an approved Claude-capable Node")
-			}
-			encoded, _ := json.Marshal(body)
-			digest := sha256.Sum256(encoded)
-			creationDigest := hex.EncodeToString(digest[:])
-			if !claudeCwd(cwd, node.Platform) {
-				return true, claudeError(400, "cwd must be an absolute path on the execution Node")
-			}
-			id, _ := randomUUID()
-			accountID := claudeString(body, "nodeAccountId")
-			if accountID != "" {
-				var valid bool
-				if !claudeUUID(accountID) {
-					return true, claudeError(400, "Invalid Claude account")
-				}
-				if err = server.pool.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM mira_claude_accounts WHERE node_account_id=$1 AND node_id=$2 AND deleted_at IS NULL)`, accountID, nodeID).Scan(&valid); err != nil {
-					return true, err
-				}
-				if !valid {
-					return true, claudeError(409, "Claude account is unavailable on this Node")
-				}
-			}
-			title := strings.ReplaceAll(claudeString(body, "title"), "\x00", "")
-			if len(title) > 512 {
-				title = string([]rune(title)[:min(128, len([]rune(title)))])
-			}
-			_, err = server.pool.Exec(ctx, `INSERT INTO mira_claude_sessions(session_id,request_id,node_id,cwd,title,model,create_digest,node_account_id) VALUES($1,$2,$3,$4,$5,$6,$7,NULLIF($8,'')::uuid) ON CONFLICT(request_id) DO NOTHING`, id, requestID, nodeID, cwd, title, claudeString(body, "model"), creationDigest, accountID)
-			if err != nil {
-				return true, err
-			}
-			s, err := scanClaude(server.pool.QueryRow(ctx, `SELECT `+claudeColumns+` FROM mira_claude_sessions WHERE request_id=$1`, requestID))
-			if err != nil {
-				return true, err
-			}
-			var storedDigest string
-			if err = server.pool.QueryRow(ctx, `SELECT create_digest FROM mira_claude_sessions WHERE session_id=$1`, s.ID).Scan(&storedDigest); err != nil {
-				return true, err
-			}
-			if storedDigest != creationDigest {
-				return true, claudeError(409, "Creation request ID was already used with different parameters")
-			}
-			return true, writeJSON(w, 200, s)
+			return true, writeJSON(w, 200, created)
 		}
 	}
 	if len(parts) < 2 || parts[0] != "sessions" || !claudeUUID(parts[1]) {
@@ -699,6 +653,11 @@ func (server *Server) claudeStartTurn(ctx context.Context, w http.ResponseWriter
 	if err != nil {
 		return err
 	}
+	return server.startClaudeSession(ctx, b, s, func(value any) error { return writeJSON(w, 200, value) })
+}
+
+func (server *Server) startClaudeSession(ctx context.Context, b map[string]any, s claudeSession, reply func(any) error) error {
+	var err error
 	turnID := claudeString(b, "requestId")
 	text := claudeString(b, "text")
 	nodeID := claudeString(b, "nodeId")
@@ -719,7 +678,7 @@ func (server *Server) claudeStartTurn(ctx context.Context, w http.ResponseWriter
 		if owner != s.ID || string(previous) != string(request) {
 			return claudeError(409, "Turn request ID already used")
 		}
-		return writeJSON(w, 200, map[string]any{"turnId": turnID, "replayed": true})
+		return reply(map[string]any{"turnId": turnID, "replayed": true})
 	}
 	if !errors.Is(replayErr, pgx.ErrNoRows) {
 		return replayErr
@@ -751,6 +710,10 @@ func (server *Server) claudeStartTurn(ctx context.Context, w http.ResponseWriter
 		return err
 	}
 	instructions = claudeMiraInstructions + instructions
+	instructions, err = server.withPrompt(ctx, s.ID, instructions)
+	if err != nil {
+		return err
+	}
 	tx, err := server.pool.Begin(ctx)
 	if err != nil {
 		return err
@@ -767,7 +730,7 @@ func (server *Server) claudeStartTurn(ctx context.Context, w http.ResponseWriter
 		if priorSession != s.ID || string(prior) != string(request) {
 			return claudeError(409, "Turn request ID already used")
 		}
-		return writeJSON(w, 200, map[string]any{"turnId": turnID, "replayed": true})
+		return reply(map[string]any{"turnId": turnID, "replayed": true})
 	}
 	if !errors.Is(err, pgx.ErrNoRows) {
 		return err
@@ -863,7 +826,7 @@ func (server *Server) claudeStartTurn(ctx context.Context, w http.ResponseWriter
 	if err != nil {
 		return err
 	}
-	return writeJSON(w, 200, map[string]any{"turnId": turnID, "runtime": result})
+	return reply(map[string]any{"turnId": turnID, "runtime": result})
 }
 
 func (server *Server) claudeStorage(ctx context.Context, w http.ResponseWriter, r *http.Request, actor *foundation.Principal, id, op string) error {
@@ -1335,4 +1298,59 @@ func claudeRootOmitted(raw json.RawMessage) bool {
 		return e.Subtype == "thinking_tokens"
 	}
 	return false
+}
+
+func (server *Server) createClaudeSession(ctx context.Context, body map[string]any) (claudeSession, error) {
+	var err error
+	requestID, nodeID, cwd := claudeString(body, "requestId"), claudeString(body, "nodeId"), claudeString(body, "cwd")
+	if !claudeUUID(requestID) || !claudeUUID(nodeID) || cwd == "" || strings.ContainsRune(cwd, 0) {
+		return claudeSession{}, claudeError(400, "requestId, nodeId and an absolute cwd are required")
+	}
+	node, err := server.nodes.Get(ctx, nodeID, false)
+	if err != nil {
+		return claudeSession{}, err
+	}
+	if node == nil || node.ApprovalStatus != "approved" || node.Capabilities["claudeRuntimeV1"] != true {
+		return claudeSession{}, claudeError(409, "Choose an approved Claude-capable Node")
+	}
+	encoded, _ := json.Marshal(body)
+	digest := sha256.Sum256(encoded)
+	creationDigest := hex.EncodeToString(digest[:])
+	if !claudeCwd(cwd, node.Platform) {
+		return claudeSession{}, claudeError(400, "cwd must be an absolute path on the execution Node")
+	}
+	id, _ := randomUUID()
+	accountID := claudeString(body, "nodeAccountId")
+	if accountID != "" {
+		var valid bool
+		if !claudeUUID(accountID) {
+			return claudeSession{}, claudeError(400, "Invalid Claude account")
+		}
+		if err = server.pool.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM mira_claude_accounts WHERE node_account_id=$1 AND node_id=$2 AND deleted_at IS NULL)`, accountID, nodeID).Scan(&valid); err != nil {
+			return claudeSession{}, err
+		}
+		if !valid {
+			return claudeSession{}, claudeError(409, "Claude account is unavailable on this Node")
+		}
+	}
+	title := strings.ReplaceAll(claudeString(body, "title"), "\x00", "")
+	if len(title) > 512 {
+		title = string([]rune(title)[:min(128, len([]rune(title)))])
+	}
+	_, err = server.pool.Exec(ctx, `INSERT INTO mira_claude_sessions(session_id,request_id,node_id,cwd,title,model,create_digest,node_account_id) VALUES($1,$2,$3,$4,$5,$6,$7,NULLIF($8,'')::uuid) ON CONFLICT(request_id) DO NOTHING`, id, requestID, nodeID, cwd, title, claudeString(body, "model"), creationDigest, accountID)
+	if err != nil {
+		return claudeSession{}, err
+	}
+	s, err := scanClaude(server.pool.QueryRow(ctx, `SELECT `+claudeColumns+` FROM mira_claude_sessions WHERE request_id=$1`, requestID))
+	if err != nil {
+		return claudeSession{}, err
+	}
+	var storedDigest string
+	if err = server.pool.QueryRow(ctx, `SELECT create_digest FROM mira_claude_sessions WHERE session_id=$1`, s.ID).Scan(&storedDigest); err != nil {
+		return claudeSession{}, err
+	}
+	if storedDigest != creationDigest {
+		return claudeSession{}, claudeError(409, "Creation request ID was already used with different parameters")
+	}
+	return s, nil
 }

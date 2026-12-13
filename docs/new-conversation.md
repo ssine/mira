@@ -102,8 +102,9 @@ settings as before, and all of them stay selectable.
 
 Suggestions stay off the message path. The console never rewrites or delays
 the user's text, never injects an earlier conversation into a new one, and
-shows why each directory is offered. A managing Agent that routes or rewrites
-messages is deliberately not part of this.
+shows why each directory is offered. Users can separately opt into
+[Agent collaboration](agent-collaboration.md) from the template control. The
+selected host receives the original draft.
 
 ## Tests
 

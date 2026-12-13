@@ -104,6 +104,7 @@ jobs:
             tests/conversation_timeline_test.mjs \
             tests/conversation_export_test.mjs \
             tests/new_conversation_test.mjs \
+            tests/collaboration_test.mjs \
             tests/conversation_batches_test.mjs \
             tests/reasoning_content_test.mjs \
             tests/trace_copy_test.mjs

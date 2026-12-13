@@ -1111,7 +1111,8 @@ Commands:
   schedule       Manage scheduled scripts and execution history
   site           Register persistent public sites for Node loopback ports
   notify         Send a system alert to Android devices with notifications on
-  conversation   Search conversations, or read one (messages and tools) by ID
+  agent          List available agents
+  conversation   Search, read, create, send, wait, cancel or show current session
   app-server     Inspect, start, stop or connect to Codex App Server
   accounts       List this Node's Agent accounts (offline)
   codex          Choose a Codex account and run Codex CLI
@@ -1157,7 +1158,25 @@ native notifications in the Mira app. Levels map to separate Android channels
 Delivery retries every 30 seconds for up to 12 hours; the command returns once
 the alert is queued. It fails with no_notification_device when no device has
 notifications enabled. Authenticates with this Node's credential.`,
+		"agent": `Usage:
+  mira agent list [--json]
+
+Lists selected agents for this collaboration, or available account targets.`,
 		"conversation": `Usage:
+  mira conversation self [--json]
+  mira conversation create --agent <id> [--cwd <absolute-path>] (--original <topic-id> | --message <text> | --stdin)
+      [--notify-on-complete] [--request-id <uuid>] [--json]
+  mira conversation send <conversation-id> (--message <text> | --stdin)
+      [--notify-on-complete] [--request-id <uuid>] [--json]
+  mira conversation wait <request-id>... [--timeout 30m] [--json]
+  mira conversation cancel <request-id> [--json]
+
+Use mira agent list for selectors. The caller is the managed main conversation.
+--original <topic-id> uses the task and attachment references for the UUID in the host instructions.
+Retry the same command for the same topic and slot to recover its receipt.
+For other messages, retry with the same --request-id and exact input.
+wait and cancel take request IDs. Notifications are one-shot and opt-in.
+
   mira conversation search <terms...> [--any] [--engine codex|claude|antigravity] [--since YYYY-MM-DD]
       [--archived include|exclude|only] [--limit 20] [--json]
   mira conversation read <conversation-id> [--tail N] [--max N] [--after SEQ]
@@ -1496,7 +1515,7 @@ func printNodesHuman(writer io.Writer, value any, get bool) error {
 }
 
 func cliUsage() string {
-	return "usage: mira [--json] [--timeout 30s] <install|doctor|repair|uninstall|setup|start|stop|restart|status|version|update|identity|nodes|conversation|file|process|pty|screen|site|schedule|notify|app-server|codex|claude|agy|codex-runtime|ssh|scp|sftp> ..."
+	return "usage: mira [--json] [--timeout 30s] <install|doctor|repair|uninstall|setup|start|stop|restart|status|version|update|identity|nodes|agent|conversation|file|process|pty|screen|site|schedule|notify|app-server|codex|claude|agy|codex-runtime|ssh|scp|sftp> ..."
 }
 
 func cliExitCode(err error) int {
@@ -1726,8 +1745,18 @@ func RunCLI(ctx context.Context, args []string, stdin io.Reader, stdout, stderr 
 		result, err = client.runSite(commandCtx, remaining[1:])
 	case "notify":
 		result, err = client.runNotify(commandCtx, remaining[1:])
+	case "agent":
+		if len(remaining) != 2 || remaining[1] != "list" {
+			err = errors.New("usage: mira agent list")
+		} else {
+			result, err = client.runCollaboration(commandCtx, []string{"agents"}, stdin)
+		}
 	case "conversation", "conversations":
-		result, err = client.runConversation(commandCtx, remaining[1:], options.JSON)
+		if len(remaining) > 1 && remaining[1] != "search" && remaining[1] != "read" {
+			result, err = client.runCollaboration(commandCtx, remaining[1:], stdin)
+		} else {
+			result, err = client.runConversation(commandCtx, remaining[1:], options.JSON)
+		}
 	case "nodes":
 		result, err = client.runNodes(commandCtx, remaining[1:])
 	case "file":

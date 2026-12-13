@@ -1,0 +1,87 @@
+package node
+
+import (
+	"context"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"testing"
+)
+
+func TestCollaborationSource(t *testing.T) {
+	id := "bbbbbbbb-cccc-4ddd-9eee-000000000000"
+	for _, k := range []string{"MIRA_CONVERSATION_ID", "CODEX_SESSION_ID", "CLAUDE_CODE_SESSION_ID"} {
+		x, err := collaborationSource(func(key string) string {
+			if key == k {
+				return id
+			}
+			return ""
+		})
+		if err != nil || x != id {
+			t.Fatalf("%s: %s %v", k, x, err)
+		}
+	}
+	x, e := collaborationSource(func(k string) string { return "" })
+	if x != "" || e != nil {
+		t.Fatal(x, e)
+	}
+	if _, e = collaborationSource(func(k string) string {
+		if k == "MIRA_CONVERSATION_ID" {
+			return "aaaaaaab-cccc-4ddd-9eee-000000000000"
+		}
+		return id
+	}); e == nil {
+		t.Fatal("conflicting identities")
+	}
+}
+func TestCollaborationCLI(t *testing.T) {
+	id := "bbbbbbbb-cccc-4ddd-9eee-000000000000"
+	t.Setenv("MIRA_CONVERSATION_ID", id)
+	t.Setenv("CODEX_SESSION_ID", "")
+	t.Setenv("CLAUDE_CODE_SESSION_ID", "")
+	text := "\n原文。\n\t多行\n"
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var data map[string]any
+		if r.URL.Path != "/v1/collaboration/create" || json.NewDecoder(r.Body).Decode(&data) != nil || data["sourceId"] != id || data["message"] != text || data["notify"] != true || data["agent"] != "a1" {
+			t.Errorf("unexpected request %v", data)
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{"targetId": id, "status": "running", "remainingCreates": 0})
+	}))
+	defer server.Close()
+	client := &cliClient{identity: &persistedNodeState{ServerURL: server.URL}, http: server.Client()}
+	if _, err := client.runCollaboration(context.Background(), []string{"create", "--agent", "a1", "--stdin", "--notify-on-complete"}, strings.NewReader(text)); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestCollaborationOriginalCLI(t *testing.T) {
+	topic := "aa678901-abcd-4000-9000-0123456789ab"
+	id := "bbbbbbbb-cccc-4ddd-9eee-000000000000"
+	t.Setenv("MIRA_CONVERSATION_ID", id)
+	t.Setenv("CODEX_SESSION_ID", "")
+	t.Setenv("CLAUDE_CODE_SESSION_ID", "")
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var b map[string]any
+		if json.NewDecoder(r.Body).Decode(&b) != nil || b["message"] != "" || b["requestId"] != "" || b["topicId"] != topic || b["sourceId"] != id || b["agent"] != "a2" || b["cwd"] != "/work/b" {
+			t.Errorf("bad original delegation %v", b)
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{"requestId": id, "targetId": id})
+	}))
+	defer server.Close()
+	client := &cliClient{identity: &persistedNodeState{ServerURL: server.URL}, http: server.Client()}
+	args := []string{"create", "--agent", "a2", "--original", strings.ToUpper(topic), "--cwd", "/work/b"}
+	if _, e := client.runCollaboration(context.Background(), args, strings.NewReader("")); e != nil {
+		t.Fatal(e)
+	}
+	for _, bad := range [][]string{{"--original"}, {"--original", "latest"}, {"--original=", "--message", "x"}} {
+		if _, e := client.runCollaboration(context.Background(), append(args[:3:3], bad...), strings.NewReader("")); e == nil {
+			t.Fatalf("accepted %v", bad)
+		}
+	}
+	for _, other := range [][]string{{"--message", "x"}, {"--stdin"}, {"--request-id", id}, {"--message="}, {"--request-id="}} {
+		if _, e := client.runCollaboration(context.Background(), append(args, other...), strings.NewReader("")); e == nil {
+			t.Fatalf("accepted %v", other)
+		}
+	}
+}

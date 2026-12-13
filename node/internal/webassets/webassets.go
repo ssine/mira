@@ -53,6 +53,7 @@ var specs = map[string]assetSpec{
 	"/":                          {"web/index.html", "text/html; charset=utf-8"},
 	"/schedules.js":              {"web/schedules.js", "text/javascript; charset=utf-8"},
 	"/sites.js":                  {"web/sites.js", "text/javascript; charset=utf-8"},
+	"/collaboration.js":          {"web/collaboration.js", "text/javascript; charset=utf-8"},
 	"/app.js":                    {"web/app.js", "text/javascript; charset=utf-8"},
 	"/endpoint-router.js":        {"web/endpoint-router.js", "text/javascript; charset=utf-8"},
 	"/mira-socket.js":            {"web/mira-socket.js", "text/javascript; charset=utf-8"},

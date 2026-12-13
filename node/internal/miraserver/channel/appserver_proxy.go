@@ -528,6 +528,11 @@ func (channel *Channel) forwardAppServerMessage(ctx context.Context, proxy *prox
 		if method == "turn/completed" {
 			state = "idle"
 		}
+		if method == "turn/completed" {
+			if err := channel.recordCollaborationReply(ctx, proxy, observedID, turn, true); err != nil {
+				return err
+			}
+		}
 		if err := channel.recordExecutionStatus(ctx, proxy, observedID, method, state, stringValue(turn["id"])); err != nil {
 			return err
 		}
@@ -562,6 +567,9 @@ func (channel *Channel) forwardAppServerMessage(ctx context.Context, proxy *prox
 		}
 		if bound && requested != nil && isTurnStartMethod(requestMethod) && message["error"] == nil {
 			turn, _ := result["turn"].(map[string]any)
+			if err := channel.recordCollaborationReply(ctx, proxy, *requested, turn, false); err != nil {
+				return err
+			}
 			proxy.mu.Lock()
 			if _, exists := proxy.runningThreads[*requested]; exists && stringValue(turn["id"]) != "" {
 				proxy.runningThreads[*requested] = stringValue(turn["id"])
@@ -790,6 +798,12 @@ func (channel *Channel) forwardProxyClientMessage(ctx context.Context, proxy *pr
 				}
 				channel.sendProxyError(proxy, message["id"], err.Error(), -32005)
 				return nil
+			}
+			if method == "thread/resume" && channel.ConversationPrompt != nil && proxy.storeID == "personal" {
+				configured, err = channel.ConversationPrompt(ctx, threadID, configured)
+				if err != nil {
+					return err
+				}
 			}
 			if merged, ok := mergeDeveloperInstructions(params["developerInstructions"], miraCLIInstructions(target), configured); ok {
 				params["developerInstructions"] = merged

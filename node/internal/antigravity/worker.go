@@ -1486,7 +1486,7 @@ func (w *agyWorker) run() error {
 
 	cmd := exec.Command(w.spec.Binary, "acp", "--disable-telemetry")
 	cmd.Dir = w.cwd
-	cmd.Env = env
+	cmd.Env = append(env, "MIRA_CONVERSATION_ID="+w.spec.Session)
 	procgroup.Configure(cmd)
 	childIn, err := cmd.StdinPipe()
 	if err != nil {

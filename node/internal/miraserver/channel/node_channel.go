@@ -37,6 +37,7 @@ type invocationResult struct {
 type proxy struct {
 	runningThreads         map[string]string
 	recoveryFailureID      string
+	collaborationRequest   string
 	recoveryThreadID       string
 	mu                     sync.Mutex
 	targetNodeID           string
@@ -78,21 +79,22 @@ type activeThreadStart struct {
 }
 
 type Channel struct {
-	transports        *transport.Server
-	fileStreamsClosed bool
-	fileStreams       map[string]*fileStream
-	siteStreamsClosed bool
-	siteStreams       map[string]*siteStream
-	siteStreamBudget  int
-	siteIdleReclaimer func()
-	executionQueue    executionQueue
-	db                Database
-	nodes             NodeRegistry
-	auth              Authenticator
-	audit             AuditFunc
-	logger            *slog.Logger
-	upgrader          websocket.Upgrader
-	detachGrace       time.Duration
+	ConversationPrompt func(context.Context, string, string) (string, error)
+	transports         *transport.Server
+	fileStreamsClosed  bool
+	fileStreams        map[string]*fileStream
+	siteStreamsClosed  bool
+	siteStreams        map[string]*siteStream
+	siteStreamBudget   int
+	siteIdleReclaimer  func()
+	executionQueue     executionQueue
+	db                 Database
+	nodes              NodeRegistry
+	auth               Authenticator
+	audit              AuditFunc
+	logger             *slog.Logger
+	upgrader           websocket.Upgrader
+	detachGrace        time.Duration
 
 	mu           sync.Mutex
 	nodeSockets  map[string]*socket

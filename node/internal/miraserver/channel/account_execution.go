@@ -38,7 +38,8 @@ func (channel *Channel) claimExecution(ctx context.Context, proxy *proxy, thread
 	if err != nil || handled {
 		return revision, err
 	}
-	if !handoff {
+	// Automatic messages must never undo a concurrent user account switch.
+	if !handoff || proxy.actorKey == "internal:"+collaborationActor {
 		return 0, errors.New("此对话或父子会话已切换到其他账号，请重新打开主会话后再发送")
 	}
 	return channel.claimExecutionHandoff(ctx, proxy, threadID, root, turn)
@@ -393,6 +394,10 @@ func writeExecutionRoute(ctx context.Context, tx pgx.Tx, proxy *proxy, member ex
 	if changed {
 		revision++
 		state = "idle"
+	}
+	// Background delivery must never steer a user's in-flight turn.
+	if turn && proxy.actorKey == "internal:"+collaborationActor && (previous.State == "running" || previous.State == "starting") {
+		return 0, ErrConversationBusy
 	}
 	// Same-runtime turn/start can steer; retain its running state and turn ID.
 	starting := turn && state != "starting" && state != "running"

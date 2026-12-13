@@ -1,95 +1,10 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import {
-  clusterProjectBatchEntries,
-  defaultMultiTargets,
-  groupAdjacentBatchEntries,
-  indexBatches,
+  defaultAgentTargets,
   listNodeAccountChoices,
   mergeCodexTranscriptItems,
 } from "../server/public/conversation-batches.js";
-
-test("indexBatches orders members by slotIndex and maps both ways", () => {
-  const b1 = "10000000-0000-4000-8000-000000000001";
-  const t0 = "20000000-0000-4000-8000-000000000001";
-  const t1 = "20000000-0000-4000-8000-000000000002";
-  const t2 = "20000000-0000-4000-8000-000000000003";
-  const { byThread, byBatch } = indexBatches([{
-    batchId: b1,
-    createdAt: "2026-12-12T00:00:00Z",
-    members: [
-      { engine: "antigravity", threadId: t2, slotIndex: 2 },
-      { engine: "codex", threadId: t0, slotIndex: 0 },
-      { engine: "claude", threadId: t1, slotIndex: 1 },
-    ],
-  }]);
-  assert.equal(byThread.get(t0), b1);
-  assert.equal(byThread.get(t1), b1);
-  assert.equal(byThread.get(t2), b1);
-  assert.deepEqual(byBatch.get(b1).map(m => [m.engine, m.threadId, m.slotIndex]), [
-    ["codex", t0, 0],
-    ["claude", t1, 1],
-    ["antigravity", t2, 2],
-  ]);
-});
-
-test("groupAdjacentBatchEntries wraps adjacent 2+ same-batch entries without reordering", () => {
-  const batchMap = new Map([
-    ["a1", "b1"],
-    ["a2", "b1"],
-    ["a3", "b1"],
-    ["c1", "b2"],
-    ["c2", "b2"],
-  ]);
-  const entries = ["a1", "a2", "a3", "solo", "c1", "other", "c2"].map(threadId => ({ threadId }));
-  const grouped = groupAdjacentBatchEntries(entries, id => batchMap.get(id) || null);
-  assert.equal(grouped.length, 5);
-  assert.equal(grouped[0].type, "cluster");
-  assert.equal(grouped[0].batchId, "b1");
-  assert.deepEqual(grouped[0].entries.map(e => e.threadId), ["a1", "a2", "a3"]);
-  assert.deepEqual(grouped.slice(1).map(item => [item.type, item.entry.threadId]), [
-    ["single", "solo"],
-    ["single", "c1"],
-    ["single", "other"],
-    ["single", "c2"],
-  ]);
-});
-
-test("clusterProjectBatchEntries strongly binds same-batch threads despite interleaved updates and visible limits", () => {
-  const now = Date.parse("2026-12-13T11:00:00Z");
-  const cutoff = now - 7 * 24 * 60 * 60 * 1000;
-  const batchMap = new Map([["codex-0", "b1"], ["claude-1", "b1"], ["agy-2", "b1"]]);
-  const slotMap = new Map([["codex-0", 0], ["claude-1", 1], ["agy-2", 2]]);
-  const entries = [
-    { threadId: "solo-newest", updatedAt: "2026-12-13T10:59:00Z" },
-    { threadId: "codex-0", updatedAt: "2026-12-13T10:58:00Z" },
-    { threadId: "agy-2", updatedAt: "2026-12-13T10:57:00Z" },
-    { threadId: "solo-between-1", updatedAt: "2026-12-13T10:55:00Z" },
-    { threadId: "solo-between-2", updatedAt: "2026-12-13T10:54:00Z" },
-    { threadId: "solo-between-3", updatedAt: "2026-12-13T10:53:00Z" },
-    // Claude finished much earlier; would be separated & hidden under naive flat splitting!
-    { threadId: "claude-1", updatedAt: "2026-12-13T10:47:00Z" },
-    { threadId: "solo-old", updatedAt: "2026-12-01T00:00:00Z" },
-  ];
-
-  const { visible, hidden } = clusterProjectBatchEntries(
-    entries,
-    id => batchMap.get(id) || null,
-    id => slotMap.get(id) ?? 0,
-    { visibleLimit: 4, cutoff },
-  );
-
-  // Batch counts as 1 visible slot positioned by its newest member (10:58),
-  // with all 3 members kept together in slotIndex order [0, 1, 2].
-  assert.equal(visible.length, 4);
-  assert.equal(visible[0].type, "single");
-  assert.equal(visible[0].entry.threadId, "solo-newest");
-  assert.equal(visible[1].type, "cluster");
-  assert.equal(visible[1].batchId, "b1");
-  assert.deepEqual(visible[1].entries.map(e => e.threadId), ["codex-0", "claude-1", "agy-2"]);
-  assert.deepEqual(visible.slice(2).map(u => u.entry.threadId), ["solo-between-1", "solo-between-2"]);
-  assert.deepEqual(hidden.map(u => u.entry.threadId), ["solo-between-3", "solo-old"]);
-});
 
 test("mergeCodexTranscriptItems preserves prompts, deduplicates paired narratives, and keeps loaded tool details", () => {
   const initial = [
@@ -131,7 +46,7 @@ test("mergeCodexTranscriptItems preserves prompts, deduplicates paired narrative
   assert.equal(tool.toolDetail.pages[0].loaded, true);
 });
 
-test("listNodeAccountChoices & defaultMultiTargets pick distinct configured engines first", () => {
+test("listNodeAccountChoices & defaultAgentTargets pick distinct configured engines first", () => {
   const node = {
     nodeId: "00000000-0000-4000-8000-000000000001",
     capabilities: { appServer: true, codexAccountsV1: true, claudeRuntimeV1: true, claudeFastModeV1: true, antigravityRuntimeV1: true },
@@ -152,7 +67,7 @@ test("listNodeAccountChoices & defaultMultiTargets pick distinct configured engi
   assert.equal(choices.find(c => c.nodeAccountId === "a-claude").supportsFast, true);
   assert.equal(choices.find(c => c.nodeAccountId === "a-agy").supportsFast, false);
 
-  const defaults = defaultMultiTargets(choices);
+  const defaults = defaultAgentTargets(choices);
   assert.deepEqual(defaults.map(t => [t.engine, t.nodeAccountId]), [
     ["codex", "a-codex"],
     ["claude", "a-claude"],

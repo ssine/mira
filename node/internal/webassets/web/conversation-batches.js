@@ -1,8 +1,7 @@
 import { summarizeSteps } from "./antigravity.js";
-import { accountNode, accountQuery } from "./codex-accounts.js";
+import { accountNode } from "./codex-accounts.js";
 import { ClaudeRuntime } from "./claude.js";
 import { conversationPath, engineLabel, isNativeEngine } from "./engines.js";
-import { MiraSocket } from "./mira-socket.js";
 import { readModelCatalog } from "./thread-model.js";
 import { compactCost, compactTokenUsage } from "./thread-usage.js";
 import { activityStatus, activitySummary, formatActivityDuration, formatOutputRate, reasoningHeading, summarizeActivities } from "./trace-activity.js";
@@ -11,8 +10,8 @@ import { TraceImages } from "./trace-images.js";
 const LAST_TARGETS_STORAGE_KEY = "mira.multiSend.lastTargets.v1";
 const PRESETS_STORAGE_KEY = "mira.multiSend.presets.v1";
 const FILTER_MODE_STORAGE_KEY = "mira.batchCompare.filterMode";
-const MAX_MULTI_TARGETS = 6;
-const MIN_MULTI_TARGETS = 2;
+const MAX_TARGETS = 8;
+const MIN_TARGETS = 2;
 
 const EFFORT_LABELS = {
   minimal: "最低",
@@ -53,134 +52,6 @@ function normalizedEngine(engine) {
 
 function effortDisplay(effort) {
   return EFFORT_LABELS[effort] || effort;
-}
-
-// Pure helper: indexes GET /v1/conversation-batches payloads into fast lookup maps.
-export function indexBatches(batches = []) {
-  const byThread = new Map();
-  const byBatch = new Map();
-  for (const batch of batches) {
-    if (!batch?.batchId || !Array.isArray(batch.members) || !batch.members.length) continue;
-    const members = [...batch.members]
-      .filter(m => m && typeof m.threadId === "string" && m.threadId)
-      .map(m => ({
-        engine: normalizedEngine(m.engine),
-        threadId: m.threadId,
-        slotIndex: Number.isFinite(m.slotIndex) ? m.slotIndex : 0,
-        createdAt: m.createdAt || batch.createdAt || "",
-      }))
-      .sort((a, b) => a.slotIndex - b.slotIndex || String(a.createdAt).localeCompare(String(b.createdAt)) || a.threadId.localeCompare(b.threadId));
-    if (!members.length) continue;
-    byBatch.set(batch.batchId, members);
-    for (const member of members) byThread.set(member.threadId, batch.batchId);
-  }
-  return { byThread, byBatch };
-}
-
-// Pure helper: groups adjacent sidebar entries belonging to the same batch (2+)
-// without altering recency order or pagination semantics.
-export function groupAdjacentBatchEntries(entries = [], batchOf = () => null) {
-  const result = [];
-  let index = 0;
-  while (index < entries.length) {
-    const current = entries[index];
-    const batchId = batchOf(current.threadId);
-    if (batchId) {
-      const cluster = [current];
-      while (index + 1 < entries.length && batchOf(entries[index + 1].threadId) === batchId) {
-        cluster.push(entries[++index]);
-      }
-      if (cluster.length >= 2) {
-        result.push({ type: "cluster", batchId, entries: cluster });
-        index++;
-        continue;
-      }
-    }
-    result.push({ type: "single", entry: current });
-    index++;
-  }
-  return result;
-}
-
-function entryRecencyMs(entry) {
-  const value = Date.parse(entry?.updatedAt);
-  return Number.isFinite(value) ? value : 0;
-}
-
-// Pure helper: strongly binds same-batch conversations within a project into one
-// cluster positioned by the newest member's updatedAt, ordered internally by slotIndex,
-// and never split across visible/hidden project boundaries.
-export function clusterProjectBatchEntries(
-  entries = [],
-  batchOf = () => null,
-  slotOf = () => 0,
-  { visibleLimit = 4, cutoff = 0 } = {},
-) {
-  const byBatch = new Map();
-  const solos = [];
-  for (const entry of entries) {
-    const batchId = batchOf(entry.threadId);
-    if (batchId) {
-      if (!byBatch.has(batchId)) byBatch.set(batchId, []);
-      byBatch.get(batchId).push(entry);
-    } else {
-      solos.push(entry);
-    }
-  }
-
-  const units = [];
-  for (const [batchId, group] of byBatch) {
-    if (group.length >= 2) {
-      const ordered = [...group].sort((left, right) => {
-        const ls = slotOf(left.threadId);
-        const rs = slotOf(right.threadId);
-        return (Number.isFinite(ls) ? ls : 0) - (Number.isFinite(rs) ? rs : 0)
-          || String(left.threadId ?? "").localeCompare(String(right.threadId ?? ""));
-      });
-      let maxUpdatedAt = "";
-      let maxMs = -Infinity;
-      for (const entry of ordered) {
-        const ms = entryRecencyMs(entry);
-        if (ms > maxMs || (ms === maxMs && String(entry.updatedAt || "") > maxUpdatedAt)) {
-          maxMs = ms;
-          maxUpdatedAt = entry.updatedAt || "";
-        }
-      }
-      units.push({
-        type: "cluster",
-        batchId,
-        entries: ordered,
-        updatedAt: maxUpdatedAt,
-        sortId: ordered[0]?.threadId || batchId,
-      });
-    } else {
-      solos.push(group[0]);
-    }
-  }
-  for (const entry of solos) {
-    units.push({
-      type: "single",
-      entry,
-      updatedAt: entry.updatedAt || "",
-      sortId: entry.threadId || "",
-    });
-  }
-
-  units.sort((left, right) =>
-    entryRecencyMs(right) - entryRecencyMs(left)
-    || String(right.sortId).localeCompare(String(left.sortId)));
-
-  const visible = [];
-  const hidden = [];
-  for (const unit of units) {
-    const updatedAt = Date.parse(unit.updatedAt);
-    if (visible.length < visibleLimit && Number.isFinite(updatedAt) && updatedAt >= cutoff) {
-      visible.push(unit);
-    } else {
-      hidden.push(unit);
-    }
-  }
-  return { visible, hidden };
 }
 
 const codexToolRangeEnd = page => /^t2:\d+:(\d+):\d+$/.exec(page?.cursor ?? "")?.[1] ?? page?.cursor;
@@ -324,8 +195,8 @@ export function listNodeAccountChoices(node) {
   return choices;
 }
 
-// Pure helper: chooses sensible default targets (distinct engines first) for first-time multi-send.
-export function defaultMultiTargets(choices = []) {
+// Pure helper: chooses sensible default targets (distinct engines first) for the collaboration picker.
+export function defaultAgentTargets(choices = []) {
   const usable = choices.filter(c => c.enabled && c.configured);
   if (!usable.length) return [];
   const picked = [];
@@ -333,13 +204,13 @@ export function defaultMultiTargets(choices = []) {
     const match = usable.find(c => c.engine === engine && c.isDefault) || usable.find(c => c.engine === engine);
     if (match) picked.push(match);
   }
-  if (picked.length < MIN_MULTI_TARGETS) {
+  if (picked.length < MIN_TARGETS) {
     for (const choice of usable) {
-      if (picked.length >= MIN_MULTI_TARGETS) break;
+      if (picked.length >= MIN_TARGETS) break;
       if (!picked.some(p => p.engine === choice.engine && p.nodeAccountId === choice.nodeAccountId)) picked.push(choice);
     }
   }
-  while (picked.length < MIN_MULTI_TARGETS) picked.push(usable[0]);
+  while (picked.length < MIN_TARGETS) picked.push(usable[0]);
   return picked.slice(0, 3).map(choice => ({
     engine: choice.engine,
     nodeId: choice.nodeId,
@@ -354,147 +225,14 @@ function accountChoiceKey(engine, nodeAccountId) {
   return `${normalizedEngine(engine)}:${nodeAccountId || ""}`;
 }
 
-function codexServiceTierParam(fast) {
-  return fast ? "priority" : null;
-}
-
-// Opens a short-lived isolated App Server WebSocket for one Codex operation,
-// independent of the page's primary single-conversation socket.
-async function withCodexSocket({ nodeId, nodeAccountId, timeoutMs = 120_000 }, fn) {
-  const scheme = location.protocol === "https:" ? "wss:" : "ws:";
-  const url = `${scheme}//${location.host}/v1/nodes/${encodeURIComponent(nodeId)}/app-server?storeId=personal${accountQuery(nodeAccountId)}`;
-  const socket = new MiraSocket(url, ["mira-client-v1"]);
-  const pending = new Map();
-  let nextId = 0, rejectOpen = null, failure = null;
-  const fail = error => {
-    failure ??= error;
-    rejectOpen?.(failure);
-    for (const req of pending.values()) req.reject(failure);
-    pending.clear();
-  };
-  const call = (method, params = {}, callTimeout = timeoutMs) => new Promise((resolve, reject) => {
-    if (failure || socket.readyState !== WebSocket.OPEN) {
-      reject(failure ?? new Error("Codex 连接已关闭"));
-      return;
-    }
-    const id = ++nextId;
-    const timer = callTimeout == null ? null : setTimeout(() => {
-      pending.delete(id);
-      reject(new Error(`${method} 请求超时`));
-    }, callTimeout);
-    pending.set(id, {
-      resolve: value => { clearTimeout(timer); resolve(value); },
-      reject: error => { clearTimeout(timer); reject(error); },
-    });
-    try {
-      socket.send(JSON.stringify({ id, method, params }));
-    } catch (error) {
-      clearTimeout(timer);
-      pending.delete(id);
-      reject(error);
-    }
-  });
-  socket.addEventListener("message", event => {
-    let msg;
-    try { msg = JSON.parse(event.data); } catch { return; }
-    if (!Object.hasOwn(msg, "result") && !Object.hasOwn(msg, "error")) return;
-    const req = pending.get(msg.id);
-    if (!req) return;
-    pending.delete(msg.id);
-    msg.error ? req.reject(new Error(msg.error.message || "Codex 请求失败")) : req.resolve(msg.result);
-  });
-  socket.addEventListener("close", () => fail(new Error("Codex 连接已关闭")));
-  socket.addEventListener("error", () => fail(new Error("无法连接到 Codex 运行节点")));
-  const openTimer = setTimeout(() => fail(new Error("连接 Codex 运行节点超时")), 20_000);
-  try {
-    await new Promise((resolve, reject) => {
-      rejectOpen = reject;
-      socket.addEventListener("open", resolve, { once: true });
-    });
-    clearTimeout(openTimer);
-    await call("initialize", { clientInfo: { name: "mira_web_batch", version: "1" }, capabilities: { experimentalApi: true } }, 30_000);
-    socket.send(JSON.stringify({ method: "initialized" }));
-    return await fn(call);
-  } finally {
-    clearTimeout(openTimer);
-    try { socket.close(1000, "batch dispatch complete"); } catch { /* ignore */ }
-  }
-}
-
-export class ConversationBatches {
+export class AgentTargets {
   constructor(deps) {
-    this.api = deps.api;
-    this.getNode = deps.getNode;
-    this.setNode = deps.setNode;
-    this.getCurrentNodeId = deps.getCurrentNodeId;
-    this.getCurrentCwd = deps.getCurrentCwd;
-    this.getCurrentThreadId = deps.getCurrentThreadId;
-    this.getThread = deps.getThread;
-    this.upsertThread = deps.upsertThread;
-    this.readConversation = deps.readConversation;
-    this.threadActivityState = deps.threadActivityState;
-    this.prepareTurnInput = deps.prepareTurnInput;
-    this.interruptCodexThread = deps.interruptCodexThread;
-    this.renderMarkdown = deps.renderMarkdown;
-    this.previewImage = deps.previewImage;
-    this.onOpenThread = deps.onOpenThread;
-    this.onCompareChange = deps.onCompareChange;
-    this.onMultiModeChange = deps.onMultiModeChange;
-    this.onRenderThreads = deps.onRenderThreads;
-    this.onThreadCreated = deps.onThreadCreated;
-    this.onMarkRead = deps.onMarkRead;
-    this.onAfterBatchSend = deps.onAfterBatchSend;
-    this.toast = deps.toast;
-
-    // DOM anchors
-    this.cardEl = deps.cardEl;
-    this.batchBarEl = deps.batchBarEl;
-    this.comparePaneEl = deps.comparePaneEl;
-    this.multiTrayEl = deps.multiTrayEl;
-    this.multiToggleBtn = deps.multiToggleBtn;
-    this.followupBarEl = deps.followupBarEl;
-    this.presetDialog = deps.presetDialog;
-    this.presetForm = deps.presetForm;
-    this.presetNameInput = deps.presetNameInput;
-    this.presetPreviewEl = deps.presetPreviewEl;
-
-    // State
-    this.byThread = new Map();
-    this.byBatch = new Map();
-    this.lookedUpThreads = new Set();
-    this.batchesUnsupported = false;
-    this.presetsUnsupported = false;
-    this.presets = readLocalJSON(PRESETS_STORAGE_KEY, []);
-
-    this.multiEnabled = false;
+    Object.assign(this, deps);
     this.targets = [];
-    this.selectedPresetId = null;
+    this.presets = readLocalJSON(PRESETS_STORAGE_KEY, []);
     this.catalogs = new Map();
     this.catalogLoading = new Set();
     this.catalogErrors = new Map();
-    this.runtimeStarts = new Map();
-    this.nativePrepares = new Map();
-
-    // Compare mode state
-    this.comparing = false;
-    this.compareBatchId = null;
-    this.compareEpoch = 0;
-    this.comparePollTimer = null;
-    this.compareColumns = new Map(); // threadId -> column state
-    this.compareFollowupTargets = new Set();
-    this.failedSlots = new Map(); // batchId -> Map<slotIndex, failedEntry>
-    this.filterMode = readLocalJSON(FILTER_MODE_STORAGE_KEY, "full") === "final" ? "final" : "full";
-    this.compareImages = (this.comparePaneEl && typeof IntersectionObserver === "function")
-      ? new TraceImages(this.comparePaneEl, (href, signal) => this.api(href, { signal }), () => {}, (blob, path) => this.previewImage?.(blob, path))
-      : null;
-
-    this.#bindStaticEvents();
-  }
-
-  #bindStaticEvents() {
-    this.multiToggleBtn?.addEventListener("click", () => {
-      this.setMultiEnabled(!this.multiEnabled);
-    });
     this.presetDialog?.querySelector("[data-preset-cancel]")?.addEventListener("click", () => {
       this.presetDialog.close();
     });
@@ -502,109 +240,7 @@ export class ConversationBatches {
       event.preventDefault();
       void this.#submitPresetDialog();
     });
-    document.addEventListener("visibilitychange", () => {
-      if (!document.hidden && this.comparing && this.compareBatchId) {
-        void this.refreshCompare({ force: true });
-      }
-    });
   }
-
-  // ---- Batch metadata cache ----
-
-  batchIdOf(threadId) {
-    return threadId ? this.byThread.get(threadId) || null : null;
-  }
-
-  slotIndexOf(threadId) {
-    const batchId = this.batchIdOf(threadId);
-    if (!batchId) return 0;
-    const member = this.membersOfBatch(batchId).find(m => m.threadId === threadId);
-    return Number.isFinite(member?.slotIndex) ? member.slotIndex : 0;
-  }
-
-  membersOfBatch(batchId) {
-    return batchId ? this.byBatch.get(batchId) || [] : [];
-  }
-
-  siblingsOf(threadId) {
-    const batchId = this.batchIdOf(threadId);
-    return batchId ? this.membersOfBatch(batchId) : [];
-  }
-
-  #mergeBatches(batches = []) {
-    const indexed = indexBatches(batches);
-    for (const [batchId, members] of indexed.byBatch) {
-      this.byBatch.set(batchId, members);
-      for (const m of members) this.byThread.set(m.threadId, batchId);
-    }
-  }
-
-  async loadRecent() {
-    if (this.batchesUnsupported) return;
-    try {
-      const response = await this.api("/v1/conversation-batches?storeId=personal&limit=100");
-      this.#mergeBatches(response?.data || []);
-      this.renderBatchBar();
-    } catch (error) {
-      if (error?.status === 404) this.batchesUnsupported = true;
-    }
-  }
-
-  async ensureForThread(threadId) {
-    if (!threadId || this.batchesUnsupported) return null;
-    const existing = this.byThread.get(threadId);
-    if (existing) {
-      await this.#hydrateBatchSummaries(existing);
-      return existing;
-    }
-    if (this.lookedUpThreads.has(threadId)) return null;
-    this.lookedUpThreads.add(threadId);
-    try {
-      const response = await this.api(`/v1/conversation-batches?storeId=personal&threadId=${encodeURIComponent(threadId)}`);
-      this.#mergeBatches(response?.data || []);
-      const batchId = this.byThread.get(threadId) || null;
-      if (batchId) await this.#hydrateBatchSummaries(batchId);
-      return batchId;
-    } catch (error) {
-      if (error?.status === 404) this.batchesUnsupported = true;
-      return null;
-    }
-  }
-
-  async #hydrateBatchSummaries(batchId) {
-    const members = this.membersOfBatch(batchId);
-    const missing = members.filter(m => !this.getThread(m.threadId));
-    if (!missing.length) return;
-    await Promise.allSettled(missing.map(async member => {
-      try {
-        const path = member.engine === "codex"
-          ? `/v1/codex/threads/${encodeURIComponent(member.threadId)}?storeId=personal`
-          : `${conversationPath(member.engine)}/${encodeURIComponent(member.threadId)}`;
-        const summary = await this.api(path);
-        if (summary?.threadId) this.upsertThread(summary);
-      } catch { /* ignore individual read failures */ }
-    }));
-  }
-
-  async registerMember(batchId, member) {
-    const existing = this.membersOfBatch(batchId);
-    const merged = [...existing.filter(m => m.threadId !== member.threadId), member]
-      .sort((a, b) => a.slotIndex - b.slotIndex);
-    this.byBatch.set(batchId, merged);
-    this.byThread.set(member.threadId, batchId);
-    if (this.batchesUnsupported) return;
-    try {
-      const saved = await this.api("/v1/conversation-batches?storeId=personal", {
-        method: "POST",
-        body: JSON.stringify({ batchId, members: [member] }),
-      });
-      if (saved?.batchId) this.#mergeBatches([saved]);
-    } catch (error) {
-      if (error?.status === 404) this.batchesUnsupported = true;
-    }
-  }
-
-  // ---- Presets ----
 
   async loadPresets() {
     if (this.presetsUnsupported) return this.presets;
@@ -615,7 +251,7 @@ export class ConversationBatches {
     } catch (error) {
       if (error?.status === 404) this.presetsUnsupported = true;
     }
-    if (this.multiEnabled) this.renderMultiTray();
+    this.renderTargets();
     return this.presets;
   }
 
@@ -647,7 +283,7 @@ export class ConversationBatches {
     this.presets = [...this.presets.filter(p => p.presetId !== saved.presetId), saved];
     writeLocalJSON(PRESETS_STORAGE_KEY, this.presets);
     this.selectedPresetId = saved.presetId;
-    this.renderMultiTray();
+    this.renderTargets();
     return saved;
   }
 
@@ -663,51 +299,27 @@ export class ConversationBatches {
     this.presets = this.presets.filter(p => p.presetId !== presetId);
     writeLocalJSON(PRESETS_STORAGE_KEY, this.presets);
     if (this.selectedPresetId === presetId) this.selectedPresetId = null;
-    this.renderMultiTray();
+    this.renderTargets();
   }
 
-  // ---- Multi-send tray (New Conversation) ----
-
-  syncNewConversationAvailability({ isNew, busy = false } = {}) {
-    if (!this.multiToggleBtn) return;
+  open(selected) {
     const node = this.getNode(this.getCurrentNodeId());
-    const choices = listNodeAccountChoices(node).filter(c => c.enabled && c.configured);
-    const available = Boolean(isNew && node?.status === "online" && choices.length > 0);
-    this.multiToggleBtn.classList.toggle("hidden", !available);
-    this.multiToggleBtn.disabled = busy;
-    if (!isNew && this.multiEnabled) {
-      this.multiEnabled = false;
-      this.multiTrayEl.hidden = true;
-      this.onMultiModeChange?.(false);
-    }
-    if (this.multiEnabled) {
-      this.#reconcileTargetsForNode(node);
-      this.renderMultiTray();
-    } else if (this.multiTrayEl) {
-      this.multiTrayEl.hidden = true;
-    }
-    this.#updateMultiButtonLabel();
+    this.selectedPresetId = null;
+    if (selected?.length) this.targets = selected.map(t => ({ ...t }));
+    else this.#initTargetsForNode(node);
+    this.renderTargets();
+    void this.loadPresets();
+    for (const target of this.targets) void this.#ensureCatalog(target);
   }
 
-  #updateMultiButtonLabel() {
-    if (!this.multiToggleBtn) return;
-    this.multiToggleBtn.setAttribute("aria-pressed", String(this.multiEnabled));
-    this.multiToggleBtn.textContent = this.multiEnabled ? `多发 · ${this.targets.length}` : "＋ 多发";
-  }
-
-  setMultiEnabled(enabled) {
-    const next = Boolean(enabled);
-    if (next && this.getCurrentThreadId()) return;
-    this.multiEnabled = next;
-    if (next) {
-      const node = this.getNode(this.getCurrentNodeId());
-      this.#initTargetsForNode(node);
-      void this.loadPresets();
-      for (const target of this.targets) void this.#ensureCatalog(target);
+  selection() {
+    const node = this.getNode(this.getCurrentNodeId());
+    const choices = listNodeAccountChoices(node).filter(a => a.enabled && a.configured);
+    if (this.targets.length < MIN_TARGETS || this.targets.some(t => t.nodeId !== node?.nodeId ||
+        !choices.some(c => c.engine === t.engine && c.nodeAccountId === t.nodeAccountId))) {
+      throw new Error("请确认列表中每一行都选择了当前节点上可用的 Agent");
     }
-    this.renderMultiTray();
-    this.#updateMultiButtonLabel();
-    this.onMultiModeChange?.(this.multiEnabled);
+    return this.targets.map(t => ({ ...t }));
   }
 
   #initTargetsForNode(node) {
@@ -715,56 +327,37 @@ export class ConversationBatches {
     const choices = listNodeAccountChoices(node).filter(c => c.enabled && c.configured);
     const savedByNode = readLocalJSON(LAST_TARGETS_STORAGE_KEY, {});
     const remembered = savedByNode[node.nodeId];
-    if (Array.isArray(remembered) && remembered.length >= MIN_MULTI_TARGETS) {
+    if (Array.isArray(remembered) && remembered.length >= MIN_TARGETS) {
       const mapped = remembered
         .map(t => this.#matchTargetToChoices(t, choices, node.nodeId))
         .filter(Boolean)
-        .slice(0, MAX_MULTI_TARGETS);
-      if (mapped.length >= MIN_MULTI_TARGETS) {
+        .slice(0, MAX_TARGETS);
+      if (mapped.length >= MIN_TARGETS) {
         this.targets = mapped;
         return;
       }
     }
-    this.targets = defaultMultiTargets(choices);
-  }
-
-  #reconcileTargetsForNode(node) {
-    if (!node) return;
-    if (!this.targets.length || this.targets[0]?.nodeId !== node.nodeId) {
-      this.#initTargetsForNode(node);
-      for (const target of this.targets) void this.#ensureCatalog(target);
-      return;
-    }
-    const choices = listNodeAccountChoices(node).filter(c => c.enabled && c.configured);
-    if (!choices.length) return;
-    this.targets = this.targets.map(t => this.#matchTargetToChoices(t, choices, node.nodeId) || {
-      engine: choices[0].engine,
-      nodeId: node.nodeId,
-      nodeAccountId: choices[0].nodeAccountId,
-      model: "",
-      effort: "",
-      fast: false,
-    });
+    this.targets = defaultAgentTargets(choices);
   }
 
   #matchTargetToChoices(target, choices, nodeId) {
     const engine = normalizedEngine(target.engine);
     const exact = choices.find(c => c.engine === engine && c.nodeAccountId === (target.nodeAccountId || ""));
-    const fallback = exact || choices.find(c => c.engine === engine) || choices[0];
-    if (!fallback) return null;
+
+    if (!exact) return null;
     return {
-      engine: fallback.engine,
+      engine: exact.engine,
       nodeId,
-      nodeAccountId: fallback.nodeAccountId,
-      model: exact ? (target.model || "") : "",
-      effort: exact ? (target.effort || "") : "",
-      fast: Boolean(fallback.supportsFast && target.fast),
+      nodeAccountId: exact.nodeAccountId,
+      model: target.model || "",
+      effort: target.effort || "",
+      fast: Boolean(exact.supportsFast && target.fast),
     };
   }
 
   #rememberTargets() {
     const nodeId = this.getCurrentNodeId();
-    if (!nodeId || this.targets.length < MIN_MULTI_TARGETS) return;
+    if (!nodeId || this.targets.length < MIN_TARGETS) return;
     const saved = readLocalJSON(LAST_TARGETS_STORAGE_KEY, {});
     saved[nodeId] = this.targets.map(t => ({
       engine: t.engine,
@@ -792,7 +385,7 @@ export class ConversationBatches {
 
     this.catalogLoading.add(key);
     this.catalogErrors.delete(key);
-    if (this.multiEnabled) this.renderMultiTray();
+    this.renderTargets();
     try {
       let catalog;
       if (isNativeEngine(target.engine)) {
@@ -813,12 +406,12 @@ export class ConversationBatches {
       return null;
     } finally {
       this.catalogLoading.delete(key);
-      if (this.multiEnabled) this.renderMultiTray();
+      this.renderTargets();
     }
   }
 
   #openPresetDialog() {
-    if (!this.presetDialog || this.targets.length < MIN_MULTI_TARGETS) return;
+    if (!this.presetDialog || this.targets.length < MIN_TARGETS) return;
     this.presetNameInput.value = "";
     this.presetPreviewEl.replaceChildren();
     const node = this.getNode(this.getCurrentNodeId());
@@ -837,7 +430,7 @@ export class ConversationBatches {
     const name = this.presetNameInput.value.trim();
     if (!name) return;
     try {
-      await this.savePreset(name, this.targets);
+      await this.savePreset(name, this.selection());
       this.presetDialog.close();
       this.toast(`已保存常用组合「${name}」`);
     } catch (error) {
@@ -845,21 +438,15 @@ export class ConversationBatches {
     }
   }
 
-  renderMultiTray() {
-    if (!this.multiTrayEl) return;
-    if (!this.multiEnabled || this.getCurrentThreadId()) {
-      this.multiTrayEl.hidden = true;
-      return;
-    }
-    this.multiTrayEl.hidden = false;
-    this.multiTrayEl.replaceChildren();
+  renderTargets() {
+    this.container.replaceChildren();
 
     const node = this.getNode(this.getCurrentNodeId());
     const choices = listNodeAccountChoices(node);
     const usable = choices.filter(c => c.enabled && c.configured);
 
     const head = el("div", "multi-tray-head");
-    const title = el("strong", "multi-tray-title", `同时发给 ${this.targets.length} 个 Agent`);
+    const title = el("strong", "multi-tray-title", `参与者 · ${this.targets.length}`);
     const presetStrip = el("div", "multi-preset-strip");
 
     for (const preset of this.presets) {
@@ -872,14 +459,14 @@ export class ConversationBatches {
         const mapped = (preset.targets || [])
           .map(t => this.#matchTargetToChoices(t, usable, node.nodeId))
           .filter(Boolean)
-          .slice(0, MAX_MULTI_TARGETS);
-        if (mapped.length >= MIN_MULTI_TARGETS) {
+          .slice(0, MAX_TARGETS);
+        if (mapped.length !== preset.targets.length) { this.toast("该组合含不可用账号，请切换到对应节点"); return; }
+        if (mapped.length >= MIN_TARGETS) {
           this.targets = mapped;
           this.selectedPresetId = preset.presetId;
           this.#rememberTargets();
           for (const target of this.targets) void this.#ensureCatalog(target);
-          this.#updateMultiButtonLabel();
-          this.renderMultiTray();
+          this.renderTargets();
         }
       });
       const del = el("button", "multi-preset-del", "×");
@@ -897,16 +484,12 @@ export class ConversationBatches {
     saveBtn.type = "button";
     saveBtn.addEventListener("click", () => this.#openPresetDialog());
 
-    const closeBtn = el("button", "ghost multi-tray-link", "× 切回单发");
-    closeBtn.type = "button";
-    closeBtn.addEventListener("click", () => this.setMultiEnabled(false));
-
-    presetStrip.append(saveBtn, closeBtn);
+    presetStrip.append(saveBtn);
     head.append(title, presetStrip);
-    this.multiTrayEl.append(head);
+    this.container.append(head);
 
     if (!usable.length) {
-      this.multiTrayEl.append(el("p", "muted", "当前节点没有已就绪的可用账号。"));
+      this.container.append(el("p", "muted", "当前节点没有已就绪的可用账号。"));
       return;
     }
 
@@ -918,6 +501,9 @@ export class ConversationBatches {
       const acctSelect = document.createElement("select");
       acctSelect.className = "multi-target-account";
       acctSelect.setAttribute("aria-label", `第 ${index + 1} 个 Agent 账号`);
+      if (!choices.some(c => c.engine === target.engine && c.nodeAccountId === target.nodeAccountId)) {
+        acctSelect.append(new Option("账号不可用，请重新选择", "", false, true));
+      }
       for (const choice of choices) {
         const option = new Option(choice.label, accountChoiceKey(choice.engine, choice.nodeAccountId));
         option.disabled = !choice.enabled || !choice.configured;
@@ -935,7 +521,7 @@ export class ConversationBatches {
         this.selectedPresetId = null;
         this.#rememberTargets();
         void this.#ensureCatalog(target);
-        this.renderMultiTray();
+        this.renderTargets();
       });
 
       const key = this.#catalogKey(target);
@@ -967,7 +553,7 @@ export class ConversationBatches {
         target.effort = "";
         this.selectedPresetId = null;
         this.#rememberTargets();
-        this.renderMultiTray();
+        this.renderTargets();
       });
 
       const effectiveModelId = target.model || catalog?.defaultModel || "";
@@ -1002,30 +588,29 @@ export class ConversationBatches {
         target.fast = !target.fast;
         this.selectedPresetId = null;
         this.#rememberTargets();
-        this.renderMultiTray();
+        this.renderTargets();
       });
 
       const removeBtn = el("button", "chat-icon-button multi-remove-btn", "×");
       removeBtn.type = "button";
       removeBtn.title = "移除此目标";
-      removeBtn.disabled = this.targets.length <= MIN_MULTI_TARGETS;
+      removeBtn.disabled = this.targets.length <= MIN_TARGETS;
       removeBtn.addEventListener("click", () => {
         this.targets.splice(index, 1);
         this.selectedPresetId = null;
         this.#rememberTargets();
-        this.#updateMultiButtonLabel();
-        this.renderMultiTray();
+        this.renderTargets();
       });
 
       row.append(num, acctSelect, modelSelect, effortSelect, fastBtn, removeBtn);
       rows.append(row);
     });
-    this.multiTrayEl.append(rows);
+    this.container.append(rows);
 
     const foot = el("div", "multi-tray-foot");
     const addBtn = el("button", "secondary multi-add-btn", "＋ 添加 Agent");
     addBtn.type = "button";
-    addBtn.disabled = this.targets.length >= MAX_MULTI_TARGETS;
+    addBtn.disabled = this.targets.length >= MAX_TARGETS;
     addBtn.addEventListener("click", () => {
       const usedEngines = new Set(this.targets.map(t => t.engine));
       const pick = ["codex", "claude", "antigravity"]
@@ -1043,312 +628,58 @@ export class ConversationBatches {
       this.selectedPresetId = null;
       this.#rememberTargets();
       void this.#ensureCatalog(added);
-      this.#updateMultiButtonLabel();
-      this.renderMultiTray();
+      this.renderTargets();
     });
-    const note = el("span", "multi-tray-note", "将在同一目录并发创建普通对话（共享目录适合问答 / 设计 / 评审）");
+    const note = el("span", "multi-tray-note", "每行独立完成一次原始课题，主持人负责协调和整合。");
     foot.append(addBtn, note);
-    this.multiTrayEl.append(foot);
+    this.container.append(foot);
   }
 
-  // ---- Concurrent Multi-Engine Dispatch ----
+}
 
-  async #ensureCodexRunning(nodeId, nodeAccountId, onPhase) {
-    const key = `${nodeId}:${nodeAccountId || ""}`;
-    if (this.runtimeStarts.has(key)) return this.runtimeStarts.get(key);
-    const job = (async () => {
-      let raw = await this.api(`/v1/nodes/${encodeURIComponent(nodeId)}`);
-      this.setNode(raw);
-      let target = accountNode(raw, nodeAccountId);
-      if (!target) throw new Error("所选 Codex 账号不可用");
-      if (target.reportedAppServer?.status === "running") return target;
-      onPhase?.(`正在启动 Codex（${target.accountName || "默认账号"}）…`);
-      await this.api(`/v1/codex/runtimes/${encodeURIComponent(nodeId)}/start`, {
-        method: "POST",
-        body: JSON.stringify({ storeId: "personal", nodeAccountId: nodeAccountId || "" }),
-      });
-      const deadline = Date.now() + (raw.capabilities?.codexRuntimeDownload ? 21 * 60_000 : 30_000);
-      while (Date.now() < deadline) {
-        raw = await this.api(`/v1/nodes/${encodeURIComponent(nodeId)}`);
-        this.setNode(raw);
-        target = accountNode(raw, nodeAccountId);
-        if (!target) throw new Error("所选 Codex 账号不可用");
-        if (target.reportedAppServer?.status === "running") return target;
-        await new Promise(resolve => setTimeout(resolve, target.reportedAppServer?.runtimePreparing ? 2000 : 500));
-      }
-      throw new Error("Codex App Server 启动超时");
-    })();
-    this.runtimeStarts.set(key, job);
-    try { return await job; } finally { this.runtimeStarts.delete(key); }
-  }
+export class ConversationComparison {
+  constructor(deps) {
+    Object.assign(this, deps);
+    this.byBatch = new Map();
+    // Compare mode state
+    this.comparing = false;
+    this.compareBatchId = null;
+    this.compareEpoch = 0;
+    this.comparePollTimer = null;
+    this.compareColumns = new Map(); // threadId -> column state
+    this.filterMode = readLocalJSON(FILTER_MODE_STORAGE_KEY, "full") === "final" ? "final" : "full";
+    this.compareImages = (this.comparePaneEl && typeof IntersectionObserver === "function")
+      ? new TraceImages(this.comparePaneEl, (href, signal) => this.api(href, { signal }), () => {}, (blob, path) => this.previewImage?.(blob, path))
+      : null;
 
-  async #ensureNativePrepared(engine, nodeId, onPhase) {
-    const key = `${engine}:${nodeId}`;
-    if (this.nativePrepares.has(key)) return this.nativePrepares.get(key);
-    const runtime = new ClaudeRuntime(this.api, engine);
-    const job = runtime.prepare(nodeId, phase => onPhase?.(phase));
-    this.nativePrepares.set(key, job);
-    try { return await job; } finally { this.nativePrepares.delete(key); }
-  }
-
-  async #dispatchNewSlot({ batchId, slotIndex, target, nodeId, cwd, text, prepared, memberRequestId, turnRequestId, onPhase }) {
-    if (isNativeEngine(target.engine)) {
-      await this.#ensureNativePrepared(target.engine, nodeId, onPhase);
-      const runtime = new ClaudeRuntime(this.api, target.engine);
-      const session = await runtime.call("sessions", {
-        requestId: memberRequestId,
-        nodeId,
-        nodeAccountId: target.nodeAccountId || "",
-        cwd,
-        title: text.slice(0, 100),
-        model: target.model || "",
-      });
-      const threadId = session.sessionId;
-      const turnBody = {
-        requestId: turnRequestId,
-        text: text || "请查看附件。",
-        attachments: prepared.nativeAttachments,
-        nodeId,
-        nodeAccountId: target.nodeAccountId || "",
-        cwd,
-        model: target.model || "",
-        effort: target.effort || "",
-        continueAcknowledgedHistory: false,
-        ...(target.engine === "claude" && target.fast ? { fastMode: true } : {}),
-      };
-      const turn = await runtime.call(`sessions/${threadId}/turns`, turnBody);
-      await this.registerMember(batchId, { engine: target.engine, threadId, slotIndex });
-      const summary = await this.api(`${conversationPath(target.engine)}/${encodeURIComponent(threadId)}`);
-      this.upsertThread(summary);
-      this.onThreadCreated?.(summary, text, turn?.turnId || null);
-      return { engine: target.engine, threadId, turnId: turn?.turnId || null, summary };
-    }
-
-    // Codex slot via isolated App Server WebSocket
-    await this.#ensureCodexRunning(nodeId, target.nodeAccountId, onPhase);
-    return withCodexSocket({ nodeId, nodeAccountId: target.nodeAccountId }, async call => {
-      const tier = target.fast ? codexServiceTierParam(true) : undefined;
-      const startParams = {
-        approvalPolicy: "never",
-        sandbox: "danger-full-access",
-        threadSource: "user",
-        ...(cwd ? { cwd } : {}),
-        ...(target.model ? { model: target.model } : {}),
-        ...(tier !== undefined ? { serviceTier: tier } : {}),
-        ...(target.effort ? { config: { model_reasoning_effort: target.effort } } : {}),
-        miraRequestId: memberRequestId,
-      };
-      const started = await call("thread/start", startParams, 120_000);
-      const threadId = started.thread.id;
-      const turnResult = await call("turn/start", {
-        threadId,
-        input: prepared.inputs,
-        approvalPolicy: "never",
-        turnTrigger: "user",
-        ...(target.model ? { model: target.model } : {}),
-        ...(tier !== undefined ? { serviceTier: tier } : {}),
-        ...(target.effort ? { effort: target.effort } : {}),
-      }, 120_000);
-      await this.registerMember(batchId, { engine: "codex", threadId, slotIndex });
-      const summary = {
-        engine: "codex",
-        threadId,
-        title: started.thread.name || started.thread.preview || text.trim().replace(/\s+/g, " ").slice(0, 160) || "新会话",
-        cwd: started.cwd ?? cwd,
-        runtimeNodeId: nodeId,
-        model: target.model || started.model || "",
-        reasoningEffort: target.effort || (typeof started.reasoningEffort === "string" ? started.reasoningEffort : null),
-        serviceTier: tier === undefined ? (started.serviceTier ?? null) : tier ?? "default",
-        nodeAccountId: target.nodeAccountId || "",
-        updatedAt: new Date().toISOString(),
-        archived: false,
-      };
-      this.upsertThread(summary);
-      this.onThreadCreated?.(summary, text, turnResult?.turn?.id || null);
-      return { engine: "codex", threadId, turnId: turnResult?.turn?.id || null, summary };
-    });
-  }
-
-  async sendNewBatch(text, attachments, progress, updatePhase) {
-    const nodeId = this.getCurrentNodeId();
-    const node = this.getNode(nodeId);
-    if (!node || node.status !== "online") throw new Error("请选择在线的执行节点");
-    const cwd = this.getCurrentCwd();
-    if (!cwd) throw new Error("请填写执行节点上的项目目录");
-    if (this.targets.length < MIN_MULTI_TARGETS) throw new Error("请至少选择 2 个 Agent");
-
-    this.#rememberTargets();
-    updatePhase?.(attachments.length ? "正在上传附件（同节点共享一份）…" : `正在并发启动 ${this.targets.length} 个 Agent…`);
-    const prepared = await this.prepareTurnInput(text, attachments, progress, { nodeId });
-    const batchId = crypto.randomUUID();
-    const slotSpecs = this.targets.map((target, slotIndex) => ({
-      batchId,
-      slotIndex,
-      target: { ...target, nodeId },
-      nodeId,
-      cwd,
-      text,
-      prepared,
-      memberRequestId: crypto.randomUUID(),
-      turnRequestId: crypto.randomUUID(),
-      onPhase: updatePhase,
-    }));
-
-    updatePhase?.(`正在同时发给 ${slotSpecs.length} 个 Agent…`);
-    const settled = await Promise.allSettled(slotSpecs.map(spec => this.#dispatchNewSlot(spec)));
-    const succeeded = [];
-    const failed = new Map();
-    settled.forEach((result, index) => {
-      if (result.status === "fulfilled") {
-        succeeded.push(result.value);
-      } else {
-        failed.set(index, {
-          spec: slotSpecs[index],
-          error: result.reason?.message || String(result.reason || "启动失败"),
-          retrying: false,
-        });
+    document.addEventListener("visibilitychange", () => {
+      if (!document.hidden && this.comparing && this.compareBatchId) {
+        void this.refreshCompare({ force: true });
       }
     });
-
-    if (!succeeded.length) {
-      const firstErr = [...failed.values()][0]?.error || "所有 Agent 启动失败";
-      throw new Error(`未能启动任何 Agent：${firstErr}`);
-    }
-
-    if (failed.size) {
-      this.failedSlots.set(batchId, failed);
-      this.toast(`已启动 ${succeeded.length}/${slotSpecs.length} 个 Agent；${failed.size} 个失败可在对比列中单独重试`);
-    } else {
-      this.failedSlots.delete(batchId);
-      this.toast(`已同时向 ${succeeded.length} 个 Agent 发送消息`);
-    }
-
-    this.multiEnabled = false;
-    this.multiTrayEl.hidden = true;
-    this.#updateMultiButtonLabel();
-    this.onMultiModeChange?.(false);
-
-    const primaryId = succeeded[0].threadId;
-    await this.onAfterBatchSend?.({ batchId, primaryThreadId: primaryId, succeeded });
-    if (succeeded.length + failed.size >= 2) {
-      await this.enterCompare(batchId, { focusThreadId: primaryId, updateRoute: true });
-    }
-    return { batchId, succeeded, failedCount: failed.size };
   }
 
-  async retryFailedSlot(batchId, slotIndex) {
-    const failedMap = this.failedSlots.get(batchId);
-    const entry = failedMap?.get(slotIndex);
-    if (!entry || entry.retrying) return;
-    entry.retrying = true;
-    this.renderComparePane();
-    try {
-      const result = await this.#dispatchNewSlot(entry.spec);
-      failedMap.delete(slotIndex);
-      if (!failedMap.size) this.failedSlots.delete(batchId);
-      this.compareFollowupTargets.add(result.threadId);
-      this.onRenderThreads?.();
-      this.renderBatchBar();
-      this.renderFollowupBar();
-      await this.refreshCompare({ force: true });
-      this.toast(`${engineLabel(result.engine)} 重试成功`);
-    } catch (error) {
-      entry.error = error.message || "重试失败";
-      this.toast(`重试失败：${entry.error}`);
-    } finally {
-      entry.retrying = false;
-      this.renderComparePane();
-    }
+  membersOfBatch(id) {
+    return this.byBatch.get(id) || [];
   }
 
-  async sendCompareFollowup(text, attachments, progress, updatePhase) {
-    const targetIds = [...this.compareFollowupTargets].filter(id => this.membersOfBatch(this.compareBatchId).some(m => m.threadId === id));
-    if (!targetIds.length) throw new Error("请先勾选至少 1 个要追问的对话");
-
-    const threads = targetIds.map(id => this.getThread(id) || this.compareColumns.get(id)?.summary).filter(Boolean);
-    if (!threads.length) throw new Error("未找到选中的对话信息，请稍后重试");
-
-    // Upload attachments once per unique execution Node
-    const preparedByNode = new Map();
-    for (const thread of threads) {
-      const nodeId = thread.runtimeNodeId || thread.sourceNodeId || this.getCurrentNodeId();
-      if (!preparedByNode.has(nodeId)) {
-        updatePhase?.(attachments.length ? "正在上传附件…" : `正在向 ${threads.length} 个对话并发追问…`);
-        preparedByNode.set(nodeId, await this.prepareTurnInput(text, attachments, progress, { nodeId, cwd: thread.cwd || "" }));
-      }
-    }
-
-    const settled = await Promise.allSettled(threads.map(async thread => {
-      const engine = normalizedEngine(thread.engine);
-      const nodeId = thread.runtimeNodeId || thread.sourceNodeId || this.getCurrentNodeId();
-      const cwd = thread.cwd || this.getCurrentCwd();
-      const prepared = preparedByNode.get(nodeId);
-      if (isNativeEngine(engine)) {
-        await this.#ensureNativePrepared(engine, nodeId, updatePhase);
-        const runtime = new ClaudeRuntime(this.api, engine);
-        const activeTurn = this.compareColumns.get(thread.threadId)?.session?.activeTurn || null;
-        if (activeTurn) {
-          try {
-            await runtime.call(`sessions/${thread.sessionId || thread.threadId}/steer`, {
-              requestId: crypto.randomUUID(),
-              expectedTurnId: activeTurn,
-              text: text || "请查看附件。",
-              attachments: prepared.nativeAttachments,
-            });
-            return thread.threadId;
-          } catch (error) {
-            if (error.code !== "turn_not_steerable") throw error;
-          }
-        }
-        await runtime.call(`sessions/${thread.sessionId || thread.threadId}/turns`, {
-          requestId: crypto.randomUUID(),
-          text: text || "请查看附件。",
-          attachments: prepared.nativeAttachments,
-          nodeId,
-          nodeAccountId: thread.nodeAccountId || "",
-          cwd,
-          model: thread.model || "",
-          effort: thread.reasoningEffort || "",
-          continueAcknowledgedHistory: false,
-        });
-        return thread.threadId;
-      }
-
-      // Codex follow-up
-      await this.#ensureCodexRunning(nodeId, thread.nodeAccountId || "", updatePhase);
-      await withCodexSocket({ nodeId, nodeAccountId: thread.nodeAccountId || "" }, async call => {
-        await call("thread/resume", {
-          threadId: thread.threadId,
-          excludeTurns: true,
-          ...(cwd ? { cwd } : {}),
-          ...(thread.model ? { model: thread.model } : {}),
-          ...(thread.reasoningEffort ? { config: { model_reasoning_effort: thread.reasoningEffort } } : {}),
-        }, null);
-        await call("turn/start", {
-          threadId: thread.threadId,
-          input: prepared.inputs,
-          approvalPolicy: "never",
-          turnTrigger: "user",
-          ...(thread.model ? { model: thread.model } : {}),
-          ...(thread.reasoningEffort ? { effort: thread.reasoningEffort } : {}),
-        }, 120_000);
-      });
-      return thread.threadId;
+  async #hydrateBatchSummaries(batchId) {
+    const members = this.membersOfBatch(batchId);
+    const missing = members.filter(m => !this.getThread(m.threadId));
+    if (!missing.length) return;
+    await Promise.allSettled(missing.map(async member => {
+      try {
+        const path = member.engine === "codex"
+          ? `/v1/codex/threads/${encodeURIComponent(member.threadId)}?storeId=personal`
+          : `${conversationPath(member.engine)}/${encodeURIComponent(member.threadId)}`;
+        const summary = await this.api(path);
+        if (summary?.threadId) this.upsertThread(summary);
+      } catch { /* ignore individual read failures */ }
     }));
-
-    const ok = settled.filter(r => r.status === "fulfilled").length;
-    const errs = settled.filter(r => r.status === "rejected").map(r => r.reason?.message || "发送失败");
-    if (!ok) throw new Error(errs[0] || "追问发送失败");
-    if (errs.length) this.toast(`已向 ${ok}/${threads.length} 个对话发送追问（${errs.length} 个失败：${errs[0]}）`);
-    else this.toast(`已向 ${ok} 个对话并发追问`);
-    await this.refreshCompare({ force: true });
   }
-
-  // ---- Sibling Bar + Compare View ----
 
   pickSiblingIndex(index) {
-    const threadId = this.getCurrentThreadId();
-    const batchId = this.comparing ? this.compareBatchId : this.batchIdOf(threadId);
+    const batchId = this.comparing && this.compareBatchId;
     if (!batchId) return false;
     const members = this.membersOfBatch(batchId);
     if (!members[index]) return false;
@@ -1360,11 +691,10 @@ export class ConversationBatches {
   renderBatchBar() {
     if (!this.batchBarEl) return;
     const currentId = this.getCurrentThreadId();
-    const batchId = this.comparing ? this.compareBatchId : this.batchIdOf(currentId);
+    const batchId = this.comparing && this.compareBatchId;
     const members = batchId ? this.membersOfBatch(batchId) : [];
-    const failedCount = batchId ? (this.failedSlots.get(batchId)?.size || 0) : 0;
 
-    if (!batchId || members.length + failedCount < 2) {
+    if (!batchId || members.length < 2) {
       this.batchBarEl.hidden = true;
       this.batchBarEl.replaceChildren();
       return;
@@ -1374,7 +704,7 @@ export class ConversationBatches {
     this.batchBarEl.replaceChildren();
 
     const pills = el("div", "batch-bar-pills");
-    pills.append(el("span", "batch-bar-label", `同批 (${members.length + failedCount})`));
+    pills.append(el("span", "batch-bar-label", `协作对话 (${members.length})`));
 
     let runningCount = 0;
     members.forEach((member, idx) => {
@@ -1438,17 +768,11 @@ export class ConversationBatches {
       actions.append(stopAll);
     }
 
-    const compareBtn = el("button", "batch-compare-toggle", this.comparing ? "退出并排" : "并排看");
+    const compareBtn = el("button", "batch-compare-toggle", "退出并排");
     compareBtn.type = "button";
     compareBtn.setAttribute("aria-pressed", String(this.comparing));
     compareBtn.addEventListener("click", () => {
-      if (this.comparing) {
-        const targetId = this.getCurrentThreadId() || members[0]?.threadId;
-        this.exitCompare({ updateRoute: true });
-        if (targetId && this.getCurrentThreadId() !== targetId) void this.onOpenThread?.(targetId);
-      } else {
-        void this.enterCompare(batchId, { focusThreadId: currentId || members[0]?.threadId, updateRoute: true });
-      }
+      this.exitCompare({ updateRoute: true });
     });
     actions.append(compareBtn);
 
@@ -1506,31 +830,25 @@ export class ConversationBatches {
     };
   }
 
-  async enterCompare(batchId, { focusThreadId = null, updateRoute = true } = {}) {
-    if (!batchId) return;
+  async enterCompare(batchId, selectedMembers, { focusThreadId = null, updateRoute = true } = {}) {
+    if (!batchId || selectedMembers.length < 2) return;
+    this.byBatch.clear();
+    this.byBatch.set(batchId, selectedMembers);
     await this.#hydrateBatchSummaries(batchId);
     const members = this.membersOfBatch(batchId);
-    const failedCount = this.failedSlots.get(batchId)?.size || 0;
-    if (members.length + failedCount < 2) return;
+    if (members.length < 2) return;
 
-    const sameBatch = this.comparing && this.compareBatchId === batchId;
     this.comparing = true;
     this.compareBatchId = batchId;
     const epoch = ++this.compareEpoch;
     clearTimeout(this.comparePollTimer);
 
-    if (!sameBatch) {
-      this.compareColumns.clear();
-      this.compareFollowupTargets = new Set(members.map(m => m.threadId));
-      for (const m of members) {
-        this.compareColumns.set(m.threadId, this.#createColumnState(m));
-      }
-    }
+    this.compareColumns.clear();
+    for (const m of members) this.compareColumns.set(m.threadId, this.#createColumnState(m));
 
     this.cardEl?.classList.add("comparing");
     if (this.comparePaneEl) this.comparePaneEl.hidden = false;
     this.renderBatchBar();
-    this.renderFollowupBar();
     this.renderComparePane();
     this.onCompareChange?.(true, focusThreadId || members[0]?.threadId || null, { updateRoute });
 
@@ -1548,40 +866,8 @@ export class ConversationBatches {
       this.comparePaneEl.hidden = true;
       this.comparePaneEl.replaceChildren();
     }
-    if (this.followupBarEl) {
-      this.followupBarEl.hidden = true;
-      this.followupBarEl.replaceChildren();
-    }
     this.renderBatchBar();
     this.onCompareChange?.(false, this.getCurrentThreadId(), { updateRoute });
-  }
-
-  renderFollowupBar() {
-    if (!this.followupBarEl) return;
-    if (!this.comparing || !this.compareBatchId) {
-      this.followupBarEl.hidden = true;
-      this.followupBarEl.replaceChildren();
-      return;
-    }
-    const members = this.membersOfBatch(this.compareBatchId);
-    this.followupBarEl.hidden = false;
-    this.followupBarEl.replaceChildren();
-    this.followupBarEl.append(el("span", "compare-followup-label", "追问目标："));
-    for (const member of members) {
-      const thread = this.getThread(member.threadId) || this.compareColumns.get(member.threadId)?.summary;
-      const label = el("label", "compare-target-check");
-      const input = document.createElement("input");
-      input.type = "checkbox";
-      input.checked = this.compareFollowupTargets.has(member.threadId);
-      input.addEventListener("change", () => {
-        if (input.checked) this.compareFollowupTargets.add(member.threadId);
-        else this.compareFollowupTargets.delete(member.threadId);
-        this.onMultiModeChange?.(false);
-      });
-      const text = el("span", "", `${engineLabel(member.engine)}${thread?.model ? ` · ${thread.model}` : ""}`);
-      label.append(input, text);
-      this.followupBarEl.append(label);
-    }
   }
 
   async refreshCompare({ force = false, epoch = this.compareEpoch } = {}) {
@@ -1597,7 +883,6 @@ export class ConversationBatches {
     if (!this.comparing || epoch !== this.compareEpoch) return;
 
     this.renderBatchBar();
-    this.renderFollowupBar();
     this.renderComparePane();
     this.onRenderThreads?.();
 
@@ -1758,23 +1043,8 @@ export class ConversationBatches {
     }
 
     const members = this.membersOfBatch(this.compareBatchId);
-    const boundSlots = new Set(members.map(m => m.slotIndex));
-    const failedMap = this.failedSlots.get(this.compareBatchId) || new Map();
-    const combined = [
-      ...members.map(m => ({ kind: "member", slotIndex: m.slotIndex, member: m })),
-      ...[...failedMap.entries()]
-        .filter(([slotIndex]) => !boundSlots.has(slotIndex))
-        .map(([slotIndex, entry]) => ({ kind: "failed", slotIndex, entry })),
-    ].sort((a, b) => a.slotIndex - b.slotIndex);
-
     const grid = el("div", "compare-columns");
-    for (const slot of combined) {
-      if (slot.kind === "failed") {
-        grid.append(this.#renderFailedSlotColumn(this.compareBatchId, slot.slotIndex, slot.entry));
-      } else {
-        grid.append(this.#renderMemberColumn(slot.member));
-      }
-    }
+    for (const member of members) grid.append(this.#renderMemberColumn(member));
     this.comparePaneEl.replaceChildren(grid);
 
     // Restore scroll positions (auto-follow bottom if previously near bottom or first render)
@@ -1786,38 +1056,6 @@ export class ConversationBatches {
       if (!prev || prev.nearBottom) scroller.scrollTop = scroller.scrollHeight;
       else scroller.scrollTop = prev.top;
     }
-  }
-
-  #renderFailedSlotColumn(batchId, slotIndex, entry) {
-    const col = el("section", "compare-column compare-column-failed");
-    const target = entry.spec.target;
-    const head = el("header", "compare-column-head");
-    const top = el("div", "compare-column-head-top");
-    const identity = el("div", "compare-column-identity");
-    const dot = el("span", "batch-status-dot");
-    dot.dataset.status = entry.retrying ? "running" : "failed";
-    const badge = el("span", "compare-engine-badge", engineLabel(target.engine));
-    badge.dataset.engine = target.engine;
-    const model = el("strong", "compare-column-model", target.model || "默认模型");
-    identity.append(dot, badge, model);
-    top.append(identity);
-    head.append(top);
-
-    const scroll = el("div", "compare-column-scroll");
-    const errCard = el("article", "trace-card error");
-    errCard.append(
-      el("div", "trace-kind", entry.retrying ? "正在重试启动…" : "启动失败"),
-      el("p", "trace-body", entry.error),
-    );
-    const retryBtn = el("button", "secondary", entry.retrying ? "正在重试…" : "↻ 重试此 Agent");
-    retryBtn.type = "button";
-    retryBtn.disabled = entry.retrying;
-    retryBtn.addEventListener("click", () => { void this.retryFailedSlot(batchId, slotIndex); });
-    errCard.append(retryBtn);
-    scroll.append(errCard);
-
-    col.append(head, scroll);
-    return col;
   }
 
   #renderColumnSteps(member, colState) {

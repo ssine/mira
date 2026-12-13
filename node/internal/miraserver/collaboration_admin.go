@@ -1,0 +1,365 @@
+package miraserver
+
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net/http"
+	"strings"
+
+	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
+	"github.com/ssine/mira/node/internal/miraserver/foundation"
+)
+
+type promptConfiguration struct {
+	ID        string              `json:"id,omitempty"`
+	Name      string              `json:"name"`
+	Prompt    string              `json:"prompt"`
+	Revision  int64               `json:"revision,omitempty"`
+	ThreadID  string              `json:"threadId,omitempty"`
+	Targets   []agentPresetTarget `json:"targets,omitempty"`
+	Cwd       string              `json:"cwd,omitempty"`
+	Action    string              `json:"action,omitempty"`
+	TopicID   string              `json:"topicId,omitempty"`
+	Topic     *originalTask       `json:"topic,omitempty"`
+	ThreadIDs []string            `json:"threadIds,omitempty"`
+}
+
+func renderPrompt(c promptConfiguration) (string, error) {
+	if strings.TrimSpace(c.Prompt) == "" || strings.ContainsRune(c.Prompt, 0) || len(c.Prompt) > 32768 || len(c.Name) > 256 || strings.ContainsRune(c.Name, 0) {
+		return "", collabError(400, "Invalid prompt or template name")
+	}
+	var agents []string
+	for i, a := range c.Targets {
+		if !claudeUUID(a.NodeID) {
+			return "", collabError(400, "Choose an execution Node")
+		}
+		agents = append(agents, fmt.Sprintf("a%d (%s %s %s)", i+1, a.Engine, a.Model, a.Effort))
+	}
+	id := c.ThreadID
+	if id == "" {
+		id = "(mira conversation self)"
+	}
+	prompt := strings.NewReplacer("{{selected_agents}}", strings.Join(agents, ", "), "{{cwd}}", c.Cwd, "{{current_conversation_id}}", id).Replace(c.Prompt)
+	if len(agents) > 0 {
+		prompt += "\n\nMira CLI · 仅供主持人使用\n" +
+			"使用上文提供的 Mira CLI 绝对路径。逐个编号执行 conversation create --agent a1 --original " + c.TopicID + " --notify-on-complete，将 a1 换成对应编号。Mira 按课题 ID 直接投递原文和附件引用，重复执行相同命令返回同一请求。可加 --cwd 指定已准备好的绝对路径，默认使用本次课题的工作目录。后续新任务可用 --stdin 输入正文。\n" +
+			"用 conversation send <对话ID> --stdin 继续已有对话。create 和 send 可选 --notify-on-complete，订阅后可结束当前回合，待通知唤醒。也可用 conversation wait <请求ID> ... --timeout 30m 主动等待。用 conversation read <对话ID> 阅读成果，conversation cancel <请求ID> 中断指定任务。保留请求 ID，回执不确定时先查状态，不要重复发起任务。"
+	}
+	return prompt, nil
+}
+
+func (s *Server) withPrompt(ctx context.Context, id, base string) (string, error) {
+	if !claudeUUID(id) {
+		return base, nil
+	}
+	var prompt string
+	err := s.pool.QueryRow(ctx, `SELECT prompt FROM mira_collaboration_runs WHERE root_id=$1 AND state<>'stopped'`, id).Scan(&prompt)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return base, nil
+	}
+	if err != nil || prompt == "" {
+		return base, err
+	}
+	return base + "\n\n" + prompt, nil
+}
+
+func (s *Server) collaborationAdmin(ctx context.Context, w http.ResponseWriter, r *http.Request, op string) error {
+	if r.Method == "GET" {
+		switch op {
+		case "templates":
+			data := []promptConfiguration{{ID: "auto", Name: "自动协作", Prompt: collaborationPrompt, Revision: 1}}
+			rows, err := s.pool.Query(ctx, "SELECT id::text,name,prompt,revision FROM mira_prompt_templates ORDER BY updated_at DESC")
+			if err != nil {
+				return err
+			}
+			defer rows.Close()
+			for rows.Next() {
+				var t promptConfiguration
+				if err = rows.Scan(&t.ID, &t.Name, &t.Prompt, &t.Revision); err != nil {
+					return err
+				}
+				data = append(data, t)
+			}
+			if err = rows.Err(); err != nil {
+				return err
+			}
+			if id := r.URL.Query().Get("threadId"); claudeUUID(id) {
+				snapshot := promptConfiguration{ID: "current"}
+				err = s.pool.QueryRow(ctx, `SELECT template_name,template_body,targets FROM mira_collaboration_runs WHERE root_id=$1 AND state<>'stopped' AND template_body<>''`, id).Scan(&snapshot.Name, &snapshot.Prompt, &snapshot.Targets)
+				if err == nil {
+					data = append([]promptConfiguration{snapshot}, data...)
+				} else if !errors.Is(err, pgx.ErrNoRows) {
+					return err
+				}
+			}
+			return writeJSON(w, 200, map[string]any{"data": data})
+		case "overview":
+			return s.collaborationOverview(ctx, w, r.URL.Query().Get("threadId"))
+		}
+	}
+	if r.Method != "POST" {
+		return collabError(405, "POST required")
+	}
+	var c promptConfiguration
+	if err := foundation.ReadJSON(r, &c, foundation.DefaultMaxBodyBytes); err != nil {
+		return err
+	}
+	switch op {
+	case "parents":
+		if len(c.ThreadIDs) > 100 {
+			return collabError(400, "Too many IDs")
+		}
+		for _, id := range c.ThreadIDs {
+			if !claudeUUID(id) {
+				return collabError(400, "Invalid thread ID")
+			}
+		}
+		rows, err := s.pool.Query(ctx, `SELECT target_id::text,source_id::text FROM mira_collaboration_requests
+  WHERE kind='create' AND target_id=ANY($1::uuid[]) AND source_id IS NOT NULL`, c.ThreadIDs)
+		if err != nil {
+			return err
+		}
+		defer rows.Close()
+		parents := map[string]string{}
+		for rows.Next() {
+			var target, source string
+			if err = rows.Scan(&target, &source); err != nil {
+				return err
+			}
+			parents[target] = source
+		}
+		if err = rows.Err(); err != nil {
+			return err
+		}
+		return writeJSON(w, 200, map[string]any{"parents": parents})
+	case "control":
+		return s.controlCollaboration(ctx, w, c)
+	case "templates":
+		create := c.ID == "" || c.ID == "auto" || c.ID == "current"
+		if create {
+			if c.Action == "delete" {
+				return collabError(400, "Choose a saved template")
+			}
+			c.ID = uuid.NewString()
+		}
+		if !claudeUUID(c.ID) {
+			return collabError(400, "Invalid template ID")
+		}
+		if c.Action == "delete" {
+			tag, err := s.pool.Exec(ctx, "DELETE FROM mira_prompt_templates WHERE id=$1 AND revision=$2", c.ID, c.Revision)
+			if err != nil {
+				return err
+			}
+			if tag.RowsAffected() == 0 {
+				return collabError(409, "Template changed, reopen it before deleting")
+			}
+			return writeJSON(w, 200, map[string]bool{"deleted": true})
+		}
+		if strings.TrimSpace(c.Name) == "" {
+			return collabError(400, "Template name required")
+		}
+		if _, err := renderPrompt(c); err != nil {
+			return err
+		}
+		var err error
+		if create {
+			err = s.pool.QueryRow(ctx, `INSERT INTO mira_prompt_templates(id,name,prompt) VALUES($1,$2,$3) RETURNING revision`, c.ID, c.Name, c.Prompt).Scan(&c.Revision)
+		} else {
+			err = s.pool.QueryRow(ctx, `UPDATE mira_prompt_templates SET name=$2,prompt=$3,revision=revision+1,updated_at=now() WHERE id=$1 AND revision=$4 RETURNING revision`, c.ID, c.Name, c.Prompt, c.Revision).Scan(&c.Revision)
+		}
+		if errors.Is(err, pgx.ErrNoRows) {
+			return collabError(409, "Template changed, reopen it before saving")
+		}
+		if err != nil {
+			return err
+		}
+		return writeJSON(w, 200, c)
+	case "render", "configure":
+		if len(c.Targets) > 0 {
+			if !claudeUUID(c.TopicID) {
+				return collabError(400, "Topic UUID required for collaboration")
+			}
+			c.TopicID = strings.ToLower(c.TopicID)
+			_, targets, err := validateAgentPreset("collaboration", c.Targets)
+			if err != nil {
+				return err
+			}
+			for i := range targets {
+				if targets[i].NodeAccountID == "claude-default" {
+					targets[i].NodeAccountID = ""
+				}
+			}
+			c.Targets = targets
+		} else if c.TopicID != "" || strings.Contains(c.Prompt, "{{selected_agents}}") {
+			return collabError(400, "请先选择参与协作的 Agent")
+		}
+		if len(c.Cwd) > 4096 || strings.ContainsRune(c.Cwd, 0) {
+			return collabError(400, "Invalid working directory")
+		}
+		rendered, err := renderPrompt(c)
+		if err != nil {
+			return err
+		}
+		if op == "configure" {
+			if !claudeUUID(c.ThreadID) {
+				return collabError(400, "Conversation ID required")
+			}
+			if c.Targets == nil {
+				c.Targets = []agentPresetTarget{}
+			}
+			if (c.TopicID != "") != (c.Topic != nil) {
+				return collabError(400, "A topic requires both its ID and original input")
+			}
+			if c.Topic != nil {
+				if len(c.Topic.Text) > 4<<20 || strings.ContainsRune(c.Topic.Text, 0) || strings.TrimSpace(c.Topic.Text) == "" && len(c.Topic.Attachments) == 0 {
+					return collabError(400, "Invalid original task")
+				}
+				for _, a := range c.Topic.Attachments {
+					if a.Path == "" || strings.ContainsRune(a.Path, 0) {
+						return collabError(400, "Invalid attachment reference")
+					}
+				}
+			}
+			if err := s.configureCollaboration(ctx, c, rendered); err != nil {
+				return err
+			}
+		}
+		return writeJSON(w, 200, map[string]string{"instructions": rendered})
+	}
+	return collabError(404, "Unknown collaboration operation")
+}
+
+// The current host instructions can change independently of outstanding
+// dispatches. Serialize activation, dispatch and stop on the same root row.
+func (s *Server) configureCollaboration(ctx context.Context, c promptConfiguration, rendered string) error {
+	tx, err := s.pool.Begin(ctx)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback(ctx)
+	if _, err = tx.Exec(ctx, "INSERT INTO mira_collaboration_runs(root_id) VALUES($1) ON CONFLICT DO NOTHING", c.ThreadID); err != nil {
+		return err
+	}
+	var active string
+	if err = tx.QueryRow(ctx, "SELECT coalesce(active_topic_id::text,'') FROM mira_collaboration_runs WHERE root_id=$1 FOR UPDATE", c.ThreadID).Scan(&active); err != nil {
+		return err
+	}
+	if c.Topic != nil {
+		raw, err := json.Marshal(c)
+		if err != nil {
+			return err
+		}
+		digest := sha256.Sum256(raw)
+		tag, err := tx.Exec(ctx, `INSERT INTO mira_collaboration_topics(topic_id,root_id,digest,targets,cwd,topic)
+ VALUES($1,$2,$3,$4,$5,$6) ON CONFLICT(topic_id) DO NOTHING`, c.TopicID, c.ThreadID, digest[:], c.Targets, c.Cwd, c.Topic)
+		if err != nil {
+			return err
+		}
+		if tag.RowsAffected() == 0 {
+			var same bool
+			if err = tx.QueryRow(ctx, `SELECT root_id=$2 AND digest=$3 FROM mira_collaboration_topics WHERE topic_id=$1`, c.TopicID, c.ThreadID, digest[:]).Scan(&same); err != nil {
+				return err
+			}
+			if !same || active != c.TopicID {
+				return collabError(409, "Topic ID already used. Apply the template again for a new task.")
+			}
+			// A lost reply must not restore consumed content or resume a pause.
+			return nil
+		}
+	}
+	if _, err = tx.Exec(ctx, `UPDATE mira_collaboration_runs SET template_name=$2,prompt=$3,targets=$4,
+ template_body=$5,active_topic_id=NULLIF($6,'')::uuid,state='active' WHERE root_id=$1`,
+		c.ThreadID, c.Name, rendered, c.Targets, c.Prompt, c.TopicID); err != nil {
+		return err
+	}
+	return tx.Commit(ctx)
+}
+
+func (s *Server) collaborationOverview(ctx context.Context, w http.ResponseWriter, id string) error {
+	if !claudeUUID(id) {
+		return collabError(400, "Conversation ID required")
+	}
+	// Keep membership independent of the native thread graph and its pagination.
+	var root string
+	err := s.pool.QueryRow(ctx, `SELECT coalesce((SELECT root_id FROM mira_collaboration_requests WHERE target_id=$1 AND kind='create' AND source_id IS NOT NULL),$1::uuid)::text`, id).Scan(&root)
+	if err != nil {
+		return err
+	}
+	rows, err := s.pool.Query(ctx, `SELECT `+receiptColumns+` FROM (
+   (SELECT * FROM mira_collaboration_requests WHERE root_id=$2 AND kind='create')
+   UNION ALL
+   (SELECT * FROM mira_collaboration_requests WHERE (root_id=$2 OR target_id=$1) AND kind<>'create' ORDER BY created_at DESC LIMIT 500)
+ ) requests ORDER BY created_at DESC`, id, root)
+	if err != nil {
+		return err
+	}
+	data := []collaborationReceipt{}
+	for rows.Next() {
+		v, e := scanReceipt(rows)
+		if e != nil {
+			rows.Close()
+			return e
+		}
+		v.Remaining = nil
+		data = append(data, v)
+	}
+	if err = rows.Err(); err != nil {
+		return err
+	}
+	var name, state string
+	var collaborative bool
+	err = s.pool.QueryRow(ctx, "SELECT template_name,state,jsonb_array_length(targets)>0 FROM mira_collaboration_runs WHERE root_id=$1", root).Scan(&name, &state, &collaborative)
+	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+		return err
+	}
+	return writeJSON(w, 200, map[string]any{"rootId": root, "name": name, "state": state, "collaborative": collaborative || len(data) > 0, "data": data})
+}
+
+func (s *Server) controlCollaboration(ctx context.Context, w http.ResponseWriter, c promptConfiguration) error {
+	if !claudeUUID(c.ThreadID) || (c.Action != "active" && c.Action != "paused" && c.Action != "stopped") {
+		return collabError(400, "Invalid collaboration control")
+	}
+	var hostTurn string
+	if c.Action == "stopped" {
+		if ep, e := s.conversationEndpoint(ctx, c.ThreadID); e == nil && ep.Busy {
+			hostTurn = ep.Turn
+		}
+	}
+	tx, err := s.pool.Begin(ctx)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback(ctx)
+	var interruptHost bool
+	err = tx.QueryRow(ctx, "UPDATE mira_collaboration_runs SET state=$2,active_topic_id=CASE WHEN $2='stopped' THEN NULL ELSE active_topic_id END WHERE root_id=$1 RETURNING jsonb_array_length(targets)>0", c.ThreadID, c.Action).Scan(&interruptHost)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return collabError(404, "Collaboration not found")
+	}
+	if err != nil {
+		return err
+	}
+	if c.Action == "stopped" {
+		if _, err = tx.Exec(ctx, `UPDATE mira_collaboration_topics SET topic=NULL,targets='[]',cwd='' WHERE root_id=$1`, c.ThreadID); err != nil {
+			return err
+		}
+		if _, err = tx.Exec(ctx, `UPDATE mira_collaboration_requests SET cancel_requested=true,notify=false,
+   status=CASE WHEN status='queued' THEN 'cancelled' ELSE status END,
+   payload=CASE WHEN status='queued' THEN NULL ELSE payload END
+   WHERE root_id=$1 AND (status IN ('queued','running','dispatching') OR notify)`, c.ThreadID); err != nil {
+			return err
+		}
+	}
+	if err = tx.Commit(ctx); err != nil {
+		return err
+	}
+	if c.Action == "stopped" && interruptHost && hostTurn != "" {
+		if e := s.interruptCollaboration(ctx, collaborationReceipt{Target: c.ThreadID, Turn: hostTurn}); e != nil {
+			return e
+		}
+	}
+	return writeJSON(w, 200, map[string]string{"state": c.Action})
+}

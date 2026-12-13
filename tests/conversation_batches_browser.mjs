@@ -1,6 +1,4 @@
-// End-to-end browser verification of multi-agent batch send, sibling switching,
-// side-by-side comparison, partial-failure retry, presets and follow-up broadcast
-// against the real Web console assets and strict CSP.
+// Verify template activation, reusable participant groups and comparison views.
 import assert from "node:assert/strict";
 import fs from "node:fs/promises";
 import http from "node:http";
@@ -11,7 +9,7 @@ const { chromium } = await import(process.argv[2] ?? "playwright");
 
 const nodeId = "00000000-0000-4000-8000-000000000001";
 const soloId = "00000000-0000-4000-8000-0000000000a1";
-const prodBatchId = "00000000-0000-4000-8000-0000000000b0";
+const prodHostId = "00000000-0000-4000-8000-0000000000b0";
 const prodCodexId = "00000000-0000-4000-8000-0000000000b1";
 const prodClaudeId = "00000000-0000-4000-8000-0000000000b2";
 const prodAgyId = "00000000-0000-4000-8000-0000000000b3";
@@ -20,7 +18,7 @@ const codexAcct = "10000000-0000-4000-8000-000000000001";
 const claudeAcct = "10000000-0000-4000-8000-000000000002";
 const agyAcct = "10000000-0000-4000-8000-000000000003";
 
-async function startBatchFixture() {
+async function startCollaborationFixture() {
   const assetSource = await fs.readFile(new URL("../node/internal/webassets/webassets.go", import.meta.url), "utf8");
   const csp = assetSource.match(/const contentSecurityPolicy = "([^"]+)"/)[1];
 
@@ -69,9 +67,10 @@ async function startBatchFixture() {
     }],
   ]);
   const nativeSessions = new Map(); // sessionId -> { engine, summary, events[] }
-  const batches = new Map(); // batchId -> { batchId, createdAt, members[] }
+  let activation = null;
+  const starts = [];
   const presets = new Map(); // presetId -> preset
-  let failAntigravityOnce = false;
+
   const followupCalls = [];
 
   // Seed realistic production regression batch:
@@ -191,15 +190,11 @@ async function startBatchFixture() {
       { seq: 5, turnId: "t-ag", payload: { type: "turn_completed", stopReason: "end_turn" } },
     ],
   });
-  batches.set(prodBatchId, {
-    batchId: prodBatchId,
-    createdAt: iso(-600_000),
-    members: [
-      { engine: "codex", threadId: prodCodexId, slotIndex: 0, createdAt: iso(-600_000) },
-      { engine: "claude", threadId: prodClaudeId, slotIndex: 1, createdAt: iso(-600_000) },
-      { engine: "antigravity", threadId: prodAgyId, slotIndex: 2, createdAt: iso(-600_000) },
-    ],
-  });
+  const children = [prodCodexId, prodClaudeId, prodAgyId];
+  const history = children.map((targetId, i) => ({
+    kind: "create", sourceId: prodHostId, rootId: prodHostId, targetId, turnId: ["t-cx", "t-cl", "t-ag"][i],
+    engine: ["codex", "claude", "antigravity"][i], status: "completed",
+  })).reverse();
 
   const server = http.createServer(async (req, res) => {
     const url = new URL(req.url, "http://localhost");
@@ -213,13 +208,7 @@ async function startBatchFixture() {
     for await (const chunk of req) body += chunk;
     const parsed = body ? (() => { try { return JSON.parse(body); } catch { return {}; } })() : {};
 
-    if (path === "/__test/fail-agy") {
-      failAntigravityOnce = Boolean(parsed.fail);
-      return json({ failAntigravityOnce });
-    }
-    if (path === "/__test/state") {
-      return json({ followupCalls, batches: [...batches.values()], presets: [...presets.values()] });
-    }
+    if (path === "/__test/state") return json({ starts, activation, presets: [...presets.values()] });
     if (path === "/healthz") return json({ status: "ok", adminConfigured: true, version: "test" });
     if (path === "/v1/auth/config") return json({ adminConfigured: true });
     if (path === "/v1/admin/session") return json({ user: { username: "admin" }, csrfToken: "csrf-test" });
@@ -229,30 +218,19 @@ async function startBatchFixture() {
     if (path === "/v1/push/config") return json({ supported: false });
     if (path === "/v1/codex/accounts/status") return json({ data: [] });
 
-    // Batches & Presets APIs
-    if (path === "/v1/conversation-batches" && req.method === "POST") {
-      const existing = batches.get(parsed.batchId) || { batchId: parsed.batchId, createdAt: new Date().toISOString(), members: [] };
-      for (const m of parsed.members || []) {
-        if (!existing.members.some(e => e.engine === m.engine && e.threadId === m.threadId)) {
-          existing.members.push({ ...m, createdAt: new Date().toISOString() });
-        }
-      }
-      existing.members.sort((a, b) => a.slotIndex - b.slotIndex);
-      batches.set(parsed.batchId, existing);
-      return json(existing);
+    if (path === "/v1/collaboration/templates") return json({ data: [{ id: "auto", name: "自动协作", prompt: "主持人 {{selected_agents}}", revision: 1 }] });
+    if (path === "/v1/collaboration/render") return json({ instructions: "TEMPLATE FIXTURE --original " + parsed.topicId });
+    if (path === "/v1/collaboration/configure") {
+      activation = parsed;
+      return json({ instructions: "TEMPLATE FIXTURE --original " + parsed.topicId });
     }
-    if (path === "/v1/conversation-batches" && req.method === "GET") {
-      const ids = url.searchParams.getAll("threadId");
-      if (ids.length) {
-        const list = [...batches.values()].filter(b => b.members.some(m => ids.includes(m.threadId)));
-        return json({ data: list });
-      }
-      return json({ data: [...batches.values()] });
-    }
-    if (path.startsWith("/v1/conversation-batches/") && req.method === "GET") {
-      const id = path.split("/").at(-1);
-      const found = batches.get(id);
-      return found ? json(found) : json({ error: "not found" }, 404);
+    if (path === "/v1/collaboration/parents") return json({ parents: Object.fromEntries(children.map(id => [id, prodHostId])) });
+    if (path === "/v1/collaboration/overview") {
+      const id = url.searchParams.get("threadId");
+      const historical = children.includes(id);
+      const enabled = historical || id === activation?.threadId;
+      return json({ state: enabled ? "active" : "", name: enabled ? "自动协作" : "", rootId: historical ? prodHostId : id,
+        collaborative: enabled, data: historical ? history : [] });
     }
     if (path === "/v1/agent-presets" && req.method === "GET") {
       return json({ data: [...presets.values()] });
@@ -329,10 +307,7 @@ async function startBatchFixture() {
         return json({ text: "三引擎并发对比" });
       }
       if (rest === "sessions" && req.method === "POST") {
-        if (engine === "antigravity" && failAntigravityOnce) {
-          failAntigravityOnce = false;
-          return json({ error: "simulated antigravity outage" }, 503);
-        }
+        starts.push({ engine });
         const sessionId = nextUuid();
         const summary = {
           engine,
@@ -461,6 +436,7 @@ async function startBatchFixture() {
           });
         }
         if (msg.method === "thread/start") {
+          starts.push({ engine: "codex", instructions: msg.params?.developerInstructions });
           const threadId = nextUuid();
           codexThreads.set(threadId, {
             engine: "codex",
@@ -514,7 +490,7 @@ async function startBatchFixture() {
 }
 
 let browser;
-const fixture = await startBatchFixture();
+const fixture = await startCollaborationFixture();
 try {
   browser = await chromium.launch({ headless: true });
   const context = await browser.newContext({ viewport: { width: 1440, height: 960 } });
@@ -527,14 +503,12 @@ try {
   await page.locator(".trace-card.assistant").waitFor();
   assert.equal(await page.locator("#conversationBatchBar").isHidden(), true, "solo conversation must not show batch bar");
 
-  // 2. Open New Conversation -> type draft -> click ＋ 多发 -> draft preserved & 3 default targets loaded.
   await page.keyboard.press("Alt+n");
-  await page.locator("#conversationMultiSend:not(.hidden)").waitFor();
-  await page.locator("#conversationInput").fill("比较三个引擎的并发策略");
-  await page.locator("#conversationMultiSend").click();
-  await page.locator("#multiSendTray:not([hidden])").waitFor();
-  assert.equal(await page.locator("#conversationInput").inputValue(), "比较三个引擎的并发策略", "toggling multi-send preserves typed draft");
-  assert.equal(await page.locator(".multi-target-row").count(), 3, "defaults to 3 distinct engines");
+  await page.locator("#conversationInput").fill("  比较三个引擎的并发策略\n保留原文。  ");
+  assert.equal(await page.locator("#conversationMultiSend").count(), 0);
+  await page.locator("#collaborationOpen").click();
+  await page.locator("#collaborationDialog[open]").waitFor();
+  assert.equal(await page.locator(".multi-target-row").count(), 3);
 
   // 3. Save a preset and verify it renders in the preset bar.
   await page.getByRole("button", { name: "＋ 存为常用" }).click();
@@ -543,79 +517,22 @@ try {
   await page.locator("#agentPresetForm button[type=submit]").click();
   await page.locator(".multi-preset-btn", { hasText: "三引擎测试组" }).waitFor();
 
-  // 4. Send prompt concurrently to Codex + Claude + Antigravity -> enters Compare View with 3 columns!
+  await page.locator("#collabApply").click();
+  const original = await page.locator("#conversationInput").inputValue();
+  assert.equal(original, "  比较三个引擎的并发策略\n保留原文。  ");
   await page.locator("#conversationSend").click();
-  await page.locator(".compare-column").nth(2).waitFor({ timeout: 15_000 });
-  assert.equal(await page.locator(".compare-column").count(), 3);
-  assert.equal(new URL(page.url()).searchParams.get("compare"), "1");
-  await page.locator(".compare-column .trace-card.assistant").nth(2).waitFor({ timeout: 10_000 });
+  await page.waitForFunction(() => document.querySelector("#collaborationOpen").textContent === "协作中");
+  const result = await (await page.request.get(fixture.origin + "/__test/state")).json();
+  assert.match(result.activation.topicId, /^[a-f0-9-]{36}$/);
+  assert.deepEqual(result.starts, [{ engine: "codex", instructions: "TEMPLATE FIXTURE --original " + result.activation.topicId }]);
+  assert.equal(result.activation.topic.text, original);
+  assert.equal(result.activation.targets.length, 3);
 
-  // 5. Filter toggle (仅看结论 hides tool groups; 完整过程 shows them).
-  assert.equal(await page.locator(".compare-column .tool-group").count(), 3);
-  await page.getByRole("button", { name: "仅看结论" }).click();
-  assert.equal(await page.locator(".compare-column .tool-group").count(), 0);
-  await page.getByRole("button", { name: "完整过程" }).click();
-  assert.equal(await page.locator(".compare-column .tool-group").count(), 3);
-
-  // 6. Follow-up broadcast in Compare View: uncheck 3rd member and send -> only 2 receive follow-up!
-  await page.locator(".compare-target-check input").nth(2).uncheck();
-  await page.locator("#conversationInput").fill("再补充一下失败重试细节");
-  await page.locator("#conversationSend").click();
-  for (let i = 0; i < 50; i++) {
-    const st = await (await fetch(`${fixture.origin}/__test/state`)).json();
-    if (st.followupCalls.length === 2) break;
-    await page.waitForTimeout(100);
-  }
-  const stateAfterFollowup = await (await fetch(`${fixture.origin}/__test/state`)).json();
-  assert.deepEqual(stateAfterFollowup.followupCalls.map(c => c.engine).sort(), ["claude", "codex"]);
-
-  // 7. Click 单独打开 -> exits Compare View, keeps sibling bar with 3 pills, Alt+2 switches sibling!
-  await page.locator(".compare-col-btn.primary-link").first().click();
-  await page.locator("#conversationComparePane").waitFor({ state: "hidden" });
-  assert.equal(await page.locator("#conversationBatchBar:not([hidden]) .batch-sibling-pill").count(), 3);
-  const firstThreadId = new URL(page.url()).searchParams.get("thread");
-  await page.keyboard.press("Alt+2");
-  for (let i = 0; i < 50 && new URL(page.url()).searchParams.get("thread") === firstThreadId; i++) {
-    await page.waitForTimeout(100);
-  }
-  assert.notEqual(new URL(page.url()).searchParams.get("thread"), firstThreadId, "Alt+2 switches to second sibling");
-
-  // 8. Re-enter Compare View and reload page -> compare=1 restores Compare View cleanly!
-  await page.locator(".batch-compare-toggle").click();
-  await page.locator(".compare-column").nth(2).waitFor();
-  await page.reload();
-  await page.locator(".compare-column").nth(2).waitFor({ timeout: 15_000 });
-  assert.equal(await page.locator(".compare-column").count(), 3);
-
-  // 9. Partial failure + inline retry in Compare View!
-  await fetch(`${fixture.origin}/__test/fail-agy`, { method: "POST", body: JSON.stringify({ fail: true }) });
-  await page.keyboard.press("Alt+Shift+N");
-  await page.locator("#multiSendTray:not([hidden])").waitFor();
-  await page.locator("#conversationInput").fill("测试单成员失败与重试");
-  await page.locator("#conversationSend").click();
-  await page.locator(".compare-column-failed").waitFor({ timeout: 15_000 });
-  assert.equal(await page.locator(".compare-column").count(), 3, "2 succeeded + 1 failed retry column");
-  await page.getByRole("button", { name: "↻ 重试此 Agent" }).click();
-  await page.locator(".compare-column-failed").waitFor({ state: "detached", timeout: 10_000 });
-  await page.locator(".compare-column .trace-card.assistant").nth(2).waitFor({ timeout: 10_000 });
-  assert.equal(await page.locator(".compare-column .trace-card.assistant").count(), 3);
-
-  // 10. Regression verification for production batch bugs:
-  //   (a) Sidebar binds all 3 members of prodBatchId into one cluster in slotIndex order
-  //       despite soloInterleavedId having an updatedAt between them.
-  //   (b) Opening AGY single view shows #conversationSteps; entering Compare View hides
-  //       #conversationSteps in the bottom composer and renders steps inside AGY's column only.
-  //   (c) Both Codex (outline=1) and AGY (paginated older pages) retain their initial prompt.
-  //   (d) Codex groups 3 functions.exec tools + 2 tool-output screenshots into 1 collapsed
-  //       tool-group, deduplicates paired messages, and lazily loads tool body on expand.
+  // Comparison is populated solely from collaboration creation records.
   await page.goto(`${fixture.origin}/?thread=${prodAgyId}`);
   await page.locator("#conversationSteps:not([hidden])").waitFor({ timeout: 10_000 });
-  const cluster = page.locator(`.sidebar-batch-cluster[data-batch-id="${prodBatchId}"]`);
-  await cluster.waitFor({ timeout: 10_000 });
-  const clusterIds = await cluster.locator("[data-thread-id]").evaluateAll(nodes => nodes.map(n => n.dataset.threadId));
-  assert.deepEqual(clusterIds, [prodCodexId, prodClaudeId, prodAgyId], "sidebar strongly binds batch members in slotIndex order despite interleaved solo thread");
-
-  await page.locator(".batch-compare-toggle").click();
+  await page.locator("#collaborationOpen").click();
+  await page.locator("#collabCompare").click();
   await page.locator(`.compare-column[data-thread-id="${prodAgyId}"] .trace-card.assistant`).waitFor({ timeout: 10_000 });
   assert.equal(await page.locator("#conversationSteps").isHidden(), true, "shared bottom #conversationSteps must stay hidden in Compare View");
 
@@ -650,6 +567,8 @@ try {
   assert.equal(await codexCol.locator(".trace-card.assistant").count(), 1);
   assert.match(await codexCol.locator(".trace-card.assistant").textContent(), /Codex 最终调研结论/);
 
+  await page.locator(".batch-compare-toggle").click();
+  await page.locator("#conversationForm").waitFor();
   assert.deepEqual(errors, [], `unexpected browser errors: ${errors.join("; ")}`);
   await context.close();
   console.log("conversation_batches_browser.mjs: OK");

@@ -259,6 +259,11 @@ func (s *Server) agyCreate(ctx context.Context, w http.ResponseWriter, r *http.R
 	if e != nil {
 		return e
 	}
+	return s.createAgySession(ctx, b, func(value any) error { return writeJSON(w, 200, value) })
+}
+
+func (s *Server) createAgySession(ctx context.Context, b map[string]any, reply func(any) error) error {
+	var e error
 	id, node, account, cwd := claudeString(b, "requestId"), claudeString(b, "nodeId"), claudeString(b, "nodeAccountId"), claudeString(b, "cwd")
 	if !claudeUUID(id) || !claudeUUID(node) {
 		return claudeError(400, "Invalid session request")
@@ -270,7 +275,7 @@ func (s *Server) agyCreate(ctx context.Context, w http.ResponseWriter, r *http.R
 		if !bytes.Equal(digest, prior) {
 			return claudeError(409, "Session request ID already used")
 		}
-		return writeJSON(w, 200, map[string]string{"sessionId": id})
+		return reply(map[string]string{"sessionId": id})
 	}
 	err := s.pool.QueryRow(ctx, "SELECT creation_digest FROM mira_agy_sessions WHERE id=$1", id).Scan(&prior)
 	if err == nil {
@@ -322,6 +327,11 @@ func (s *Server) agyStart(ctx context.Context, w http.ResponseWriter, r *http.Re
 	if e != nil {
 		return e
 	}
+	return s.startAgySession(ctx, b, session, func(value any) error { return writeJSON(w, 200, value) })
+}
+
+func (s *Server) startAgySession(ctx context.Context, b map[string]any, session string, reply func(any) error) error {
+	var e error
 	id := claudeString(b, "requestId")
 	text := claudeString(b, "text")
 	if !claudeUUID(id) || strings.TrimSpace(text) == "" {
@@ -344,7 +354,7 @@ func (s *Server) agyStart(ctx context.Context, w http.ResponseWriter, r *http.Re
 		}
 		return true, nil
 	}
-	replay := func() error { return writeJSON(w, 200, map[string]any{"turnId": id, "replayed": true}) }
+	replay := func() error { return reply(map[string]any{"turnId": id, "replayed": true}) }
 	if found, e := checkReplay(s.pool); e != nil {
 		return e
 	} else if found {
@@ -388,6 +398,10 @@ func (s *Server) agyStart(ctx context.Context, w http.ResponseWriter, r *http.Re
 		return e
 	}
 	instructions = antigravityInstructions(instructions)
+	instructions, e = s.withPrompt(ctx, session, instructions)
+	if e != nil {
+		return e
+	}
 	tx, e := s.pool.Begin(ctx)
 	if e != nil {
 		return e
@@ -436,7 +450,7 @@ func (s *Server) agyStart(ctx context.Context, w http.ResponseWriter, r *http.Re
 	if _, e = s.pool.Exec(ctx, "UPDATE mira_agy_turns SET execution_known=true WHERE id=$1 AND status='running'", id); e != nil {
 		return e
 	}
-	return writeJSON(w, 200, map[string]string{"turnId": id})
+	return reply(map[string]string{"turnId": id})
 }
 
 func (s *Server) agyReconcile(ctx context.Context, session, turn, node, runtimeID string) (any, error) {

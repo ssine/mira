@@ -29,6 +29,7 @@ function fixture({ effort = "xhigh", cached = true, loaded = true } = {}) {
     ] },
   };
   const context = vm.createContext({
+    collaboration: { select() {}, pending: null },
     claudePollTimer: null, claudeRuntime: { reset() {} }, antigravityRuntime: { reset() {} }, isNativeEngine, engineLabel, conversationEngine: () => "codex", engineOf: () => "codex", readConversation: async () => structuredClone(row),
     agent, console, clearTimeout, Date, WebSocket: { OPEN: 1 },
     $: selector => {

@@ -44,6 +44,7 @@ type Server struct {
 	claudeExecution       map[string]claudeExecutionObservation
 	claudeLive            claudeLiveHub
 	stopRecovery          func()
+	stopCollaboration     func()
 	stopSchedules         func()
 	config                Config
 	pool                  *pgxpool.Pool
@@ -145,6 +146,8 @@ func New(ctx context.Context, configuration Config) (*Server, error) {
 		pool.Close()
 		return nil, err
 	}
+	broker.ConversationPrompt = server.withPrompt
+	server.stopCollaboration = server.startCollaboration(ctx)
 	server.stopSchedules = server.startScriptScheduler(ctx)
 	server.stopRecovery = server.startAutomaticRecovery(ctx)
 	server.stopClaudeExecution = server.startClaudeExecutionReconciliation(ctx)
@@ -199,6 +202,9 @@ func (server *Server) ListenAndServe() error {
 func (server *Server) Shutdown(ctx context.Context) error {
 	var result error
 	server.closeOnce.Do(func() {
+		if server.stopCollaboration != nil {
+			server.stopCollaboration()
+		}
 		if server.stopSchedules != nil {
 			server.stopSchedules()
 		}

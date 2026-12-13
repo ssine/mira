@@ -1,0 +1,307 @@
+package miraserver
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"strings"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+	"github.com/ssine/mira/node/internal/miraserver/channel"
+	"github.com/ssine/mira/node/internal/miraserver/nodes"
+)
+
+// A session is bound before starting its first model turn. In particular, a CLI
+// call made by that very first turn can already resolve its parent and shared run.
+func (s *Server) bindCreation(ctx context.Context, r *collaborationReceipt, target string) error {
+	if !claudeUUID(target) {
+		return errors.New("invalid created conversation ID")
+	}
+	tx, err := s.pool.Begin(ctx)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback(ctx)
+	var state string
+	if err = tx.QueryRow(ctx, "SELECT state FROM mira_collaboration_runs WHERE root_id=$1 FOR UPDATE", r.Root).Scan(&state); err != nil {
+		return err
+	}
+	_, err = tx.Exec(ctx, `UPDATE mira_collaboration_requests SET target_id=$2,updated_at=now(),
+ remaining=CASE WHEN source_id IS NOT NULL THEN $3::int-(SELECT count(*)::int FROM mira_collaboration_requests
+ WHERE root_id=$4 AND kind='create' AND source_id IS NOT NULL AND (target_id IS NOT NULL OR status NOT IN ('failed','cancelled'))) END
+ WHERE id=$1 AND status='dispatching'`, r.ID, target, collaborationLimit, r.Root)
+	if err != nil {
+		return err
+	}
+	if err = tx.Commit(ctx); err != nil {
+		return err
+	}
+	r.Target = target
+	return nil
+}
+
+func (s *Server) collaborationCodexNode(ctx context.Context, a agentPresetTarget, check func() error) (*nodes.Node, error) {
+	for first := true; ; first = false {
+		if err := check(); err != nil {
+			return nil, err
+		}
+		n, err := s.nodes.Get(ctx, a.NodeID, false)
+		if err != nil {
+			return nil, err
+		}
+		acc, err := nodes.SelectAccount(n, a.NodeAccountID)
+		if err != nil {
+			return nil, err
+		}
+		if acc == nil || !s.channel.IsConnected(a.NodeID) {
+			return nil, errors.New("Codex account is unavailable")
+		}
+		n = nodes.AccountNode(n, *acc)
+		if n.ApprovalStatus != "approved" || n.Capabilities["appServer"] != true {
+			return nil, collabError(409, "Choose an approved Codex Node")
+		}
+		if n.ReportedAppServer["status"] == "running" {
+			return n, nil
+		}
+		if first {
+			if !compatibleCodexRuntime(n.Capabilities, n.CodexInstallations, nil) {
+				return nil, errors.New("no compatible Codex runtime")
+			}
+			res, err := s.setRuntimeDesired(ctx, n, acc, nil, true, "personal")
+			if err != nil {
+				return nil, err
+			}
+			if res.Status != 200 {
+				return nil, errors.New("cannot start Codex runtime")
+			}
+		} else if n.ReportedAppServer["status"] == "error" {
+			return nil, errors.New("Codex startup failed")
+		}
+		select {
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		case <-time.After(time.Second):
+		}
+	}
+}
+
+func (s *Server) dispatchCollaboration(ctx context.Context, r *collaborationReceipt, b collaborationPayload) (turn string, attempted bool, err error) {
+	a := b.Agent
+	if r.Target != "" {
+		ep, e := s.conversationEndpoint(ctx, r.Target)
+		if e != nil {
+			return "", false, e
+		}
+		if ep.Busy {
+			return "", false, channel.ErrConversationBusy
+		}
+		if ep.Engine != r.Engine {
+			return "", false, errors.New("target engine changed")
+		}
+		a, b.Cwd = ep.agentPresetTarget, ep.Cwd
+	}
+
+	before := func() error {
+		var cancelled, approved bool
+		var state string
+		err := s.pool.QueryRow(ctx, `SELECT cancel_requested,state,
+  (q.caller_node IS NULL OR EXISTS(SELECT 1 FROM codex_nodes WHERE node_id=q.caller_node AND approval_status='approved'))
+  AND EXISTS(SELECT 1 FROM codex_nodes WHERE node_id=NULLIF($2,'')::uuid AND approval_status='approved')
+  FROM mira_collaboration_requests q JOIN mira_collaboration_runs USING(root_id) WHERE q.id=$1`, r.ID, a.NodeID).Scan(&cancelled, &state, &approved)
+		if err != nil {
+			return err
+		}
+		if cancelled || state == "stopped" {
+			return errCollaborationCancelled
+		}
+		if !approved {
+			return collabError(403, "A participating Node is no longer approved")
+		}
+		if !s.channel.IsConnected(a.NodeID) {
+			return errCollaborationOffline
+		}
+		if state == "paused" {
+			return channel.ErrConversationBusy
+		}
+		return nil
+	}
+	if err = before(); err != nil {
+		return
+	}
+	text := b.Text
+	if r.Kind == "send" && r.Source != "" {
+		text = fmt.Sprintf("[Mira Agent · %s]\n\n%s", r.Source, text)
+	}
+	if a.Engine == "codex" {
+		target, e := s.collaborationCodexNode(ctx, a, before)
+		if e != nil {
+			return "", false, e
+		}
+		start := map[string]any{"cwd": b.Cwd}
+		inputs := []any{}
+		if len(b.Attachments) > 0 {
+			text += "\n\n已附加文件（暂存在当前运行节点）："
+			for _, f := range b.Attachments {
+				text += fmt.Sprintf("\n- `%s`：`%s`", strings.ReplaceAll(f.Name, "`", "'"), f.Path)
+				if f.Image {
+					inputs = append(inputs, map[string]any{"type": "localImage", "path": f.Path})
+				}
+			}
+		}
+		params := map[string]any{"input": append([]any{map[string]any{"type": "text", "text": text, "text_elements": []any{}}}, inputs...)}
+		if r.Target == "" {
+			start["threadSource"] = "user"
+			start["miraRequestId"] = r.ID
+			if a.Model != "" {
+				start["model"] = a.Model
+				params["model"] = a.Model
+			}
+			if a.Effort != "" {
+				start["config"] = map[string]any{"model_reasoning_effort": a.Effort}
+				params["effort"] = a.Effort
+			}
+			if a.Fast {
+				start["serviceTier"] = "priority"
+				params["serviceTier"] = "priority"
+			}
+		} else {
+			var raw []byte
+			e = s.pool.QueryRow(ctx, `SELECT e.payload FROM codex_thread_projections p JOIN codex_thread_events e ON
+     e.store_id=p.store_id AND e.thread_id=p.thread_id AND e.generation=p.active_generation
+     WHERE p.store_id='personal' AND p.thread_id=$1 AND e.payload->>'type'='turn_context' ORDER BY e.item_seq DESC LIMIT 1`, r.Target).Scan(&raw)
+			if e == nil {
+				start, e = channel.RecoveryResumeSettings(raw)
+				if e != nil {
+					return "", false, e
+				}
+			} else if !errors.Is(e, pgx.ErrNoRows) {
+				return "", false, e
+			}
+		}
+		if err = before(); err != nil {
+			return
+		}
+		turn, err = s.channel.CollaborationTurn(ctx, target, r.Target, r.ID, start, params, func() { attempted = true }, func(id string) error {
+			if e := s.bindCreation(ctx, r, id); e != nil {
+				return e
+			}
+			attempted = false
+			return nil
+		}, func() error {
+			if e := before(); e != nil {
+				return e
+			}
+			attempted = true
+			return nil
+		})
+		return
+	}
+	action := "prepare"
+	for {
+		if err = before(); err != nil {
+			return
+		}
+		status, e := s.channel.Invoke(ctx, a.NodeID, a.Engine, map[string]any{"action": action}, 30*time.Second)
+		if e != nil {
+			return "", false, e
+		}
+		state, _ := status.(map[string]any)
+		if state["status"] == "ready" {
+			break
+		}
+		if state["status"] != "preparing" {
+			return "", false, errors.New("runtime preparation failed")
+		}
+		action = "status"
+		select {
+		case <-ctx.Done():
+			return "", false, ctx.Err()
+		case <-time.After(time.Second):
+		}
+	}
+	if err = before(); err != nil {
+		return
+	}
+	args := map[string]any{"requestId": r.ID, "nodeId": a.NodeID, "nodeAccountId": a.NodeAccountID, "cwd": b.Cwd, "model": a.Model, "effort": a.Effort}
+	ignore := func(any) error { return nil }
+	if r.Target == "" {
+		args["title"] = truncate(strings.TrimSpace(b.Text), 100)
+		id := r.ID
+		if a.Engine == "claude" {
+			session, e := s.createClaudeSession(ctx, args)
+			if e != nil {
+				return "", false, e
+			}
+			id = session.ID
+		} else if err = s.createAgySession(ctx, args, ignore); err != nil {
+			return
+		}
+		if err = s.bindCreation(ctx, r, id); err != nil {
+			return "", true, err
+		}
+		delete(args, "title")
+	}
+	if err = before(); err != nil {
+		return
+	}
+	args["text"] = text
+	if len(b.Attachments) > 0 {
+		args["attachments"] = b.Attachments
+	}
+	if a.Engine == "claude" {
+		session, e := scanClaude(s.pool.QueryRow(ctx, "SELECT "+claudeColumns+" FROM mira_claude_sessions WHERE session_id=$1", r.Target))
+		if e != nil {
+			return "", false, e
+		}
+		if a.Fast {
+			args["fastMode"] = true
+		}
+		err = s.startClaudeSession(ctx, args, session, ignore)
+	} else {
+		err = s.startAgySession(ctx, args, r.Target, ignore)
+	}
+	if err != nil {
+		// A timeout after native reservation still owns a durable turn. Reconcile
+		// that particular turn instead of replaying input or steering another one.
+		var exists bool
+		e := s.pool.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM mira_claude_turns WHERE session_id=$1 AND turn_id=$2 UNION ALL SELECT 1 FROM mira_agy_turns WHERE session_id=$1 AND id=$2)`, r.Target, r.ID).Scan(&exists)
+		if e != nil {
+			return "", true, e
+		}
+		if !exists {
+			if ep, e := s.conversationEndpoint(ctx, r.Target); e == nil && ep.Busy {
+				return "", false, channel.ErrConversationBusy
+			}
+			return "", false, err
+		}
+	}
+	return r.ID, true, nil
+}
+
+func (s *Server) interruptCollaboration(ctx context.Context, v collaborationReceipt) error {
+	ep, err := s.conversationEndpoint(ctx, v.Target)
+	if err != nil {
+		return err
+	}
+	if !ep.Busy || v.Turn == "" || ep.Turn != v.Turn {
+		return nil
+	}
+	switch ep.Engine {
+	case "claude":
+		_, err = s.channel.Invoke(ctx, ep.NodeID, "claude", map[string]any{"action": "interrupt", "turnId": v.Turn}, 30*time.Second)
+	case agyEngine:
+		var runtime string
+		if err = s.pool.QueryRow(ctx, "SELECT runtime_id FROM mira_agy_turns WHERE id=$1 AND session_id=$2", v.Turn, v.Target).Scan(&runtime); err != nil {
+			return err
+		}
+		_, err = s.agyInvoke(ctx, ep.NodeID, map[string]any{"action": "interrupt", "turn": v.Turn, "runtimeId": runtime})
+	case "codex":
+		var runtime string
+		if err = s.pool.QueryRow(ctx, "SELECT runtime_id FROM mira_codex_execution_routes WHERE store_id='personal' AND thread_id=$1 AND turn_id=$2", v.Target, v.Turn).Scan(&runtime); err != nil {
+			return err
+		}
+		_, err = s.channel.Accounts().RPC(ctx, ep.NodeID, ep.NodeAccountID, runtime, "turn/interrupt", map[string]any{"threadId": v.Target, "turnId": v.Turn})
+	}
+	return err
+}

@@ -72,7 +72,7 @@ var conversationKinds = map[string]bool{"user": true, "assistant": true, "tool":
 
 func (client *cliClient) runConversation(ctx context.Context, args []string, json bool) (any, error) {
 	if len(args) == 0 {
-		return nil, fmt.Errorf("conversation action is required: read or search")
+		return nil, fmt.Errorf("conversation action is required: read, search, self, create, send, wait or cancel")
 	}
 	if args[0] == "search" {
 		return client.runConversationSearch(ctx, args[1:], json)

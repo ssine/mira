@@ -1459,43 +1459,7 @@ button.timeline-lane-label:disabled { color: var(--text); cursor: default; text-
 .flow-table table { width: 100%; font-size: 12px; text-align: start; border-collapse: collapse; }
 .flow-table :is(th, td) { padding: 5px; border-bottom: 1px solid var(--line); overflow-wrap: anywhere; }
 
-/* Multi-agent batch comparison & multi-send composer (Plan B) */
-.sidebar-batch-cluster {
-  position: relative;
-  display: grid;
-  gap: 2px;
-  margin: 4px 0;
-  padding-left: 7px;
-  border-left: 2px solid color-mix(in srgb, var(--accent) 48%, var(--line));
-}
-.sidebar-batch-cluster-head {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 6px;
-  padding: 2px 4px;
-  color: var(--muted);
-  font-size: 10px;
-}
-.sidebar-batch-compare-btn {
-  padding: 1px 6px;
-  border: 1px solid color-mix(in srgb, var(--accent) 35%, var(--line));
-  border-radius: 3px;
-  background: var(--accent-soft);
-  color: var(--accent-hover);
-  font-size: 10px;
-  font-weight: 600;
-}
-.sidebar-batch-compare-btn:hover { background: var(--accent-soft-hover); }
-.thread-batch-tag {
-  flex: none;
-  padding: 0 4px;
-  border: 1px solid var(--line-strong);
-  border-radius: 3px;
-  color: var(--muted);
-  font: 9.5px/1.4 var(--font-code);
-}
-
+/* Collaboration comparison and participant picker */
 .conversation-batch-bar {
   display: flex;
   align-items: center;
@@ -1672,12 +1636,9 @@ button.timeline-lane-label:disabled { color: var(--text); cursor: default; text-
   color: var(--accent-hover);
   font-weight: 600;
 }
-.conversation-composer.multi-send-active .composer-account-choice,
-.conversation-composer.multi-send-active .composer-model-choice,
-.conversation-composer.multi-send-active .composer-effort-choice,
-.conversation-composer.multi-send-active #conversationFast { display: none; }
+.conversation-card.comparing #conversationForm { display: none; }
 
-.multi-send-tray {
+.agent-target-picker {
   width: min(100%, 808px);
   margin: 0 auto 6px;
   padding: 10px 11px;
@@ -1687,7 +1648,7 @@ button.timeline-lane-label:disabled { color: var(--text); cursor: default; text-
   border-radius: 8px;
   background: var(--surface-soft);
 }
-.multi-send-tray[hidden] { display: none; }
+.agent-target-picker[hidden] { display: none; }
 .multi-tray-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; }
 .multi-tray-title { font-size: 12px; font-weight: 650; }
 .multi-preset-strip { display: flex; align-items: center; gap: 5px; flex-wrap: wrap; }
@@ -1716,7 +1677,7 @@ button.timeline-lane-label:disabled { color: var(--text); cursor: default; text-
   border-radius: var(--radius-control);
   background: var(--surface-raised);
 }
-.multi-target-row select { min-height: 28px; padding: 3px 6px; font-size: 11.5px; }
+.multi-target-row select { min-width: 0; width: 100%; min-height: 28px; padding: 3px 6px; font-size: 11.5px; }
 @media (max-width: 720px) {
   .multi-target-row { grid-template-columns: 1fr 1fr; }
 }
@@ -1754,28 +1715,16 @@ button.timeline-lane-label:disabled { color: var(--text); cursor: default; text-
   font-size: 11.5px;
 }
 
-.compare-followup-bar {
-  width: min(100%, 808px);
-  margin: 0 auto 5px;
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  flex-wrap: wrap;
-  font-size: 11.5px;
-  color: var(--muted);
-}
-.compare-followup-bar[hidden] { display: none; }
-.compare-target-check {
-  display: inline-flex;
-  align-items: center;
-  gap: 5px;
-  padding: 3px 8px;
-  border: 1px solid var(--line);
-  border-radius: var(--radius-control);
-  background: var(--surface);
-  color: var(--muted);
-  font-size: 11px;
-  cursor: pointer;
-}
-.compare-target-check input { min-height: 0; width: 13px; height: 13px; margin: 0; accent-color: var(--accent); }
-.compare-target-check:has(input:checked) { border-color: color-mix(in srgb, var(--accent) 45%, var(--line)); background: var(--accent-soft); color: var(--text); }
+/* Prompt templates and ordinary cross-engine conversations */
+#collaborationOpen { max-width: 10em; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+#collaborationDialog { width: min(740px, calc(100% - 28px)); }
+#collaborationDialog summary { cursor: pointer; padding: 12px 0; color: var(--accent); }
+#collaborationDialog .chat-edit-actions { flex-wrap: wrap; }
+#collabActivity { padding: 12px; border-inline-start: 3px solid var(--accent); background: var(--surface); }
+#collabRequests { margin: 6px 0; max-height: 30dvh; overflow: auto; }
+#collabRequests button { display: block; text-align: start; font-size: 12px; overflow-wrap: anywhere; }
+#collabError { color: var(--accent); }
+.trace-card.user .collab-origin { display: block; color: var(--accent); font-size: 12px; min-height: 24px; padding: 0; margin-block-end: 4px; }
+.trace-card.user.collab-sourced .trace-kind { display: none; }
+.trace-card.user.collab-notice { align-self: center; }
+.trace-card.user.collab-notice .trace-body { background: var(--surface); color: var(--muted); font-size: 13px; }

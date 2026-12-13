@@ -156,42 +156,8 @@ func (server *Server) routeChannel(ctx context.Context, response http.ResponseWr
 		if _, ok := safeStoreID(storeID); !ok {
 			return true, &HTTPError{Status: 400, Code: "invalid_request", Message: "invalid store id"}
 		}
-		desired := map[string]any{"running": running, "listenUrl": desiredString(node.DesiredAppServer, "listenUrl", "ws://127.0.0.1:4510")}
-		for _, key := range []string{"codexPath", "codexHome"} {
-			if value, ok := body[key].(string); ok {
-				desired[key] = value
-			} else if value, ok := node.DesiredAppServer[key]; ok {
-				desired[key] = value
-			}
-		}
-		if running {
-			desired["configOverrides"] = []any{
-				`experimental_thread_store.type="remote_http"`,
-				"experimental_thread_store.endpoint=" + quoteJSONString(server.config.Foundation.CodexStoreEndpoint),
-				"experimental_thread_store.store_id=" + quoteJSONString(storeID),
-			}
-		} else {
-			desired["configOverrides"] = []any{}
-		}
-		for _, key := range []string{"environmentFiles", "inheritEnv"} {
-			if value, ok := body[key]; ok {
-				desired[key] = value
-			} else if value, ok := node.DesiredAppServer[key]; ok {
-				desired[key] = value
-			}
-		}
-		var result nodes.Result
-		if account != nil {
-			result, err = server.nodes.SetAccountDesired(ctx, match[1], account.NodeAccountID, desired)
-		} else {
-			result, err = server.nodes.SetDesiredAppServer(ctx, match[1], desired)
-		}
+		result, err := server.setRuntimeDesired(ctx, node, account, body, running, storeID)
 		if err == nil && result.Status == 200 {
-			resultBody, _ := result.Body.(map[string]any)
-			stored := object(resultBody["desiredAppServer"])
-			if account == nil || account.IsDefault {
-				server.channel.UpdateProxyDesiredAppServer(match[1], stored)
-			}
 			action := "codex_runtime.stopped"
 			if running {
 				action = "codex_runtime.started"
@@ -247,4 +213,43 @@ func desiredString(values map[string]any, key, fallback string) string {
 func quoteJSONString(value string) string {
 	replacer := strings.NewReplacer(`\`, `\\`, `"`, `\"`, "\n", `\n`, "\r", `\r`, "\t", `\t`)
 	return `"` + replacer.Replace(value) + `"`
+}
+
+func (server *Server) setRuntimeDesired(ctx context.Context, node *nodes.Node, account *nodes.CodexAccount, body map[string]any, running bool, storeID string) (nodes.Result, error) {
+	desired := map[string]any{"running": running, "listenUrl": desiredString(node.DesiredAppServer, "listenUrl", "ws://127.0.0.1:4510")}
+	for _, key := range []string{"codexPath", "codexHome"} {
+		if value, ok := body[key].(string); ok {
+			desired[key] = value
+		} else if value, ok := node.DesiredAppServer[key]; ok {
+			desired[key] = value
+		}
+	}
+	if running {
+		desired["configOverrides"] = []any{
+			`experimental_thread_store.type="remote_http"`,
+			"experimental_thread_store.endpoint=" + quoteJSONString(server.config.Foundation.CodexStoreEndpoint),
+			"experimental_thread_store.store_id=" + quoteJSONString(storeID),
+		}
+	} else {
+		desired["configOverrides"] = []any{}
+	}
+	for _, key := range []string{"environmentFiles", "inheritEnv"} {
+		if value, ok := body[key]; ok {
+			desired[key] = value
+		} else if value, ok := node.DesiredAppServer[key]; ok {
+			desired[key] = value
+		}
+	}
+	var result nodes.Result
+	var err error
+	if account != nil {
+		result, err = server.nodes.SetAccountDesired(ctx, node.NodeID, account.NodeAccountID, desired)
+	} else {
+		result, err = server.nodes.SetDesiredAppServer(ctx, node.NodeID, desired)
+	}
+	if err == nil && result.Status == 200 && (account == nil || account.IsDefault) {
+		resultBody, _ := result.Body.(map[string]any)
+		server.channel.UpdateProxyDesiredAppServer(node.NodeID, object(resultBody["desiredAppServer"]))
+	}
+	return result, err
 }
