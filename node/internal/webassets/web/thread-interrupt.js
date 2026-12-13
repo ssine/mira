@@ -1,3 +1,4 @@
+import { miraFetch } from "./endpoint-router.js";
 import { MiraSocket } from "./mira-socket.js";
 import { accountQuery } from "./codex-accounts.js";
 
@@ -42,7 +43,7 @@ export async function interruptThread({ nodeId, nodeAccountId, threadId, turnId,
     socket.send(JSON.stringify({ method: "initialized" }));
     // Legacy turns/list reads the entire history. Check the lightweight
     // canonical projection; Codex also validates turnId when interrupting.
-    const response = await fetch(`/v1/codex/threads/${encodeURIComponent(threadId)}?storeId=personal`, { signal: controller.signal });
+    const response = await miraFetch(`/v1/codex/threads/${encodeURIComponent(threadId)}?storeId=personal`, { signal: controller.signal });
     if (!response.ok) throw new Error("无法确认本轮运行状态，请刷新后重试。");
     const { activity } = await response.json();
     if (!activity || activity.turnId !== turnId) throw new Error("会话轮次已变化，请刷新状态后重试。");

@@ -53,6 +53,9 @@ administrator APIs and Node WebSockets, including unknown/nested preview hosts.
 The one-use fragment grant is removed from history and exchanged by a same-origin
 POST for a host-only HttpOnly cookie. HTTPS cookies use the `__Host-` prefix.
 Every request checks cookie scope, expiry, live admin ownership and Node presence.
+A page may embed other files within its own preview origin in an iframe
+(`frame-ancestors 'self'`). Other preview sessions and outside sites cannot
+frame it. The bootstrap page still requires a top-level navigation.
 The routing ID is never authorization. CSP blocks Service Workers/native bridge
 exposure; site data never receives administrator cookies or Node credentials.
 Preview links can open a new tab. The destination uses its own sandbox policy,

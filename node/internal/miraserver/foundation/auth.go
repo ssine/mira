@@ -70,6 +70,7 @@ type LoginResult struct {
 }
 
 type AuthOptions struct {
+	CookieDomain      string
 	SecureCookies     bool
 	TrustProxyHeaders bool
 }
@@ -84,6 +85,7 @@ type AuthService struct {
 	secureCookies     bool
 	trustProxyHeaders bool
 	cookieName        string
+	cookieDomain      string
 	loginFailuresMu   sync.Mutex
 	loginFailures     map[string]loginFailure
 	now               func() time.Time
@@ -93,10 +95,13 @@ func NewAuthService(db DBTX, options AuthOptions) *AuthService {
 	cookieName := "mira_session"
 	if options.SecureCookies {
 		cookieName = "__Host-mira_session"
+		if options.CookieDomain != "" {
+			cookieName = SharedCookiePrefix + options.CookieDomain
+		}
 	}
 	return &AuthService{
 		db: db, secureCookies: options.SecureCookies,
-		trustProxyHeaders: options.TrustProxyHeaders, cookieName: cookieName,
+		trustProxyHeaders: options.TrustProxyHeaders, cookieName: cookieName, cookieDomain: options.CookieDomain,
 		loginFailures: make(map[string]loginFailure), now: time.Now,
 	}
 }
@@ -196,6 +201,9 @@ func (service *AuthService) Authenticate(ctx context.Context, request *http.Requ
 		if errors.Is(err, http.ErrNoCookie) {
 			return nil, nil
 		}
+		return nil, nil
+	}
+	if service.cookieDomain != "" && len(request.CookiesNamed(service.cookieName)) != 1 {
 		return nil, nil
 	}
 	var principal Principal
@@ -401,12 +409,18 @@ func (service *AuthService) Login(ctx context.Context, request *http.Request, us
 }
 
 func (service *AuthService) sessionCookie(sessionToken string) string {
-	secure := ""
-	if service.secureCookies {
-		secure = "; Secure"
+	maxAge := int(AdminSessionLifetime / time.Second)
+	if sessionToken == "" {
+		maxAge = -1 // Send Max-Age=0 with exactly the login cookie's scope.
 	}
-	return fmt.Sprintf("%s=%s; Path=/; HttpOnly; SameSite=Strict%s; Max-Age=%d",
-		service.cookieName, sessionToken, secure, int(AdminSessionLifetime/time.Second))
+	cookie := &http.Cookie{
+		Name: service.cookieName, Value: sessionToken, Path: "/", MaxAge: maxAge,
+		Secure: service.secureCookies, HttpOnly: true, SameSite: http.SameSiteStrictMode,
+	}
+	if service.secureCookies {
+		cookie.Domain = service.cookieDomain
+	}
+	return cookie.String()
 }
 
 func (service *AuthService) Logout(ctx context.Context, principal *Principal) (string, error) {
@@ -417,11 +431,7 @@ func (service *AuthService) Logout(ctx context.Context, principal *Principal) (s
 			return "", fmt.Errorf("revoke administrator session: %w", err)
 		}
 	}
-	secure := ""
-	if service.secureCookies {
-		secure = "; Secure"
-	}
-	return fmt.Sprintf("%s=; Path=/; HttpOnly; SameSite=Strict%s; Max-Age=0", service.cookieName, secure), nil
+	return service.sessionCookie(""), nil
 }
 
 type AuditEvent struct {

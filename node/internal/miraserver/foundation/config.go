@@ -22,6 +22,7 @@ const (
 // Config contains the process-independent Mira Server foundation settings.
 // Environment names intentionally stay compatible with the released server.
 type Config struct {
+	WebRouting         WebRouting
 	PreviewDomain      string
 	PreviewIngresses   []PreviewIngress
 	ListenHost         string
@@ -83,11 +84,16 @@ func ConfigFromLookup(lookup func(string) (string, bool)) (Config, error) {
 	if err != nil {
 		return Config{}, err
 	}
+	webRouting, err := parseWebRouting(envOr(lookup, "MIRA_NODE_WEB_ROUTING", ""), secure, previewDomain, previewIngresses)
+	if err != nil {
+		return Config{}, err
+	}
 	coldStorage, err := parseColdStorage(lookup)
 	if err != nil {
 		return Config{}, err
 	}
 	return Config{
+		WebRouting:    webRouting,
 		ColdStorage:   coldStorage,
 		PreviewDomain: previewDomain, PreviewIngresses: previewIngresses,
 		ListenHost: host, ListenPort: port, DatabaseURL: databaseURL,

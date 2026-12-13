@@ -1,3 +1,4 @@
+import { miraFetch, routes } from "./endpoint-router.js";
 // A WebSocket-shaped adapter over Mira's bounded HTTPS frame protocol.
 // Reconnect remains owned by the caller; this adapter never resubmits RPCs.
 let csrf = () => null;
@@ -10,13 +11,14 @@ const failures = new Map();
 export class MiraSocket extends EventTarget {
   constructor(url, protocols) {
     super();
-    this.url = url; this.protocols = typeof protocols === "string" ? [protocols] : protocols; this.readyState = 0;
+    this.originIndex = routes.active;
+    this.url = routes.url(url); this.protocols = typeof protocols === "string" ? [protocols] : protocols; this.readyState = 0;
     this.abort = new AbortController(); this.received = 0; this.sent = 0;
     this.outgoing = Promise.resolve(); this.pendingBytes = 0; this.pendingFrames = 0; this.protocol = "";
     let preference = "auto";
     try { preference = new URL(location.href).searchParams.get("miraTransport") ?? globalThis.sessionStorage?.getItem("mira.transport") ?? "auto"; } catch {}
     this.preference = preference;
-    if (preference === "https" || (preference === "auto" && (failures.get(new URL(url).origin) ?? 0) >= 2)) void this.openHTTPS();
+    if (preference === "https" || (preference === "auto" && (failures.get(new URL(this.url).origin) ?? 0) >= 2)) void this.openHTTPS();
     else this.openWebSocket();
   }
   emit(type, event) { this.dispatchEvent(event); this[`on${type}`]?.(event); }
@@ -26,6 +28,14 @@ export class MiraSocket extends EventTarget {
     const fallback = () => {
       if (this.native !== native || this.readyState !== 0) return;
       this.native = null; clearTimeout(timer); native.close();
+      if (routes.enabled && !this.triedAlternate) {
+        // No application frame has been sent before the open event.
+        this.triedAlternate = true;
+        this.originIndex = 1 - this.originIndex;
+        this.url = routes.url(this.url, this.originIndex);
+        this.openWebSocket();
+        return;
+      }
       if (this.preference === "websocket") this.finish(1006, "WebSocket unavailable");
       else { failures.set(new URL(this.url).origin, (failures.get(new URL(this.url).origin) ?? 0) + 1); void this.openHTTPS(); }
     };
@@ -37,6 +47,7 @@ export class MiraSocket extends EventTarget {
       if (this.native !== native) return;
       if (!opened && this.readyState === 0) { fallback(); return; }
       failures.set(new URL(this.url).origin, this.readyState === 2 || event.code === 1000 ? 0 : (failures.get(new URL(this.url).origin) ?? 0) + 1);
+      if (this.readyState !== 2 && event.code !== 1000) void routes.check();
       this.finish(event.code ?? 1006, event.reason ?? "");
     });
   }
@@ -49,7 +60,7 @@ export class MiraSocket extends EventTarget {
       if (this.abort.signal.aborted) cancel();
       const timeout = setTimeout(() => attempt.abort(), Math.min(30000, Math.max(1, until - Date.now())));
       try {
-        const response = await fetch(path, { method, credentials: "same-origin", signal: attempt.signal, redirect: "error",
+        const response = await miraFetch(path, { method, credentials: "same-origin", signal: attempt.signal, redirect: "error",
           headers: { "X-Mira-Protocol": this.protocols[0], ...(method !== "GET" ? { "X-Mira-Csrf": csrf() ?? "", "Content-Type": "application/octet-stream" } : {}) }, body });
         if (!response.ok) {
           const error = new Error(`HTTPS transport returned HTTP ${response.status}`);
@@ -129,7 +140,7 @@ export class MiraSocket extends EventTarget {
   }
   async closeHTTPS() {
     if (!this.endpoint) return;
-    try { await fetch(`${this.endpoint}/close`, { method: "POST", credentials: "same-origin", redirect: "error", headers: { "X-Mira-Csrf": csrf() ?? "" }, keepalive: true }); } catch {}
+    try { await miraFetch(`${this.endpoint}/close`, { method: "POST", credentials: "same-origin", redirect: "error", headers: { "X-Mira-Csrf": csrf() ?? "" }, keepalive: true }); } catch {}
   }
   close(code = 1000, reason = "") {
     if (this.readyState === 3) return;

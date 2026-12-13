@@ -80,7 +80,9 @@ requirement anywhere in this feature.
 The proxy supports HTTP request/response streaming, SSE and WebSocket upgrades.
 It preserves methods, paths, queries, statuses, application headers/cookies and
 original Host, with standard hop-by-hop removal and forwarded address/proto
-headers. It does not parse service payloads or validate application credentials.
+headers. Mira reserves the shared administrator cookie prefix
+`__Secure-mira_session_` and strips matching request cookies and response
+Set-Cookie fields at the site boundary. It does not parse service payloads or validate application credentials.
 HTTPS upstreams use normal certificate verification for 127.0.0.1; self-signed
 certificates are not silently accepted. Arbitrary TCP/UDP protocols require a
 separate transport contract and are outside this HTTP site feature.

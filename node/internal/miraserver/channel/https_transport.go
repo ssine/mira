@@ -27,7 +27,7 @@ func (channel *Channel) authorizeTransport(r *http.Request) (string, int) {
 			valid, ok := channel.auth.(interface {
 				ValidCSRF(*http.Request, *foundation.Principal) bool
 			})
-			if !ok || !valid.ValidCSRF(r, principal) || !sameBrowserOrigin(r, channel.trustProxy) {
+			if !ok || !valid.ValidCSRF(r, principal) || !channel.allowedBrowserOrigin(r) {
 				return "", 403
 			}
 		}

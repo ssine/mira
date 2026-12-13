@@ -6,6 +6,66 @@ long-form output. Edit the framework-independent HTML, CSS and JavaScript in
 in sync. Preserve control IDs, API behavior, CSP compatibility and the real-browser
 shell and activity regressions.
 
+## Optional dual HTTPS ingress
+
+The default console uses one origin and caches only the offline page and its
+dependencies. For two routes to the **same** Mira Server, set the following
+Server environment variable. Keep the ordinary origin first.
+
+```sh
+MIRA_NODE_WEB_ROUTING='{"cookieDomain":"beta.example.test","origins":["https://beta.example.test","https://direct.beta.example.test:24443"]}'
+```
+
+Both HTTPS reverse proxies must preserve the external Host including the
+nonstandard port, support WSS and streaming, and forward the original scheme.
+Use `MIRA_SECURE_COOKIES=true` and enable `MIRA_TRUST_PROXY_HEADERS=true` only
+behind those proxies with the backend unreachable directly. Configure
+`MIRA_NODE_PREVIEW_INGRESSES` for both origins when using separate preview
+ingresses. Keep each public hostname under the shared suffix trusted. See the
+[authentication rules](../protocol/auth-v1.md#administrator). Changing between
+host-only and shared mode requires signing in again. There is no database
+migration or second login service.
+
+Install and keep using one URL. The page, manifest, local history, drafts,
+attachments and notification targets stay on that origin. The Server embeds
+the two exact destinations in both public HTML pages and their CSP. Only those
+two origins serve authenticated console traffic. A Node's [discovery document](../protocol/endpoint-discovery-v1.md)
+does not grant browser access. Local storage retains only a route index and
+the user's preference. The login page, device dashboard and conversation
+menu expose **网络线路** with automatic selection, either preferred route,
+round-trip times and a manual check.
+
+- `endpoint-router.js` races unauthenticated `/healthz` checks at startup.
+  The first success unblocks session reads. Two warm comparisons must both
+  favor the other route by at least 30% and 20 ms to displace a healthy
+  baseline. An unavailable preferred route falls back. A visible page checks
+  every 60 seconds and on foreground, network changes or recovery.
+- Network errors and HTTP 502/503/504 allow at most one alternate GET or
+  HEAD attempt. Cancellation and authentication failures propagate. Writes
+  are never automatically replayed by the router. The existing HTTPS frame
+  transport owns retries of identical frames and receive cursors.
+- Established WebSockets and SSE streams stay open across a latency change.
+  A failed WebSocket handshake can try the other ingress before any RPC.
+  Reconnecting Claude streams reuse the live cursor and durable polling.
+  A lost response to a mutation can still require checking server state.
+- The Service Worker preloads only the public asset list with SHA-256 integrity,
+  without cookies. Installation is atomic. The shell version includes the
+  routing metadata, CSP and asset hashes. A waiting release takes over after
+  the old windows close. The worker ignores query strings when matching these
+  public paths. It never stores API responses, preview data or private URLs.
+  Keep a retired hostname trusted until clients have switched versions.
+- After a complete install, reopening the original URL can work while its
+  ingress is down. First use or loss of the browser cache still needs that
+  URL to load the shell. Opening the other URL directly starts a separate
+  origin with its own browser storage. Neither route covers a shared Server
+  or database outage.
+
+For acceptance, sign in, save an unsent draft and attachment, and wait for
+Service Worker control. Stop the ingress serving the page and reopen the
+original launch URL. Verify session continuity, draft contents, file access,
+WSS and the HTTPS fallback. Reverse the outage and verify logout on both
+origins. Test the installed mobile PWA on each target network before rollout.
+
 ## Layout and interaction
 
 - Use semantic CSS tokens for canvas, surfaces, text, state and accent colors.

@@ -1,3 +1,4 @@
+import { miraFetch } from "./endpoint-router.js";
 import { engineLabel, isNativeEngine } from "./engines.js";
 import { MiraSocket } from "./mira-socket.js";
 import { accountQuery, accountNode, accountGroups, recentAccountKeys } from "./codex-accounts.js";
@@ -218,7 +219,7 @@ export class AccountSidebar {
       const timer = setTimeout(() => controller.abort(), 65_000);
       const previous = this.planUsage.get(id);
       try {
-        const response = await fetch(`/v1/${engine}/accounts/${encodeURIComponent(id)}/usage${force ? "?refresh=1" : ""}`, { signal: controller.signal });
+        const response = await miraFetch(`/v1/${engine}/accounts/${encodeURIComponent(id)}/usage${force ? "?refresh=1" : ""}`, { signal: controller.signal });
         const data = await response.json().catch(() => null);
         if (this.planJobs.get(id) !== controller) return;
         if (!response.ok) throw new Error(typeof data?.error === "string" ? data.error : "套餐用量暂不可用");
@@ -268,7 +269,7 @@ export class AccountSidebar {
   async loadSummary(name, controller) {
     const timer = setTimeout(() => controller.abort(), 65_000);
     try {
-      const response = await fetch(this.spend.urlFor(name, "7d"), { signal: controller.signal });
+      const response = await miraFetch(this.spend.urlFor(name, "7d"), { signal: controller.signal });
       if (!response.ok) throw new Error("cost unavailable");
       const data = await response.json();
       if (this.summaryJobs.get(name) !== controller) return;

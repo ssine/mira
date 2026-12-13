@@ -56,6 +56,7 @@ type Options struct {
 	Nodes                    NodeRegistry
 	Auth                     Authenticator
 	Audit                    AuditFunc
+	WebRouting               foundation.WebRouting
 	TrustProxyHeaders        bool
 	Logger                   *slog.Logger
 	CapabilityTimeout        time.Duration
