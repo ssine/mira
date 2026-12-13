@@ -6,6 +6,8 @@ Mira 把 Windows、WSL、Linux、NAS 和 Android 组织成一个由用户批准�
 顺序和热历史；可选的对象存储只保存不可变、按哈希校验的冷历史正文（见
 [冷历史](docs/cold-history.md)）。
 
+1.0.177 为 Web 控制台和 PWA 增加[双入口选路](docs/web-console-design.md#optional-dual-https-ingress)。启用后，普通线路与直连线路共享登录，页面地址保持不变。完成首次缓存后，即使原入口不可用，也能通过另一条线路打开应用。默认仍使用单入口，首次切换到共享 Cookie 时需重新登录。静态网站预览允许同一预览站点内的页面通过 iframe 嵌入作品。
+
 1.0.176 支持跨设备撤回 Android 的「对话已完成」通知。在任一 Mira 控制台读完 Codex 回复后，手机会撤回对应轮次的通知，尚未发出的通知会跳过。手机离线时会在重连后重试，后续未读回复和系统告警不受影响。需同时升级 Server（schema 62）和 Android APK，升级前的旧通知需手动清理。
 
 1.0.174 将 Windows 和 Linux 的托管 Codex 升级到 `0.177.3-mira.1`，内置模型目录默认提供 GPT-6.3 Astra（`gpt-6.3-astra`）。远端存储会保留模型侧标识，已有对话和子线程可继续恢复。执行 Node 升级后按需准备新运行时，显式指定 Codex 路径的账号需切换到新版。
@@ -321,13 +323,13 @@ Supervisor 和 Web 已合并进同一个原生 Mira 镜像，运行时不需要 
 Linux（也适用于 WSL，支持 amd64/arm64）：
 
 ```sh
-curl -fsSL https://raw.githubusercontent.com/ssine/mira/main/scripts/install.sh | sh -s -- --role node --server https://mira.example.com --version 1.0.176
+curl -fsSL https://raw.githubusercontent.com/ssine/mira/main/scripts/install.sh | sh -s -- --role node --server https://mira.example.com --version 1.0.177
 ```
 
 Windows x64（在管理员 PowerShell 中运行）：
 
 ```powershell
-powershell.exe -NoProfile -ExecutionPolicy Bypass -Command "& ([scriptblock]::Create((irm 'https://raw.githubusercontent.com/ssine/mira/main/scripts/install.ps1'))) -Role node -Server 'https://mira.example.com' -Version '1.0.176'"
+powershell.exe -NoProfile -ExecutionPolicy Bypass -Command "& ([scriptblock]::Create((irm 'https://raw.githubusercontent.com/ssine/mira/main/scripts/install.ps1'))) -Role node -Server 'https://mira.example.com' -Version '1.0.177'"
 ```
 
 命令会下载并校验指定 Release、安装并启动 Node，然后向 Server 提交注册申请。显式版本可以避免查询
