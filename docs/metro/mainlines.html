@@ -1,0 +1,211 @@
+<!DOCTYPE html><html lang="zh-CN" data-theme="light"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="referrer" content="no-referrer"><meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; img-src data:; base-uri 'none'; form-action 'none'">
+<title>Mira · 这一个月的主线</title>
+<style>
+* {box-sizing:border-box} [hidden] {display:none!important}
+:root,:root[data-theme=light]{color-scheme:light;--paper:#fbfdfc;--ink:#1d3032;--sub:#53676a;--hint:#086963;--wash:#e2f2ee;--rule:#d6e3df;--fill:#f1f6f4;--em:#13877b}
+:root[data-theme=twilight]{color-scheme:dark;--paper:#211a2d;--ink:#f7f2fa;--sub:#c3b9ce;--hint:#dbbfff;--wash:#423152;--rule:#4c405a;--fill:#2c2338;--em:#caa4fa}
+html,body.metro-page{color:var(--ink);background:var(--paper);font:15px/1.64 "Segoe UI","PingFang SC","Microsoft YaHei",system-ui,sans-serif;font-variant-numeric:tabular-nums}
+body{margin:0}
+button,input,select,textarea{font:inherit;color:inherit;border:none;background:none;border-radius:0;min-width:0}
+button{cursor:pointer;text-align:left;padding:5px 0;color:var(--hint)}
+button:hover{color:var(--ink);text-decoration:underline;text-underline-offset:4px}
+button:focus-visible,input:focus-visible,select:focus-visible,textarea:focus-visible,summary:focus-visible{outline:2px solid var(--em);outline-offset:2px}
+button[aria-current=true],button[aria-pressed=true]{color:var(--hint);font-weight:600}
+h1,h2,h3,p{margin:0}h1,h2,h3{font-weight:450;line-height:1.35;letter-spacing:-.02em;text-wrap:balance}
+h1{font-size:clamp(30px,3vw,44px);margin:10px 0 14px}h2{font-size:24px;margin:25px 0 14px}h3{font-size:17px}
+p{max-width:58em}small,.minor,time{font-size:13px;color:var(--sub)}strong,b{font-weight:600}
+.wrap{max-width:1320px;margin:auto;padding:0 clamp(20px,4vw,70px)}
+header{display:flex;align-items:center;gap:22px;padding:24px 0 14px}
+.logo{font-size:27px;color:var(--ink);font-weight:330;padding:0;letter-spacing:-.03em}
+.logomark{display:inline-block;width:11px;height:17px;background:linear-gradient(90deg,var(--em) 28%,transparent 28% 47%,var(--em) 47% 70%,transparent 70% 87%,var(--em) 87%);margin-right:9px}
+header time{margin-right:auto}#mode{color:var(--sub);font-size:14px}
+nav{display:flex;align-items:center;gap:clamp(16px,2.7vw,40px);border-bottom:1px solid var(--rule)}
+nav button{font-size:19px;color:var(--sub);border-bottom:3px solid transparent;white-space:nowrap;line-height:2.1}
+nav button[aria-current=true]{border-color:var(--em)}nav span{font:13px "Segoe UI",sans-serif;color:var(--sub);margin-left:8px}
+main{padding:28px 0 42px;min-height:68vh;overflow-wrap:anywhere}
+.layout{display:grid;grid-template-columns:minmax(260px,29%) minmax(0,1fr);gap:clamp(30px,5vw,77px);align-items:start}
+.rail{position:sticky;top:12px}
+.section{display:flex;align-items:baseline;gap:12px;justify-content:space-between;margin:0 0 8px}
+.rail .entry{width:100%;display:grid;gap:3px;text-decoration:none;border-left:3px solid transparent;padding:12px 12px 12px 15px}
+.entry strong{font-size:16px;font-weight:500;color:var(--ink);line-height:1.47}
+.entry span{font-size:12px;color:var(--sub);display:flex;gap:6px;justify-content:space-between}
+.rail .entry:hover,.r:hover{background:var(--fill)}.rail .entry[aria-current=true]{border-color:var(--em);background:var(--wash)}
+.entry[aria-current=true] strong,.entry[aria-current=true] span,.kicker{color:var(--hint)}
+.kicker{font-size:14px;letter-spacing:.03em}
+.small{font-size:13px}
+.paper{max-width:775px;min-width:0}
+.lead{font-size:17px;line-height:1.86}
+.intro{max-width:810px;margin-bottom:23px}
+.proposal{border-left:3px solid var(--em);background:var(--wash);padding:15px 20px;margin:19px 0 5px}
+.proposal button{padding-top:6px;margin-top:4px;font-size:14px}
+.actions{display:flex;gap:22px;flex-wrap:wrap;align-items:center;margin-top:8px}
+.actions button{font-size:14px}
+.conclusion{padding:9px 0 15px;border-top:1px solid var(--rule);margin-top:23px}
+.group{display:flex;gap:14px;align-items:center;flex-wrap:wrap}
+.group button{font-size:14px}
+.proposal p{font-size:15px;margin-top:3px}
+.primary{padding:8px 15px;background:var(--hint);color:var(--paper)}
+.primary:hover{color:var(--paper);opacity:.89}
+details{border-top:1px solid var(--rule);margin:16px 0 0;padding:10px 0}
+summary{cursor:pointer;color:var(--hint)}
+.trail{margin-top:17px}
+.step{display:grid;grid-template-columns:63px minmax(0,1fr);gap:10px}
+.step>div{position:relative;border-left:1px solid var(--rule);padding:0 0 21px 21px}
+.step>div:before{content:"";position:absolute;left:-4px;top:8px;width:7px;height:7px;background:var(--em)}
+.step:last-child>div{border-color:transparent;padding-bottom:4px}
+.step p{font-size:15px;line-height:1.76;margin-top:5px;color:var(--sub)}
+.step time{padding-top:2px}
+.step button{padding:2px 0;font-size:12px}
+.pair{padding:17px 0 20px;border-top:1px solid var(--rule)}
+.pair p{margin:5px 0 8px;color:var(--sub)}
+.pair h3{font-size:20px}
+.r{display:grid;grid-template-columns:58px minmax(0,1fr) minmax(100px,auto) auto;gap:10px;width:100%;align-items:center;text-decoration:none!important;color:var(--ink);padding:10px 6px;border-bottom:1px solid var(--rule)}
+.r span{color:var(--sub);font-size:13px}
+.r i{color:var(--hint);font-style:normal}
+.filters{display:flex;align-items:center;flex-wrap:wrap;gap:10px;margin:18px 0}
+.filters :is(input,select){padding:8px 10px;background:var(--fill);border-bottom:1px solid var(--sub);max-width:100%}
+.filters input{flex:1 1 250px}
+#total{margin:14px 0}
+#phone{display:none}
+.prose{max-width:820px}.prose p{margin-bottom:12px}
+table{border-collapse:collapse;width:100%;margin:14px 0}td,th{padding:7px 3px;border-bottom:1px solid var(--rule);font-weight:400;text-align:right}td:first-child,th:first-child{text-align:left}
+dialog{color:var(--ink);background:var(--paper);border:1px solid var(--rule);padding:26px;width:min(570px,95vw);max-height:85dvh;overflow:auto;overflow-wrap:anywhere}dialog::backdrop{background:#10131f70}
+.close{font-size:22px;line-height:1;padding:7px 9px}
+dialog h2{margin-top:10px}
+textarea{display:block;background:var(--fill);width:100%;resize:vertical;padding:10px 12px;font-size:14px;line-height:1.7;margin:13px 0}
+#tip{color:var(--hint);font-size:13px}
+footer{border-top:1px solid var(--rule);padding:14px 0 28px;display:flex;gap:18px;flex-wrap:wrap;justify-content:space-between;color:var(--sub);font-size:13px}
+@media(prefers-reduced-motion:no-preference){@keyframes enter{from{opacity:.3;transform:translateY(9px)}}.paper,.prose,.intro,dialog[open]{animation:enter 300ms cubic-bezier(.1,.9,.2,1)}.entry{transition:background .16s}}
+@media(max-width:860px){.layout{display:block}.rail{position:static;display:none}.paper{max-width:none}#phone{display:block;background:var(--fill);width:100%;padding:10px 9px;font-size:14px;margin-bottom:20px}main{padding-top:18px}}
+@media(max-width:560px){.wrap{padding:0 16px}header{gap:10px;padding:14px 0 6px}header time{font-size:11px}.logo{font-size:23px}#mode{font-size:12px}nav{gap:0;justify-content:space-between}nav button{font-size:16px}nav span{margin-left:3px;font-size:11px}h1{font-size:28px}.lead{font-size:16px}.proposal{padding:12px 14px}.step{grid-template-columns:43px minmax(0,1fr)}.step>div{padding-left:16px}.step button{min-height:33px}.r{grid-template-columns:40px minmax(0,1fr) 12px;gap:7px;padding:9px 0}.r span{grid-area:2/2}.r i{grid-area:1/3}.actions{gap:9px 17px}.filters select{flex:1;font-size:14px}dialog{padding:17px}.filters input{width:100%}footer{gap:6px}td,th{font-size:13px}}
+</style></head>
+<body class="metro-page"><div class="wrap">
+<header><button class="logo" data-nav="story" aria-label="Mira 主线"><i class="logomark"></i>Mira</button><time>主线试读 · 示例</time><button id="mode">切换暮光</button></header>
+<nav id="nav" aria-label="主导航"></nav><main id="body"></main>
+<footer><span>虚构示例　·　未连接实时服务</span><button class="small" data-nav="about">查看整理口径 ↗</button></footer></div>
+<dialog id="detail" aria-labelledby="dt"><div class="section"><small>本地整理　/　不会发送</small><button class="close" aria-label="关闭" onclick="this.closest('dialog').close()">×</button></div><div id="content"></div></dialog>
+<script>const MetroMotion = {
+  getTheme: () => document.documentElement.dataset.theme,
+  setTheme(theme) { document.documentElement.dataset.theme = theme; }
+};</script>
+<script>'use strict';
+
+// These records illustrate the original navigation with fictional data only.
+const topics = {find: '长文阅读', compare: '并排比较'};
+const rows = [
+  {i:0, label:'如何给正文多留一行？', g:'find', engine:'Codex', start:'12.12',end:'12.12', u:2,a:2,c:0,same:[1],ref:[2]},
+  {i:1, label:'紧凑输入框的另一种方案',g:'find',engine:'Claude',start:'12.12',end:'12.12',u:1,a:1,c:0,same:[0],ref:[]},
+  {i:2, label:'不同模型的答复如何比较？',g:'compare',engine:'Antigravity',start:'12.11',end:'12.11',u:1,a:1,c:0,same:[],ref:[]},
+];
+const groups = [[0,1]];
+const examples = {0:'两个模型收到相同的问题。一个关注正文上方，另一个关注输入框。'};
+const stories = [
+  {k:'find',stage:'试读',title:'如何给正文多留一行？',sub:'窄屏阅读时，上方导航和下方输入区同时占用高度。两个方案可以一起验证。',
+   action:'用一段长文试读，展开键盘后再收起，确认阅读位置没有跳动。',ties:['compare'],
+   points:[
+     {id:0,n:2,who:'助手',date:'12.12',head:'让正文延伸到顶部',text:'导航按钮悬浮显示，标题放进详情。'},
+     {id:1,n:2,who:'助手',date:'12.12',head:'输入框从一行开始',text:'短消息和发送按钮共用一行，多行草稿向上展开。'}
+   ]},
+  {k:'compare',stage:'探索',title:'怎样快速看出回答的差异？',sub:'两段长对话有时只有一处关键分歧。',
+   action:'同时查看最近一轮答复，再回到其中一段的原文。',ties:['find'],
+   points:[{id:2,n:2,who:'助手',date:'12.11',head:'先看结论',text:'相同的提问只展示一次，每份回答保留回到原对话的入口。'}]}
+];
+const $=s=>document.querySelector(s), body=$('#body'), detail=$('#detail');
+const byId=new Map(rows.map(r=>[r.i,r])), story=k=>stories.find(s=>s.k===k), R=i=>byId.get(Number(i)), serial=i=>'M'+String(+i+1).padStart(3,'0');
+let active='story',key='find',category='',engine='',query='';
+const go=(k)=>`<button data-story="${k}">${topics[k]} ↗</button>`;
+const choice=(v,t,k)=>`<option value="${v}" ${v===k?'selected':''}>${t}</option>`;
+const indexLink=(k,t)=>`<button data-index="${k}">${t} →</button>`;
+function row(r){
+return `<button class="r" data-ref="${r.i}"><time>${r.end}${r.approx?'*':''}</time><div>${r.label}</div><span>${serial(r.i)} · ${r.engine} · ${r.u} 条提问${r.a===0?' · 未见回复':''}${r.c?' · '+r.c+' 个子对话':''}${r.arch?' · 已归档':''}</span><i>↗</i></button>`}
+function settheme(){
+const dark=MetroMotion.getTheme()==='twilight';
+$('#mode').textContent=dark?'切换纸白':'切换暮光';
+}
+settheme();$('#mode').onclick=()=>{MetroMotion.setTheme(MetroMotion.getTheme()==='twilight'?'light':'twilight');settheme()};
+function draw(){
+ $('#nav').innerHTML=[['story','主线',stories.length],['pair','同题',groups.length],['index','索引',rows.length],['about','口径','']].map(([v,name,n])=>`<button data-nav="${v}" aria-current="${active===v}">${name}<span>${n}</span></button>`).join('');
+ if(active==='story')renderStory();else if(active==='index')renderList();else if(active==='pair')renderPairs();else explain();
+ window.scrollTo(0,0)
+}
+function renderStory(){
+ const s=story(key),all=rows.filter(r=>r.g===key);
+ const entry=(t,i)=>`<button class="entry" data-story="${t.k}" aria-current="${key===t.k}"><span>${t.stage}<small>${String(i+1).padStart(2,'0')}</small></span><strong>${topics[t.k]}</strong></button>`;
+
+ body.innerHTML=`<section class="layout"><aside class="rail">
+ <div class="section"><small>建议先看</small><small>示例</small></div>
+ ${stories.map(entry).join('')}
+ <button class="small" data-nav="index">查看所有示例对话 →</button></aside>
+ <article class="paper"><select aria-label="选择主线" id="phone">${stories.map(t=>choice(t.k,t.stage+'  /  '+topics[t.k],key)).join('')}</select>
+ <div class="kicker">${s.stage}　/　${s.points.length} 个关键节点</div>
+ <h1>${s.title}</h1><p class="lead">${s.sub}</p>
+ <section class="proposal"><b class="kicker">建议下一步</b><p>${s.action}</p>
+ <button id="continue">查看接续提示　↗</button></section>
+ <div class="section" style="margin:26px 0 14px"><h2 style="margin:0">怎么走到这里</h2><button class="small" id="reverse">最新在前 ↓</button></div>
+ <div class="trail"></div>
+ <div class="conclusion"><div class="group">${indexLink(key,'该类全部 '+all.length+' 段对话')}</div>${s.ties.length?'还可以一起看<div class="group">'+s.ties.map(go).join('')+'</div>':''}</div></article></section>`;
+ let reverse=false;
+ const paint=()=>{$('.trail').innerHTML=(reverse?[...s.points].reverse():s.points).map(p=>`<section class="step"><time>${p.date}${p.approx?'*':''}</time><div><h3>${p.head}</h3><p>${p.text}</p><button data-ref="${p.id}" data-seq="${p.n}">${p.who}　·　${R(p.id).engine}　·　${serial(p.id)} / #${p.n}　↗</button></div></section>`).join('')};
+ paint();
+ $('#reverse').onclick=()=>{reverse=!reverse;paint();$('#reverse').textContent=reverse?'最早在前 ↓':'最新在前 ↓'};
+ $('#phone').onchange=e=>{key=e.target.value;draw()};
+ $('#continue').onclick=()=>{
+ const src=s.points.map(p=>p.head+'。'+p.text).join('\n');
+ modal('接着这件事讨论','<p>这是虚构示例，复制后可以自行编辑。</p>');
+ box(s.action+'\n\n'+src,'复制接续提示',6)
+ };
+}
+function renderPairs(){
+ body.innerHTML=`<section class="intro"><div class="kicker">示例　/　跨引擎</div><h1>同一句开场，后来走向哪里？</h1><p>仅比对本月窗口内的第一条用户消息。相同可能因为并发、重试或分叉。这里保留每一份回答的入口，不替你决定该删哪一份。</p></section>`+groups.map(g=>`<section class="pair"><h3>${R(g[0]).label}　<small>${g.length} 段</small></h3>${examples[g[0]]?'<p>'+examples[g[0]]+'</p>':''}${g.map(i=>row(R(i))).join('')}</section>`).join('')
+}
+function renderList(){
+ body.innerHTML=`<div class="intro"><div class="kicker">示例索引</div><h1>全部对话</h1><p>按最后一条窗口内消息排序。标题经过概括，子对话计入父项，未放入原始正文。点击任一行查看来源和关联。</p></div>
+ <div class="filters"><input id="q" type="search" aria-label="查询索引" placeholder="搜主题、摘要标题、编号">
+ <select id="cat" aria-label="主题筛选">${choice('','全部方向',category)}${Object.keys(topics).map(k=>choice(k,topics[k]+'  ·  '+rows.filter(r=>r.g===k).length,category)).join('')}</select>
+ <select id="engine" aria-label="引擎筛选">${choice('','全部引擎',engine)}${['Codex','Claude','Antigravity'].map(k=>choice(k,k,engine)).join('')}</select>
+ <button id="reset">重置</button></div><div class="group" id="description"></div><p id="total" class="minor" role="status"></p><div id="items"></div>`;
+ $('#q').value=query;$('#q').oninput=e=>{query=e.target.value;filtered()};$('#cat').onchange=e=>{category=e.target.value;filtered()};$('#engine').onchange=e=>{engine=e.target.value;filtered()};
+ $('#reset').onclick=()=>{category=engine=query='';renderList()};filtered()
+}
+function filtered(){
+ const list=rows.filter(r=>(!category||category===r.g)&&(!engine||r.engine===engine)&&[serial(r.i),r.label,topics[r.g],r.engine].join(' ').toLowerCase().includes(query.trim().toLowerCase()));
+ $('#description').innerHTML=category?go(category):'';
+ $('#total').textContent='找到 '+list.length+' 段根对话，关联 '+list.reduce((a,r)=>a+r.c,0)+' 段子对话';
+ $('#items').innerHTML=list.map(row).join('')||'<p>没有匹配的条目。可以换一个词或清空筛选。</p>'
+}
+function modal(title,html){
+ $('#content').innerHTML='<h2 id="dt">'+title+'</h2>'+html;if(!detail.open)detail.showModal();detail.scrollTop=0
+}
+function box(t,button,lines){
+ const a=document.createElement('textarea');a.readOnly=true;a.rows=lines;a.setAttribute('aria-label',button.slice(2));a.value=t;
+ $('#content').append(a);a.insertAdjacentHTML('afterend',`<div class="group"><button class="primary" id="copy">${button}</button><span id="tip" role="status"></span></div>`);
+ $('#copy').onclick=async()=>{a.focus();a.select();let ok=false;try{await navigator.clipboard.writeText(t);ok=true}catch{try{ok=document.execCommand('copy')}catch{}}
+ $('#tip').textContent=ok?'已复制':'已选中，请手动复制'}
+}
+function reference(r,seq){
+ const points=stories.flatMap(s=>s.points).filter(p=>p.id===r.i),all=seq?points.filter(p=>p.n===seq):points;
+ const other=[...new Set([...r.ref,...rows.filter(t=>t.ref.includes(r.i)).map(t=>t.i)])].filter(i=>!r.same.includes(i));
+ modal(r.label,`<small>${serial(r.i)}　·　${r.engine}　·　${r.start} — ${r.end}${r.arch?'　已归档':''}</small>
+ <p>用户消息 ${r.u}　助手消息 ${r.a}　子对话 ${r.c}</p>${r.approx?'<p class="minor">日期从会话时间推算。</p>':''}
+ ${all.map(p=>`<div class="proposal"><small>${p.who}　${p.date}${p.approx?'*':''}　#${p.n}　·　摘要</small><p>${p.text}</p></div>`).join('')}
+ <div class="group">${story(r.g)?go(r.g):indexLink(r.g,topics[r.g])}</div>
+ ${r.same.length?'<details><summary>相同开场　'+r.same.length+'</summary>'+r.same.map(i=>row(R(i))).join('')+'</details>':''}
+ ${other.length?'<details><summary>关联示例　'+other.length+'</summary><small>包括引用与被引用。</small>'+other.map(i=>row(R(i))).join('')+'</details>':''}
+ <p class="minor">虚构示例，没有关联真实会话。</p>`);
+}
+function explain(){
+ body.innerHTML=`<article class="prose"><h1>这次试读保留了什么？</h1>
+ <p>这是主线试读的脱敏存档。三段虚构对话展示了从主线、同题和索引回到原文摘要的路径。编号仅在本页有效。</p>
+ <h2>原来的方法</h2><p>按父子关系归并对话，结合首条提问、后续回复和跨会话引用人工归类。同题只表示开场文字相同，并不能证明并发。</p>
+ <h2>局限</h2><p>读者仍需自己判断事情后来有没有变化。外部回复、验证结果和后续决定没有自动更新。</p>
+ ${Object.keys(topics).map(k=>'<div class="group">'+indexLink(k,topics[k])+'</div>').join('')}</article>`
+}
+document.addEventListener('click',e=>{
+ const b=e.target.closest('button');if(!b)return;const d=b.dataset;
+ if(d.ref!==undefined){reference(R(d.ref),Number(d.seq));return}
+ if(d.nav)active=d.nav;else if(d.story){key=d.story;active='story'}else if(d.index!==undefined){active='index';category=d.index;query=engine=''}else return;
+ if(detail.open)detail.close();draw()
+});
+draw();</script></body></html>

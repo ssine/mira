@@ -1,0 +1,1927 @@
+<!doctype html>
+<html lang="zh-CN" data-theme="twilight">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>Mira · 阅读与导航 · 第二稿</title>
+<link rel="icon" href="data:,">
+<style>/* ==========================================================================
+ * Metro UI Base Foundation — Framework-Agnostic Starter Stylesheet
+ * Themes: twilight (default) | obsidian | cobalt | light
+ * Form factors: data-form="handset | foldable | desktop" (+ data-wide/square)
+ * ========================================================================== */
+
+:root {
+  color-scheme: dark;
+
+  /* Default theme: twilight (深紫暮光) */
+  --metro-html-bg: #1c172d;
+  --metro-canvas: linear-gradient(113deg, #1c172d, #30213e 76%, #39243e);
+  --metro-bg: #211a2d;
+  --metro-surface: #2e263a;
+  --metro-surface-2: #362d44;
+  --metro-ink: #f7f3fa;
+  --metro-muted: #c5bace;
+  --metro-faint: #a497b4;
+  --metro-line: #51465e;
+  --metro-line-soft: rgba(255, 255, 255, 0.11);
+  --metro-tint-hover: rgba(255, 255, 255, 0.10);
+  --metro-tint-active: rgba(255, 255, 255, 0.18);
+  --metro-appbar-bg: rgba(28, 21, 40, 0.95);
+  --metro-overlay-bg: rgba(16, 12, 25, 0.82);
+  --metro-panel-bg: #282034;
+  --metro-select-bg: #2c233a;
+  --metro-sticky-bg: rgba(28, 21, 40, 0.92);
+  --metro-scroll-thumb: #c5b6ce;
+  --metro-scroll-thumb-soft: #8e8198;
+  --metro-card-mix: 28%;
+
+  /* Built-in semantic jewel palette (low saturation, white-ink readable) */
+  --metro-blue: #1266ae;
+  --metro-blue-deep: #28558f;
+  --metro-teal: #00756e;
+  --metro-cyan: #00798d;
+  --metro-plum: #59448b;
+  --metro-crimson: #90274e;
+  --metro-terracotta: #a34524;
+  --metro-ochre: #955222;
+  --metro-forest: #3c742c;
+  --metro-slate: #514764;
+
+  /* Semantic status tokens (dark) */
+  --metro-ok: #9ee1c2;       --metro-ok-soft: #1d463b;
+  --metro-warn: #ffd08d;     --metro-warn-soft: #4e3b28;
+  --metro-bad: #ffb5bf;      --metro-bad-soft: #562b3b;
+  --metro-idle: #cfbfd9;     --metro-idle-soft: #3f354a;
+
+  /* App accent & surface mixing */
+  --app-color: #654882;
+  --metro-accent: color-mix(in srgb, var(--app-color) 42%, white);
+  --metro-accent-soft: color-mix(in srgb, var(--app-color) 36%, var(--metro-bg));
+
+  /* Typography */
+  --metro-font-display: "Segoe UI Light", "Segoe UI Variable Display", "Segoe UI",
+    "Microsoft YaHei UI", "PingFang SC", "Noto Sans CJK SC", sans-serif;
+  --metro-font-body: "Segoe UI", "Microsoft YaHei UI", "PingFang SC",
+    "Noto Sans CJK SC", system-ui, sans-serif;
+  --metro-font-mono: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+
+  /* Rhythm & dynamics */
+  --metro-edge: clamp(16px, 2vw, 34px);
+  --metro-gap: 6px;
+  --reveal-reach: 112px;
+  --metro-ease-out: cubic-bezier(0.1, 0.9, 0.2, 1);
+  --metro-ease-in: cubic-bezier(0.7, 0, 1, 0.5);
+  --metro-ease-pivot: cubic-bezier(0.16, 0.92, 0.24, 1);
+}
+
+:root[data-theme="obsidian"] {
+  color-scheme: dark;
+  --metro-html-bg: #09090c;
+  --metro-canvas: linear-gradient(135deg, #09090c, #121218 70%, #17171f);
+  --metro-bg: #0f1014;
+  --metro-surface: #191a20;
+  --metro-surface-2: #22242c;
+  --metro-ink: #f5f5f7;
+  --metro-muted: #a9acb8;
+  --metro-faint: #7c808e;
+  --metro-line: #2f323d;
+  --metro-line-soft: rgba(255, 255, 255, 0.10);
+  --metro-appbar-bg: rgba(14, 14, 18, 0.95);
+  --metro-overlay-bg: rgba(6, 6, 10, 0.86);
+  --metro-panel-bg: #16171d;
+  --metro-select-bg: #1c1d24;
+  --metro-sticky-bg: rgba(14, 14, 18, 0.94);
+  --metro-scroll-thumb: #9fa3b2;
+  --metro-scroll-thumb-soft: #6d7180;
+  --app-color: #1266ae;
+}
+
+:root[data-theme="cobalt"] {
+  color-scheme: dark;
+  --metro-html-bg: #0d1726;
+  --metro-canvas: linear-gradient(118deg, #0d1726, #152740 72%, #1c3352);
+  --metro-bg: #121e31;
+  --metro-surface: #1a2a42;
+  --metro-surface-2: #223654;
+  --metro-ink: #f2f6fc;
+  --metro-muted: #afc0d8;
+  --metro-faint: #8499b5;
+  --metro-line: #314a6b;
+  --metro-line-soft: rgba(255, 255, 255, 0.12);
+  --metro-appbar-bg: rgba(14, 24, 40, 0.95);
+  --metro-overlay-bg: rgba(8, 14, 26, 0.84);
+  --metro-panel-bg: #152338;
+  --metro-select-bg: #1a2b44;
+  --metro-sticky-bg: rgba(14, 24, 40, 0.94);
+  --metro-scroll-thumb: #9bb0cc;
+  --metro-scroll-thumb-soft: #6e85a6;
+  --app-color: #1b6ca8;
+}
+
+:root[data-theme="light"] {
+  color-scheme: light;
+  --metro-html-bg: #f3f4f7;
+  --metro-canvas: linear-gradient(135deg, #f6f7fa, #eceef3);
+  --metro-bg: #f3f4f7;
+  --metro-surface: #ffffff;
+  --metro-surface-2: #eaecef;
+  --metro-ink: #14151a;
+  --metro-muted: #565b68;
+  --metro-faint: #787e8c;
+  --metro-line: #d4d8e1;
+  --metro-line-soft: rgba(20, 21, 26, 0.11);
+  --metro-tint-hover: rgba(20, 21, 26, 0.06);
+  --metro-tint-active: rgba(20, 21, 26, 0.11);
+  --metro-appbar-bg: rgba(248, 249, 252, 0.96);
+  --metro-overlay-bg: rgba(242, 244, 248, 0.88);
+  --metro-panel-bg: #ffffff;
+  --metro-select-bg: #ffffff;
+  --metro-sticky-bg: rgba(245, 246, 250, 0.95);
+  --metro-scroll-thumb: rgba(20, 21, 26, 0.38);
+  --metro-scroll-thumb-soft: rgba(20, 21, 26, 0.28);
+  --metro-card-mix: 10%;
+  --metro-ok: #0f6b47;       --metro-ok-soft: #ddf4ea;
+  --metro-warn: #9a5800;     --metro-warn-soft: #fef0d6;
+  --metro-bad: #b81d38;      --metro-bad-soft: #fde2e7;
+  --metro-idle: #545968;     --metro-idle-soft: #e9ebf0;
+  --app-color: #1266ae;
+  --metro-accent: var(--app-color);
+  --metro-accent-soft: color-mix(in srgb, var(--app-color) 14%, var(--metro-surface));
+}
+
+:root[data-form="handset"]  { --metro-edge: 12px; }
+:root[data-form="foldable"] { --metro-edge: 18px; }
+:root[data-form="desktop"]  { --metro-edge: clamp(22px, 2.2vw, 38px); }
+
+*, *::before, *::after { box-sizing: border-box; }
+
+html { background: var(--metro-html-bg); }
+
+.metro-page {
+  margin: 0;
+  min-height: 100dvh;
+  color: var(--metro-ink);
+  background: var(--metro-canvas);
+  font: 15px/1.45 var(--metro-font-body);
+}
+
+.metro-page.has-metro-appbar { padding-bottom: calc(58px + env(safe-area-inset-bottom)); }
+:root[data-form="desktop"] .metro-page.has-metro-appbar { padding-bottom: 0; }
+
+.metro-page [hidden] { display: none !important; }
+.metro-page :is(button, input, select, textarea) { font-family: inherit; border-radius: 0; }
+.metro-page :where(button, a, input, select, summary):focus-visible {
+  outline: 2px solid currentColor;
+  outline-offset: 2px;
+}
+
+.metro-display, .metro-page h1, .metro-page h2, .metro-kpi strong {
+  font-family: var(--metro-font-display);
+  font-weight: 300;
+}
+.metro-num { font-variant-numeric: tabular-nums; }
+.metro-mono { font-family: var(--metro-font-mono); font-size: 12.5px; }
+
+/* Desktop simulation framing (?layout=handset | ?layout=foldable) */
+@media (min-width: 600px) {
+  :root[data-form="handset"] .metro-frame { max-width: 430px; margin-inline: auto; }
+}
+@media (min-width: 1120px) {
+  :root[data-form="foldable"] .metro-frame { max-width: 820px; margin-inline: auto; }
+}
+
+/* ── Unified Metro Chrome ───────────────────────────────────────────────── */
+.metro-chrome {
+  position: relative; z-index: 4; flex: none;
+  display: flex; align-items: center; justify-content: space-between; gap: 12px;
+  min-height: 58px; padding: 10px var(--metro-edge);
+  background: var(--app-color); color: #fff;
+}
+.metro-chrome-brand, .metro-chrome-nav {
+  display: flex; align-items: center; gap: clamp(8px, 1.2vw, 18px); min-width: 0;
+}
+.metro-chrome h1 {
+  margin: 0; color: inherit;
+  font-size: clamp(22px, 2.1vw, 32px); line-height: 1.16; letter-spacing: -0.035em;
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}
+.metro-chrome :is(a, button) {
+  font: inherit; font-size: 13px; color: inherit; border: 0; border-radius: 0;
+  background: transparent; text-decoration: none; cursor: pointer;
+  display: inline-flex; align-items: center; gap: 6px; white-space: nowrap;
+  padding: 6px 7px; touch-action: manipulation; -webkit-tap-highlight-color: transparent;
+  transition: background 140ms var(--metro-ease-out);
+}
+.metro-chrome :is(a, button):hover { background: rgba(255, 255, 255, 0.14); }
+.metro-chrome :is(a, button)[aria-pressed="true"] {
+  background: rgba(255, 255, 255, 0.2); box-shadow: inset 0 -2px #fff;
+}
+/* The one classic Metro circular outline button */
+.metro-back, .metro-circle-btn {
+  display: inline-grid; place-items: center; flex: none;
+  width: 34px; height: 34px; padding: 0;
+  border: 1.5px solid currentColor; border-radius: 50% !important;
+  background: transparent; color: inherit; cursor: pointer;
+}
+.metro-back:hover, .metro-circle-btn:hover { background: rgba(255, 255, 255, 0.16); }
+
+:root:not([data-form="desktop"]) .metro-chrome-desktop-only,
+:root[data-form="foldable"] .metro-chrome-secondary,
+:root[data-form="handset"] .metro-chrome-secondary { display: none; }
+
+:root[data-form="foldable"] .metro-chrome { min-height: 52px; padding: 7px var(--metro-edge); }
+:root[data-form="foldable"] .metro-chrome h1 { font-size: 24px; }
+:root[data-form="handset"] .metro-chrome { min-height: 46px; padding: 4px var(--metro-edge); gap: 8px; }
+:root[data-form="handset"] .metro-chrome h1 { font-size: 19px; font-weight: 400; letter-spacing: -0.02em; }
+:root[data-form="handset"] .metro-back { width: 28px; height: 28px; }
+
+/* ── Main Container ─────────────────────────────────────────────────────── */
+.metro-main {
+  max-width: 1780px; margin: 0 auto; min-width: 0;
+  padding: 14px var(--metro-edge) 44px;
+}
+
+/* ── Mouse Reveal Border & Face Highlight (Desktop Mouse Only) ──────────── */
+.metro-reveal, .metro-tile {
+  position: relative; overflow: hidden; isolation: isolate;
+}
+:is(.metro-reveal, .metro-tile)::before,
+:is(.metro-reveal, .metro-tile)::after {
+  content: ""; position: absolute; inset: 0; pointer-events: none; z-index: 2;
+  opacity: 0; transition: opacity 140ms ease-out;
+}
+:is(.metro-reveal, .metro-tile)::before {
+  background: radial-gradient(circle 150px at var(--light-x, 50%) var(--light-y, 50%),
+    rgb(248 251 255 / 22%), rgb(221 235 255 / 10%) 40%, transparent 100%);
+}
+:is(.metro-reveal, .metro-tile)::after {
+  padding: 2px;
+  background: radial-gradient(circle var(--reveal-reach) at var(--light-x, 50%) var(--light-y, 50%),
+    #fff 0%, rgb(242 248 255 / 86%) 18%, rgb(213 232 255 / 42%) 56%, transparent 100%);
+  mask: linear-gradient(#fff 0 0) content-box, linear-gradient(#fff 0 0);
+  mask-composite: exclude;
+}
+:is(.metro-reveal, .metro-tile)[data-reveal="face"]::before,
+:is(.metro-reveal, .metro-tile)[data-reveal]::after { opacity: 1; }
+
+@media (forced-colors: active) {
+  :is(.metro-reveal, .metro-tile)::before,
+  :is(.metro-reveal, .metro-tile)::after { display: none; }
+}
+
+/* ── Classic Metro Pivot (Big Light Headers + Parallax Swipe) ───────────── */
+.metro-pivot {
+  position: relative; display: flex; align-items: baseline; justify-content: space-between;
+  gap: 16px; margin: 4px 0 12px; min-width: 0;
+}
+.pivot-track {
+  display: flex; align-items: baseline; gap: clamp(16px, 2.4vw, 30px);
+  overflow-x: auto; scrollbar-width: none; min-width: 0; flex: 1;
+  padding-bottom: 4px; -webkit-overflow-scrolling: touch;
+}
+.pivot-track::-webkit-scrollbar { display: none; }
+.pivot-tab {
+  position: relative; flex: none; border: 0; border-radius: 0; background: transparent;
+  padding: 4px 0 7px; margin: 0; cursor: pointer;
+  font-family: var(--metro-font-display); font-weight: 300;
+  font-size: clamp(22px, 2vw, 32px); line-height: 1.18; letter-spacing: -0.03em;
+  color: color-mix(in srgb, var(--metro-ink) 42%, transparent);
+  transition: color 160ms var(--metro-ease-out);
+  white-space: nowrap; touch-action: manipulation; -webkit-tap-highlight-color: transparent;
+}
+.pivot-tab:hover { color: color-mix(in srgb, var(--metro-ink) 78%, transparent); }
+.pivot-tab.active, .pivot-tab[aria-selected="true"] { color: var(--metro-ink); }
+.pivot-tab.active::after, .pivot-tab[aria-selected="true"]::after {
+  content: ""; position: absolute; left: 0; right: 0; bottom: 0; height: 2px;
+  background: var(--metro-accent);
+}
+.pivot-tab small, .pivot-tab .pivot-count {
+  font-family: var(--metro-font-body); font-weight: 400; font-size: 12px;
+  margin-left: 6px; opacity: 0.75; letter-spacing: 0; vertical-align: super;
+  font-variant-numeric: tabular-nums;
+}
+:root[data-form="handset"] .pivot-tab { font-size: clamp(24px, 6.4vw, 32px); }
+:root[data-form="foldable"] .pivot-tab { font-size: clamp(23px, 3vw, 30px); }
+
+/* ── Flat Metro Tiles, KPI Strips & Live Tile Faces ─────────────────────── */
+.metro-tile {
+  --tile: var(--app-color);
+  background: var(--tile); color: #fff; text-decoration: none;
+}
+.metro-kpi-strip {
+  display: grid; grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: var(--metro-gap); margin-bottom: 14px;
+}
+.metro-kpi {
+  --tile: var(--app-color);
+  background: var(--tile); color: #fff;
+  padding: 13px 16px; min-height: 112px; min-width: 0;
+  display: flex; flex-direction: column; justify-content: space-between; gap: 3px;
+}
+.metro-kpi > span { font-size: 13px; opacity: 0.92; }
+.metro-kpi strong {
+  font-size: clamp(26px, 2.6vw, 42px); line-height: 1.06; letter-spacing: -0.045em;
+  font-variant-numeric: tabular-nums; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}
+.metro-kpi small { font-size: 12px; opacity: 0.86; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+.metro-card {
+  --tile: var(--app-color);
+  background: color-mix(in srgb, var(--tile) var(--metro-card-mix, 28%), var(--metro-surface));
+  padding: 14px 16px; border: 0; border-left: 3px solid transparent; min-width: 0;
+}
+:root[data-theme="light"] .metro-card {
+  background: color-mix(in srgb, var(--tile) var(--metro-card-mix, 10%), var(--metro-surface));
+  border-left-color: var(--tile);
+}
+
+/* Ready-to-use responsive layout helpers (zero custom breakpoint boilerplate) */
+.metro-grid-auto {
+  display: grid; gap: var(--metro-gap);
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, var(--col-min, 260px)), 1fr));
+}
+.metro-grid-2 { display: grid; gap: var(--metro-gap); grid-template-columns: repeat(2, minmax(0, 1fr)); }
+.metro-grid-3 { display: grid; gap: var(--metro-gap); grid-template-columns: repeat(3, minmax(0, 1fr)); }
+.metro-grid-4 { display: grid; gap: var(--metro-gap); grid-template-columns: repeat(4, minmax(0, 1fr)); }
+.metro-section-head {
+  display: flex; align-items: baseline; justify-content: space-between;
+  flex-wrap: wrap; gap: 6px 12px; margin: 16px 0 8px;
+}
+.metro-section-head h2 { margin: 0; font-size: clamp(20px, 1.8vw, 28px); letter-spacing: -0.025em; }
+.metro-section-head small { font-size: 12px; color: var(--metro-muted); }
+.metro-toolbar {
+  display: flex; align-items: center; flex-wrap: wrap; gap: 6px 10px; margin: 6px 0 12px;
+}
+.metro-seg {
+  display: inline-flex; align-items: center; gap: 2px; padding: 2px;
+  background: var(--metro-tint-hover);
+}
+.metro-seg button {
+  border: 0; border-radius: 0; background: transparent; color: var(--metro-muted);
+  font: inherit; font-size: 12.5px; padding: 5px 10px; cursor: pointer;
+  transition: background 140ms var(--metro-ease-out), color 140ms var(--metro-ease-out);
+}
+.metro-seg button:hover { background: var(--metro-tint-hover); color: var(--metro-ink); }
+.metro-seg button[aria-pressed="true"], .metro-seg button.active {
+  background: var(--app-color); color: #fff; font-weight: 500;
+}
+
+/* Live Tile faces (Peek push + 3D horizontal flip) */
+.metro-live-tile { display: block; min-height: 112px; }
+.metro-live-tile [hidden] { display: none !important; }
+.metro-live-tile .faces, .metro-live-tile .face { position: absolute; inset: 0; overflow: hidden; }
+.metro-live-tile .face {
+  display: flex; flex-direction: column; justify-content: center; align-items: flex-start;
+  padding: 12px 14px 32px; background: var(--tile); backface-visibility: hidden;
+}
+.metro-live-tile .branding {
+  position: absolute; inset: auto 0 0; display: flex; align-items: center;
+  justify-content: space-between; gap: 6px; padding: 4px 12px 7px;
+  font-size: 12px; background: var(--tile);
+}
+.face.in       { animation: metro-push-in  520ms var(--metro-ease-out) both; }
+.face.out      { animation: metro-push-out 520ms var(--metro-ease-out) both; }
+.face.flip-in  { animation: metro-flip-in  480ms var(--metro-ease-out) both; transform-origin: 50% 50%; }
+.face.flip-out { animation: metro-flip-out 480ms var(--metro-ease-out) both; transform-origin: 50% 50%; }
+@keyframes metro-push-in  { from { transform: translateY(100%); } to { transform: translateY(0); } }
+@keyframes metro-push-out { from { transform: translateY(0); }    to { transform: translateY(-100%); } }
+@keyframes metro-flip-in {
+  0%   { transform: perspective(600px) rotateX(-90deg); opacity: 0; }
+  45%  { opacity: 1; }
+  100% { transform: perspective(600px) rotateX(0deg); opacity: 1; }
+}
+@keyframes metro-flip-out {
+  0%   { transform: perspective(600px) rotateX(0deg); opacity: 1; }
+  55%  { opacity: 0; }
+  100% { transform: perspective(600px) rotateX(90deg); opacity: 0; }
+}
+
+/* ── Sharp Controls, Borderless Inputs, Badges & Notices ────────────────── */
+.metro-btn {
+  display: inline-flex; align-items: center; gap: 6px;
+  padding: 6px 13px; border: 1px solid var(--metro-line); border-radius: 0;
+  background: var(--metro-tint-hover); color: var(--metro-ink);
+  font: inherit; font-size: 13px; cursor: pointer; text-decoration: none;
+  touch-action: manipulation;
+  transition: background 140ms var(--metro-ease-out), border-color 140ms var(--metro-ease-out);
+}
+.metro-btn:hover { background: var(--metro-tint-active); }
+.metro-btn.primary { background: var(--app-color); border-color: transparent; color: #fff; }
+.metro-btn.primary:hover { filter: brightness(1.12); }
+.metro-btn.danger { background: var(--metro-bad-soft); border-color: transparent; color: var(--metro-bad); }
+.metro-btn:disabled { opacity: 0.45; cursor: default; }
+
+.metro-input, .metro-select, .metro-textarea {
+  font: inherit; font-size: 13.5px; padding: 7px 10px; border-radius: 0;
+  border: 0; border-bottom: 1.5px solid var(--metro-line);
+  background: var(--metro-tint-hover); color: var(--metro-ink); outline: none;
+}
+.metro-input:focus, .metro-select:focus, .metro-textarea:focus {
+  border-bottom-color: var(--metro-ink); background: var(--metro-tint-active);
+}
+.metro-select option { background: var(--metro-select-bg); color: var(--metro-ink); }
+.metro-textarea { width: 100%; min-height: 76px; border: 1px solid var(--metro-line); }
+
+.metro-pill {
+  display: inline-flex; align-items: center; gap: 5px;
+  padding: 1px 7px; border-radius: 0; font-size: 11.5px; line-height: 18px; white-space: nowrap;
+}
+.metro-pill.ok   { background: var(--metro-ok-soft);   color: var(--metro-ok); }
+.metro-pill.warn { background: var(--metro-warn-soft); color: var(--metro-warn); }
+.metro-pill.bad  { background: var(--metro-bad-soft);  color: var(--metro-bad); }
+.metro-pill.idle { background: var(--metro-idle-soft); color: var(--metro-idle); }
+.metro-pill.info { background: var(--metro-accent-soft); color: var(--metro-ink); }
+
+.metro-notice {
+  padding: 10px 14px; border-radius: 0; margin-bottom: 12px; font-size: 13px;
+  background: var(--metro-accent-soft); border-left: 3px solid var(--metro-accent);
+}
+.metro-notice.warn { background: var(--metro-warn-soft); color: var(--metro-warn); border-left-color: var(--metro-warn); }
+.metro-notice.bad  { background: var(--metro-bad-soft);  color: var(--metro-bad);  border-left-color: var(--metro-bad); }
+
+/* ── Frameless Tables (Desktop) & Left-Accent List Cards (Handset) ──────── */
+.metro-table-wrap { overflow-x: auto; }
+.metro-table {
+  width: 100%; border-collapse: collapse; font-size: 13px;
+  font-variant-numeric: tabular-nums;
+}
+.metro-table th, .metro-table td {
+  padding: 9px 10px; text-align: left; vertical-align: top;
+  border-bottom: 1px solid var(--metro-line-soft);
+}
+.metro-table th {
+  position: sticky; top: 0; z-index: 1; font-size: 11.5px; font-weight: 500;
+  color: var(--metro-muted); background: var(--metro-surface); white-space: nowrap;
+}
+.metro-table tr.clickable:hover td { background: var(--metro-tint-hover); cursor: pointer; }
+
+.metro-list { display: flex; flex-direction: column; gap: 5px; }
+.metro-list-item {
+  display: flex; flex-direction: column; gap: 4px; padding: 11px 13px;
+  background: var(--metro-surface); border-left: 3px solid var(--item-edge, var(--app-color));
+  transition: background 140ms var(--metro-ease-out);
+}
+.metro-list-item.clickable { cursor: pointer; }
+.metro-list-item.clickable:hover { background: var(--metro-surface-2); }
+.metro-list-item.ok   { --item-edge: var(--metro-ok); }
+.metro-list-item.warn { --item-edge: var(--metro-warn); }
+.metro-list-item.bad  { --item-edge: var(--metro-bad); }
+.metro-list-item.idle { --item-edge: var(--metro-idle); }
+
+/* ── Master-Detail Split & Right-Sliding Blade Drawer ─────────────────────── */
+.metro-split {
+  display: grid; grid-template-columns: minmax(260px, 34%) minmax(0, 1fr);
+  gap: clamp(12px, 2vw, 24px); align-items: start;
+}
+.metro-split-back { display: none; margin-bottom: 10px; }
+
+.metro-blade {
+  position: fixed; inset: 0; z-index: 80; display: flex; justify-content: flex-end;
+  background: rgba(13, 9, 22, 0.64); backdrop-filter: blur(3px);
+}
+.metro-blade-panel {
+  width: min(820px, 100%); height: 100%; overflow-y: auto;
+  background: var(--metro-panel-bg); color: var(--metro-ink);
+  border-left: 3px solid var(--app-color); padding: 16px 22px 48px;
+  box-shadow: -12px 0 40px rgba(8, 5, 16, 0.55);
+}
+
+/* ── Semantic Zoom Overlay ──────────────────────────────────────────────── */
+.metro-zoom-overlay {
+  position: fixed; inset: 0; z-index: 900; display: grid; place-items: center;
+  padding: clamp(16px, 4vw, 42px); background: var(--metro-overlay-bg);
+  backdrop-filter: blur(6px);
+}
+.metro-zoom-panel {
+  width: min(760px, 100%); max-height: 86dvh; display: flex; flex-direction: column; gap: 16px;
+}
+.metro-zoom-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+.metro-zoom-head h2 {
+  margin: 0; font-family: var(--metro-font-display); font-weight: 300;
+  font-size: clamp(26px, 3vw, 38px); line-height: 1.15; letter-spacing: -0.04em;
+  color: var(--metro-ink);
+}
+.metro-zoom-close {
+  width: 38px; height: 38px; border: 1.5px solid var(--metro-muted); border-radius: 50% !important;
+  background: transparent; color: var(--metro-ink); font-size: 22px; line-height: 1;
+  cursor: pointer; display: grid; place-items: center;
+}
+.metro-zoom-close:hover { background: var(--metro-tint-hover); border-color: var(--metro-ink); }
+.metro-zoom-grid {
+  display: grid; grid-template-columns: repeat(var(--zoom-cols, 4), minmax(0, 1fr));
+  gap: 6px; overflow: auto; padding: 2px;
+}
+.zoom-tile {
+  position: relative; display: flex; flex-direction: column; justify-content: space-between;
+  align-items: flex-start; min-height: 72px; padding: 10px 12px;
+  border: 0; border-radius: 0; cursor: pointer; text-align: left;
+  background: var(--zoom-tile, var(--app-color)); color: #fff;
+  transition: filter 140ms ease-out;
+}
+.zoom-tile:hover:not(:disabled) { filter: brightness(1.14); }
+.zoom-tile.current { outline: 2px solid #fff; outline-offset: -2px; }
+.zoom-tile.empty, .zoom-tile:disabled {
+  background: var(--metro-tint-hover); color: var(--metro-faint); cursor: default;
+}
+.zoom-tile strong {
+  font-family: var(--metro-font-display); font-weight: 300;
+  font-size: 24px; line-height: 1.1; letter-spacing: -0.03em; overflow-wrap: anywhere;
+}
+.zoom-tile small { font-size: 11px; opacity: 0.85; margin-top: 4px; }
+.zoom-tile .zoom-count {
+  position: absolute; top: 8px; right: 10px; font-size: 11px; opacity: 0.82;
+  font-variant-numeric: tabular-nums;
+}
+
+/* ── WP7/8 Bottom Application Bar (Handset & Foldable) ──────────────────── */
+.metro-appbar {
+  position: fixed; inset: auto 0 0; z-index: 60;
+  background: var(--metro-appbar-bg); border-top: 1px solid var(--metro-line-soft);
+  backdrop-filter: blur(8px); padding-bottom: env(safe-area-inset-bottom);
+  color: var(--metro-ink);
+}
+:root[data-form="desktop"] .metro-appbar { display: none; }
+.metro-appbar .appbar-row {
+  display: flex; align-items: stretch; justify-content: space-around; min-height: 48px;
+}
+.metro-appbar .appbar-btn, .metro-appbar .appbar-more {
+  flex: 1; min-width: 0; border: 0; border-radius: 0; background: transparent; color: inherit;
+  display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 2px;
+  padding: 6px 4px; font-size: 10.5px; line-height: 1.15; text-decoration: none; cursor: pointer;
+  touch-action: manipulation; -webkit-tap-highlight-color: transparent;
+}
+.metro-appbar .appbar-more { flex: 0 0 48px; }
+.metro-appbar .appbar-btn svg, .metro-appbar .appbar-more svg { width: 19px; height: 19px; fill: currentColor; }
+.metro-appbar .appbar-btn[aria-pressed="true"] {
+  background: color-mix(in srgb, var(--app-color) 45%, transparent); color: #fff;
+}
+.metro-appbar .appbar-drawer {
+  border-top: 1px solid var(--metro-line-soft); padding: 6px 0; background: var(--metro-panel-bg);
+}
+.metro-appbar .appbar-menu-item {
+  display: flex; align-items: center; gap: 12px; width: 100%; border: 0; border-radius: 0;
+  background: transparent; color: inherit; text-decoration: none;
+  padding: 11px 18px; font-size: 14px; text-align: left; cursor: pointer;
+}
+.metro-appbar .appbar-menu-item:hover { background: var(--metro-tint-hover); }
+
+/* ── Form Factor Overrides (Always Last to Prevent Cascade Bugs) ────────── */
+:root[data-form="foldable"] .metro-grid-4 { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+:root[data-form="foldable"] .metro-grid-3 { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+:root[data-form="foldable"] .metro-split {
+  grid-template-columns: minmax(220px, 39%) minmax(0, 1fr); gap: 12px;
+}
+:root[data-form="foldable"] .metro-blade-panel { width: min(680px, 100%); }
+
+:root[data-form="handset"] .metro-grid-2,
+:root[data-form="handset"] .metro-grid-3,
+:root[data-form="handset"] .metro-grid-4 { grid-template-columns: minmax(0, 1fr); }
+:root[data-form="handset"] .metro-kpi-strip { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+:root[data-form="handset"] .metro-kpi { min-height: 92px; padding: 10px 12px; }
+:root[data-form="handset"] .metro-kpi strong { font-size: clamp(22px, 6.2vw, 32px); }
+:root[data-form="handset"] .metro-split { grid-template-columns: minmax(0, 1fr); }
+:root[data-form="handset"] .metro-split.has-detail > :first-child { display: none; }
+:root[data-form="handset"] .metro-split:not(.has-detail) > :nth-child(2) { display: none; }
+:root[data-form="handset"] .metro-split.has-detail .metro-split-back { display: inline-flex; }
+:root[data-form="handset"] .metro-blade-panel { width: 100%; border-left: 0; padding: 12px var(--metro-edge) 40px; }
+:root[data-form="handset"] .metro-zoom-grid { gap: 5px; }
+:root[data-form="handset"] .zoom-tile { min-height: 60px; padding: 8px 9px; }
+:root[data-form="handset"] .zoom-tile strong { font-size: 20px; }
+:root[data-form="handset"] .desktop-table-only { display: none; }
+:root:not([data-form="handset"]) .handset-cards-only { display: none; }
+
+/* ── Desktop Auto-Hiding Right-Flush Overlay Scrollbars ─────────────────── */
+/* Touch devices keep native OS indicators. Desktop mouse gets a 5px neutral
+ * thumb flush against the right edge: hidden while idle, revealed on scroll
+ * or when the pointer enters the rightmost 20px hit zone. */
+.metro-has-scrollbar { scrollbar-width: none; }
+.metro-has-scrollbar::-webkit-scrollbar { display: none; }
+
+.metro-page-scrollbar {
+  appearance: none; -webkit-appearance: none;
+  writing-mode: vertical-lr; direction: ltr;
+  position: fixed; z-index: 55; inset: 0 0 auto auto;
+  width: 20px; height: 100%;
+  margin: 0; padding: 0 0 0 15px; border: 0; border-radius: 0;
+  background: transparent; color: var(--metro-scroll-thumb);
+  opacity: 0; transition: opacity 240ms ease-out;
+  cursor: default;
+}
+.metro-page-scrollbar:is(.scrolling, :hover, :active, :focus-visible) {
+  opacity: 1; transition-duration: 90ms;
+}
+.metro-page-scrollbar:focus-visible { outline: 1px solid currentColor; outline-offset: -2px; }
+.metro-page-scrollbar::-moz-range-track,
+.metro-page-scrollbar::-moz-range-progress { background: transparent; border: 0; }
+.metro-page-scrollbar::-moz-range-thumb {
+  width: 5px; height: var(--thumb-height, 48px); border: 0; border-radius: 3px;
+  background: currentColor;
+}
+.metro-page-scrollbar::-webkit-slider-runnable-track {
+  width: 5px; height: 100%; background: transparent;
+}
+.metro-page-scrollbar::-webkit-slider-thumb {
+  -webkit-appearance: none; appearance: none;
+  width: 5px; height: var(--thumb-height, 48px); border-radius: 3px;
+  background: currentColor;
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .metro-page :where(main, section, aside, div, pre, ul, ol) {
+    scrollbar-width: thin;
+    scrollbar-color: var(--metro-scroll-thumb-soft) transparent;
+  }
+  .metro-page :where(main, section, aside, div, pre, ul, ol)::-webkit-scrollbar {
+    width: 5px; height: 5px; background: transparent;
+  }
+  .metro-page :where(main, section, aside, div, pre, ul, ol)::-webkit-scrollbar-track {
+    background: transparent;
+  }
+  .metro-page :where(main, section, aside, div, pre, ul, ol)::-webkit-scrollbar-thumb {
+    background: var(--metro-scroll-thumb-soft); border-radius: 3px;
+  }
+  .metro-scroll-managed .metro-page :where(main, section, aside, div, pre, ul, ol) {
+    scrollbar-color: transparent transparent;
+  }
+  .metro-scroll-managed .metro-page :where(main, section, aside, div, pre, ul, ol)::-webkit-scrollbar-thumb {
+    background: transparent;
+  }
+  .metro-scroll-managed .metro-page :is(.metro-scroll-visible, .metro-scroll-edge) {
+    scrollbar-color: var(--metro-scroll-thumb-soft) transparent;
+  }
+  .metro-scroll-managed .metro-page :is(.metro-scroll-visible, .metro-scroll-edge)::-webkit-scrollbar-thumb {
+    background: var(--metro-scroll-thumb-soft);
+  }
+  .metro-scroll-managed .metro-page :is(.metro-scroll-visible, .metro-scroll-edge)::-webkit-scrollbar-thumb:hover {
+    background: var(--metro-scroll-thumb);
+  }
+}
+
+/* ── Reduced / Paused Motion Guard ──────────────────────────────────────── */
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after {
+    animation-duration: 0.001ms !important;
+    transition-duration: 0.001ms !important;
+  }
+}
+:root[data-motion="paused"] .live-pulse { animation: none !important; }
+
+:root { --pad:clamp(16px,3vw,52px); --plane:var(--metro-bg); --side:color-mix(in srgb,var(--metro-html-bg) 80%,transparent); --dim:var(--metro-muted); --hi:var(--metro-accent); --soft:var(--metro-line-soft) }
+:root[data-theme=light] { --plane:white; --side:var(--metro-html-bg) }
+body.metro-page { height:100dvh; display:grid; grid-template-columns:clamp(306px,24vw,364px) minmax(0,1fr); overflow:hidden; font-variant-numeric:tabular-nums }
+a,button,select,textarea,input { color:inherit; font:inherit; border:none; padding:0; background:none; text-decoration:none; min-width:0 }
+a,button,summary,select { cursor:pointer }
+select option { background:var(--metro-select-bg) }
+button:hover,summary:hover,a:hover { color:var(--hi) }
+h1,h2,h3,p,ul { margin:0 }
+svg { width:19px; height:19px; fill:none; stroke:currentColor; stroke-width:1.5; flex:none }
+.row, .spread { display:flex; align-items:center; gap:10px }
+.spread { justify-content:space-between }
+small,.muted,time { color:var(--dim); font-size:13px; font-weight:400 }
+time { font-size:12px }
+#rail { display:flex; flex-direction:column; min-height:0; background:var(--side); z-index:3 }
+.brand { margin:22px 22px 16px; color:var(--metro-ink) }
+.brand b { font:300 29px/1 var(--metro-font-display); letter-spacing:-.04em }
+.brand small { font-size:11px; align-self:end; padding-bottom:2px }
+#theme { color:var(--dim); font-size:13px }
+nav { padding:0 22px; display:flex; justify-content:space-between; gap:8px }
+nav a { font:300 21px/1.5 var(--metro-font-display); color:var(--dim); padding:5px 0; border-bottom:3px solid transparent }
+nav a[aria-current] { color:var(--metro-ink); border-color:var(--hi) }
+#items { flex:1; min-height:0; overflow:auto; padding:12px 0 20px }
+.search { margin:3px 22px 4px; padding:9px 0; color:var(--dim); font-size:13px; border-bottom:1px solid var(--metro-line) }
+.search input { flex:1 }
+.search input::placeholder,textarea::placeholder { color:var(--dim); opacity:.88 }
+.search svg { width:16px }
+.group { padding:20px 22px 6px; color:var(--dim); font-size:13px }
+.item { display:block; padding:10px 22px; border-left:3px solid transparent; padding-left:19px; line-height:1.5 }
+.item:hover { background:var(--metro-tint-hover); color:inherit }
+.item[aria-current] { background:var(--metro-accent-soft); border-color:var(--hi) }
+.item strong { font-weight:400; white-space:nowrap; overflow:hidden; text-overflow:ellipsis }
+.item.unread strong { font-weight:650 }
+.item small { margin-top:4px; font-size:12px }
+.ok { color:var(--metro-ok) }
+.warn { color:var(--metro-warn) }
+.live { color:var(--hi) }
+#foot { border-top:1px solid var(--soft); padding:16px 22px; font-size:13px }
+.meter { height:4px; background:var(--metro-line-soft); margin-top:9px }
+.meter i { display:block; height:100%; background:currentColor }
+main { min-width:0; min-height:0; display:flex; flex-direction:column; background:var(--plane) }
+header { padding:0 var(--pad); height:62px; flex:none; font-size:14px; color:var(--dim) }
+header .row { min-width:0 }
+#context { overflow:hidden; text-overflow:ellipsis; white-space:nowrap }
+#extra { flex:none; font-size:13px; gap:20px }
+#menu,#veil { display:none }
+#read { min-height:0; flex:1; overflow:auto; padding:0 var(--pad) }
+article,#writer { width:min(100%,808px); margin:auto; line-height:1.75; overflow-wrap:anywhere }
+article { padding:clamp(8px, 3vh, 36px) 0 24px }
+h1 { font-size:clamp(30px,3vw,46px); line-height:1.25; letter-spacing:-.035em; margin:6px 0 28px }
+h2 { font-size:22px; margin:32px 0 10px }
+h3 { font-size:17px; font-weight:600; margin:20px 0 6px }
+p+p, p+ul { margin-top:10px }
+ul { padding-left:22px }
+.bubble { background:var(--metro-accent-soft); width:fit-content; max-width:87%; padding:10px 16px; margin:0 0 22px auto; font-size:15px }
+.answer { font-size:16px }
+.answer + .bubble { margin-top:30px }
+details { font-size:14px; margin:16px 0; color:var(--dim) }
+summary { width:fit-content; color:var(--dim); font-size:14px }
+details[open] summary { margin-bottom:8px }
+.steps { padding:6px 16px; border-left:2px solid var(--metro-line) }
+.steps div { padding:4px 0 }
+.stats { display:flex; gap:clamp(12px,5vw,76px); flex-wrap:wrap; margin:27px 0 35px }
+.stats span { font-size:13px; color:var(--dim) }
+.stats b { display:block; font:300 clamp(26px,3vw,40px)/1.45 var(--metro-font-display); letter-spacing:-.025em }
+.line { gap:20px; border-bottom:1px solid var(--soft); padding:12px 0 }
+.line span:last-child { text-align:right }
+.line small { display:block }
+#editor { padding:8px var(--pad) 20px }
+#writer { background:color-mix(in srgb,var(--metro-surface-2) 66%, var(--plane)); border-top:3px solid var(--metro-line) }
+#writer.busy,#writer:focus-within { border-color:var(--hi) }
+#writer textarea { display:block; width:100%; padding:14px 18px 6px; outline:none; resize:none; font-size:16px; line-height:1.55 }
+#writer .spread { font-size:13px; color:var(--dim); padding:6px 16px 12px; gap:8px; flex-wrap:wrap }
+#writer small { font-size:12px }
+#drawer { width:min(360px,90vw); max-height:100dvh; background:var(--metro-panel-bg); color:inherit; margin:0 0 0 auto; height:100dvh; padding:28px; border:0; overflow:auto }
+#drawer::backdrop { background:rgb(5 3 20 / .32) }
+#drawer h2 { margin:0 }
+#drawer h3 { margin:32px 0 10px }
+#drawer button { font-size:22px }
+#drawer .line { font-size:14px }
+#drawer small { display:block; margin:10px 0 }
+@media(max-width:850px){
+ body.metro-page { grid-template-columns:minmax(0,1fr) }
+ #rail { display:none; position:fixed; inset:0 auto 0 0; width:min(334px,90vw); background:var(--metro-html-bg) }
+ body.open #rail,body.open #veil { display:flex }
+ #veil { position:fixed; inset:0; background:var(--metro-overlay-bg); z-index:2 }
+ #menu { display:flex; align-items:center; width:34px; height:44px; flex:none }
+ header { height:54px }
+ .stats { gap:25px }
+ #editor { padding-bottom:max(12px,env(safe-area-inset-bottom)) }
+ .brand { margin-top:16px }
+}
+@media(max-width:520px){
+ .line { font-size:14px; gap:12px }
+ .bubble { max-width:95% }
+ #extra { gap:10px }
+ header .row { gap:4px }
+ .answer { font-size:15px }
+ #writer .spread { padding-inline:12px }
+ h2 { font-size:20px }
+}
+@media(forced-colors:active){ [aria-current] { outline:2px solid Highlight; outline-offset:-2px } }
+/* Reading palettes */
+:root:is([data-theme=mist],[data-theme=pulp],[data-theme=split]){
+ color-scheme:light; --metro-html-bg:#ede9f4; --metro-bg:#fcfbff; --plane:var(--metro-bg); --side:linear-gradient(158deg,#e6e0f6,#eee9f4 64%,#f2e6ec);
+ --metro-ink:#262139; --metro-line:#b7adc9; --metro-line-soft:#4522751e; --metro-muted:#625970;
+ --metro-accent:#6034a4; --metro-accent-soft:#ebe4f7; --metro-surface-2:#eee9f7;
+ --metro-panel-bg:#f5f1fc; --metro-select-bg:var(--metro-panel-bg); --metro-overlay-bg:#22163860;
+ --metro-tint-hover:#4b2c780d; --metro-tint-active:#522b7b22; --metro-ok:#006a59; --metro-warn:#95430c;
+ --metro-scroll-thumb:#61547d88; --metro-scroll-thumb-soft:#554c6c66; --selected:#623aa0; --on-select:#fff;
+ --badge-bg:#eadfd2; --tag:#865214
+}
+:root[data-theme=pulp]{
+ --metro-html-bg:#f4ede0;--metro-bg:#fcfaf4;--side:linear-gradient(145deg,#ede5cf,#f1ecdf);--metro-ink:#30291f;
+ --metro-muted:#6e5e50;--metro-accent:#92411f;--metro-accent-soft:#f5e5d7;--metro-surface-2:#eee6d6;
+ --metro-panel-bg:#faf5e8;--metro-line:#c9b89e;--metro-line-soft:#76502226;--selected:#974421;--metro-warn:#974421
+}
+:root[data-theme=split]{
+ --metro-bg:#fcfaf7;--side:linear-gradient(158deg,#201a35,#312243 65%,#41253f);
+ --metro-ink:#2c2636;--metro-muted:#65596e;--metro-accent:#683d97;--metro-surface-2:#f0eaf3;
+ --metro-accent-soft:#eee7f4;--metro-panel-bg:#faf7ff
+}
+:root[data-theme=split] #rail{
+ --metro-ink:#fbf6ff;--dim:#cfc2df;--hi:#ddc4ff;--metro-ok:#a2ebda;--metro-warn:#ffc791;--selected:#604185;
+ --metro-tint-hover:#ffffff12;--soft:#ffffff22;--metro-line:#73618b;--metro-panel-bg:#382b4e;color:var(--metro-ink)
+}
+:root:is([data-theme=light],[data-theme=twilight]){--selected:var(--metro-accent-soft);--on-select:var(--metro-ink)}
+body.metro-page{grid-template-columns:clamp(276px,22vw,316px) minmax(0,1fr)}
+#rail{position:relative;min-width:0}
+.brand{height:62px;flex:none;margin:0;padding:0 18px 0 22px}
+.brand b{font-size:27px;letter-spacing:-.035em;color:var(--hi)}
+#hub{gap:4px;min-height:40px}
+#hub svg{width:15px;color:var(--hi)}
+#find{height:40px;width:30px;display:grid;place-items:center}
+#new{font-size:14px}
+#nav{position:absolute;top:54px;left:12px;width:calc(100% - 24px);padding:9px 0 12px;display:block;z-index:4;background:var(--metro-panel-bg);border-top:3px solid var(--hi);outline:1px solid var(--soft)}
+#nav a,#nav button{display:block;text-align:left;font:400 15px/1.6 var(--metro-font-body);color:inherit;border:none;width:100%;padding:8px 18px}
+#nav a:hover,#nav button:hover{background:var(--metro-tint-hover);color:var(--hi)}
+#nav a[aria-current]{color:var(--hi);font-weight:600}
+#nav small{padding:8px 18px 0;display:block;color:var(--dim);font-size:12px}
+#items{padding-top:0}
+#foot{height:52px;padding:0 20px;flex:none;font-size:14px}
+#counts{font-size:12px;display:flex;gap:11px;color:var(--dim)}
+.group{font-size:13px;letter-spacing:.015em;padding:22px 19px 7px;font-weight:550;display:flex;width:100%;align-items:center;gap:6px}
+.group:first-child{padding-top:12px}
+.group svg{width:13px;height:13px}
+.group[aria-expanded=false] svg{transform:rotate(-90deg)}
+.item{padding:10px 19px 10px 20px;border:none}
+.item[aria-current]{background:var(--selected); color:var(--on-select)}
+.item[aria-current] :is(strong,small,.warn,.muted,.ok,.live){color:inherit}
+.thread{display:flex;align-items:center;justify-content:space-between;gap:8px;font-size:14.5px;min-height:41px;padding:9px 19px 9px 23px}
+.thread small{flex:none;margin:0;font-size:12px}
+.thread .live{font-weight:500}
+.thread[aria-current]{border-left:3px solid var(--hi);padding-left:20px}
+#rail .search{margin:0 20px 10px;font-size:15px}
+.search button{font-size:19px}
+#writer{background:color-mix(in srgb,var(--metro-surface-2) 70%,var(--plane))}
+#writer button{text-align:left}
+#writer.busy{border-color:var(--hi)}
+#account{min-height:26px}
+.controls{flex-shrink:0;gap:21px}
+#theme{max-width:132px}
+#read article,.answer{line-height:1.83}
+.answer h3{font-size:19px;font-weight:550;line-height:1.6}
+.bubble{border-left:3px solid var(--hi);margin:0 0 26px auto;padding:11px 17px}
+.answer + .bubble{margin-top:34px}
+details{margin:19px 0}
+#read .stats b{font-size:32px}
+#read h2{font-size:23px}
+#drawer{width:min(394px,96vw)}
+#drawer a,article a.line{min-height:44px}
+#drawer .meter{margin:9px 0}
+#drawer small{line-height:1.6}
+a.line span{min-width:0}
+a.line small:last-child{flex:none}
+a.line .preview{font-size:13px;margin-top:5px;line-height:1.65;max-width:54ch}
+.callout{padding:13px 16px;border-left:3px solid var(--metro-warn);background:color-mix(in srgb,var(--metro-warn) 8%,var(--plane));margin-top:20px}
+.callout button{font-size:14px;color:var(--hi);font-weight:550}
+#jumpBack{color:var(--hi);font-size:13px}
+#account:hover,#jumpBack:hover{text-decoration:underline}
+@media(max-width:850px){
+ body.metro-page{grid-template-columns:minmax(0,1fr)}
+ #rail{position:fixed;background:var(--side)}
+ .thread{min-height:46px}
+ #nav{top:54px}
+}
+@media(max-width:540px){
+ .controls{gap:10px}
+ #theme{max-width:92px;font-size:12px}
+ header{font-size:13px}
+ #writer small{font-size:11px}
+ #account{font-size:12px}
+ #drawer{padding:22px}
+ #read article{padding-top:16px}
+ #read .stats b{font-size:26px}
+ #read h2{font-size:20px}
+}
+</style>
+<script>'use strict';
+
+// Framework-agnostic Metro UI runtime:
+// - 3-form-factor viewport model (handset | foldable | desktop) + ?layout= preview
+// - Multi-theme preset switcher (twilight | obsidian | cobalt | light) + ?theme= preview
+// - Authentic Metro curves, motion pause sync, 3D Press Tilt, Mouse Reveal
+// - Feather Cascade, Continuum FLIP, Count-Up, Pivot Parallax Swipe, Semantic Zoom,
+//   WP Bottom AppBar, and organic Live Tile scheduler.
+const MetroMotion = (() => {
+  const EASE_OUT = 'cubic-bezier(0.1, 0.9, 0.2, 1)';
+  const EASE_IN = 'cubic-bezier(0.7, 0, 1, 0.5)';
+  const EASE_PIVOT = 'cubic-bezier(0.16, 0.92, 0.24, 1)';
+  const THEMES = ['mist','pulp','split','light','twilight'];
+  const MOTION_KEY = 'metro-ui-motion';
+  const THEME_KEY = 'mira-study2-theme';
+
+  const reduced = matchMedia('(prefers-reduced-motion: reduce)');
+  const coarse = matchMedia('(pointer: coarse)');
+  const noHover = matchMedia('(hover: none)');
+  const forcedColors = matchMedia('(forced-colors: active)');
+
+  function easeOut(t) {
+    const x = Math.min(1, Math.max(0, t));
+    return 1 - (1 - x) ** 4;
+  }
+  function easeIn(t) {
+    const x = Math.min(1, Math.max(0, t));
+    return x ** 3;
+  }
+
+  // ── Theme Preset State ───────────────────────────────────────────────────
+  let theme = 'mist';
+  try {
+    const fromUrl = new URLSearchParams(location.search).get('theme');
+    const saved = localStorage.getItem(THEME_KEY);
+    if (fromUrl && THEMES.includes(fromUrl)) theme = fromUrl;
+    else if (saved && THEMES.includes(saved)) theme = saved;
+  } catch {}
+
+  function applyThemeAttr() {
+    document.documentElement.dataset.theme = theme;
+  }
+  applyThemeAttr();
+
+  function getTheme() { return theme; }
+  function setTheme(next) {
+    if (!THEMES.includes(next)) return theme;
+    theme = next;
+    try { localStorage.setItem(THEME_KEY, theme); } catch {}
+    applyThemeAttr();
+    window.dispatchEvent(new CustomEvent('metro:themechange', { detail: { theme } }));
+    return theme;
+  }
+
+  // ── Motion Pause State ───────────────────────────────────────────────────
+  let paused = reduced.matches;
+  try {
+    const saved = localStorage.getItem(MOTION_KEY);
+    if (saved !== null) paused = saved === 'paused';
+  } catch {}
+
+  function applyMotionAttr() {
+    document.documentElement.dataset.motion = (paused || reduced.matches) ? 'paused' : 'running';
+  }
+  applyMotionAttr();
+
+  function isPaused() { return paused || reduced.matches; }
+  function setPaused(next) {
+    paused = Boolean(next);
+    try { localStorage.setItem(MOTION_KEY, paused ? 'paused' : 'running'); } catch {}
+    applyMotionAttr();
+    window.dispatchEvent(new CustomEvent('metro:motionchange', { detail: { paused: isPaused() } }));
+    return isPaused();
+  }
+  reduced.addEventListener('change', e => {
+    paused = e.matches;
+    applyMotionAttr();
+    window.dispatchEvent(new CustomEvent('metro:motionchange', { detail: { paused: isPaused() } }));
+  });
+  window.addEventListener('storage', e => {
+    if (e.key === MOTION_KEY) {
+      paused = e.newValue === 'paused';
+      applyMotionAttr();
+      window.dispatchEvent(new CustomEvent('metro:motionchange', { detail: { paused: isPaused() } }));
+    } else if (e.key === THEME_KEY && e.newValue && THEMES.includes(e.newValue)) {
+      theme = e.newValue;
+      applyThemeAttr();
+      window.dispatchEvent(new CustomEvent('metro:themechange', { detail: { theme } }));
+    }
+  });
+
+  // ── Three-Form-Factor Viewport Model: handset | foldable | desktop ───────
+  function explicitLayout() {
+    const raw = new URLSearchParams(location.search).get('layout');
+    if (raw === 'phone' || raw === 'handset') return 'handset';
+    if (raw === 'foldable' || raw === 'square') return 'foldable';
+    if (raw === 'desktop' || raw === 'wide') return 'desktop';
+    return null;
+  }
+
+  const formState = { form: 'desktop', square: false, wide: false, touch: false, width: 0, height: 0 };
+
+  function updateForm(emit = true) {
+    const w = window.innerWidth;
+    const h = Math.max(1, window.innerHeight);
+    const forced = explicitLayout();
+    const form = forced || (w < 600 ? 'handset' : w < 1120 ? 'foldable' : 'desktop');
+    const ratio = w / h;
+    const square = form === 'foldable' && (forced === 'foldable' || (ratio >= 0.72 && ratio <= 1.38));
+    const wide = form === 'desktop' && w >= 1560;
+    const touch = coarse.matches || noHover.matches || forced === 'handset' || forced === 'foldable';
+
+    const changed = formState.form !== form || formState.square !== square ||
+      formState.wide !== wide || formState.touch !== touch;
+
+    Object.assign(formState, { form, square, wide, touch, width: w, height: h });
+
+    const root = document.documentElement;
+    root.dataset.form = form;
+    root.dataset.square = square ? 'true' : 'false';
+    root.dataset.wide = wide ? 'true' : 'false';
+    root.dataset.touch = touch ? 'true' : 'false';
+    root.classList.toggle('touch-ui', touch || form !== 'desktop');
+
+    if (emit && changed) {
+      window.dispatchEvent(new CustomEvent('metro:formchange', { detail: { ...formState } }));
+    }
+    return { ...formState };
+  }
+  updateForm(false);
+  window.addEventListener('resize', () => updateForm(true));
+  coarse.addEventListener('change', () => updateForm(true));
+  noHover.addEventListener('change', () => updateForm(true));
+
+  // ── WP7/8 3D Press Tilt ──────────────────────────────────────────────────
+  const TILT_SELECTOR = [
+    '.metro-tile', '.metro-tilt', '.metro-kpi', '.zoom-tile',
+    '.metro-list-item.clickable', '.metro-chip-btn'
+  ].join(',');
+  let tiltedEl = null;
+
+  function releaseTilt(el = tiltedEl) {
+    if (!el) return;
+    if (el === tiltedEl) tiltedEl = null;
+    if (!el.isConnected) return;
+    el.classList.remove('metro-tilting');
+    el.style.transition = `transform 220ms ${EASE_OUT}`;
+    el.style.transform = '';
+    const cleanup = () => {
+      if (el.classList.contains('metro-tilting')) return;
+      el.style.removeProperty('transition');
+      el.style.removeProperty('transform');
+      el.style.removeProperty('transform-origin');
+    };
+    el.addEventListener('transitionend', cleanup, { once: true });
+    setTimeout(cleanup, 260);
+  }
+
+  document.addEventListener('pointerdown', e => {
+    if (isPaused() || !e.isPrimary || (e.pointerType === 'mouse' && e.button !== 0)) return;
+    if (e.target.closest('input, select, textarea, canvas, [data-no-tilt]')) return;
+    const el = e.target.closest(TILT_SELECTOR);
+    if (!el || el.matches(':disabled, [aria-disabled="true"]')) return;
+    if (tiltedEl && tiltedEl !== el) releaseTilt(tiltedEl);
+
+    const rect = el.getBoundingClientRect();
+    if (rect.width < 20 || rect.height < 20) return;
+    const nx = Math.max(-1, Math.min(1, ((e.clientX - rect.left) / rect.width - 0.5) * 2));
+    const ny = Math.max(-1, Math.min(1, ((e.clientY - rect.top) / rect.height - 0.5) * 2));
+    const dist = Math.hypot(nx, ny);
+    const maxDeg = Math.min(6, Math.max(1.6, 460 / Math.max(rect.width, rect.height, 90)));
+
+    tiltedEl = el;
+    el.classList.add('metro-tilting');
+    el.style.transformOrigin = '50% 50%';
+    el.style.transition = 'transform 75ms ease-out';
+    if (dist < 0.28) {
+      el.style.transform = 'perspective(700px) translateZ(-7px) scale(0.982)';
+    } else {
+      const rx = (-ny * maxDeg).toFixed(2);
+      const ry = (nx * maxDeg).toFixed(2);
+      el.style.transform = `perspective(700px) rotateX(${rx}deg) rotateY(${ry}deg) translateZ(-3px) scale(0.988)`;
+    }
+  }, { passive: true });
+
+  for (const ev of ['pointerup', 'pointercancel']) {
+    window.addEventListener(ev, () => releaseTilt(), { passive: true });
+  }
+  window.addEventListener('blur', () => releaseTilt());
+  document.addEventListener('pointerleave', () => releaseTilt());
+
+  // ── Desktop Mouse Reveal Highlight ───────────────────────────────────────
+  function attachReveal(surface, selector = '.metro-tile, .metro-reveal, .metro-kpi') {
+    if (!surface || surface._metroRevealAttached) return () => {};
+    surface._metroRevealAttached = true;
+    const reach = parseFloat(getComputedStyle(document.documentElement).getPropertyValue('--reveal-reach')) || 112;
+    let point = null, frame = 0;
+
+    function paint() {
+      frame = 0;
+      if (forcedColors.matches || !point) {
+        for (const el of surface.querySelectorAll('[data-reveal]')) el.removeAttribute('data-reveal');
+        return;
+      }
+      const hit = document.elementFromPoint(point.x, point.y);
+      if (!hit || !surface.contains(hit)) {
+        for (const el of surface.querySelectorAll('[data-reveal]')) el.removeAttribute('data-reveal');
+        return;
+      }
+      const nodes = [...surface.querySelectorAll(selector)];
+      const rects = nodes.map(n => n.getBoundingClientRect());
+      for (let i = 0; i < nodes.length; i++) {
+        const el = nodes[i], r = rects[i];
+        if (!r.width || !r.height) continue;
+        const x = point.x - r.left, y = point.y - r.top;
+        const dx = Math.max(0, -x, x - r.width), dy = Math.max(0, -y, y - r.height);
+        if (dx * dx + dy * dy >= reach * reach) {
+          if (el.hasAttribute('data-reveal')) el.removeAttribute('data-reveal');
+          continue;
+        }
+        el.style.setProperty('--light-x', x + 'px');
+        el.style.setProperty('--light-y', y + 'px');
+        el.dataset.reveal = el.contains(hit) ? 'face' : 'edge';
+      }
+    }
+    const schedule = () => { if (point && !frame) frame = requestAnimationFrame(paint); };
+    const clear = () => {
+      if (!point) return;
+      point = null;
+      cancelAnimationFrame(frame);
+      paint();
+    };
+    surface.addEventListener('pointermove', e => {
+      if (e.pointerType !== 'mouse') { clear(); return; }
+      point = { x: e.clientX, y: e.clientY };
+      schedule();
+    }, { passive: true });
+    surface.addEventListener('pointerdown', e => { if (e.pointerType !== 'mouse') clear(); }, { passive: true });
+    surface.addEventListener('pointerleave', clear);
+    surface.addEventListener('pointercancel', clear);
+    window.addEventListener('blur', clear);
+    window.addEventListener('resize', schedule);
+    document.addEventListener('scroll', schedule, { capture: true, passive: true });
+    return schedule;
+  }
+
+  // ── Win8 Feather Cascade Entrance ────────────────────────────────────────
+  function enterContent(elements, { dx = 26, dy = 0, duration = 280, stagger = 26, maxSteps = 10 } = {}) {
+    if (isPaused() || document.hidden) return;
+    const list = [...elements].filter(el => el instanceof Element && el.offsetParent !== null);
+    list.forEach((el, idx) => {
+      const step = Math.min(idx, maxSteps);
+      el.animate(
+        [
+          { transform: `translate3d(${dx}px, ${dy}px, 0)`, opacity: 0 },
+          { transform: 'translate3d(0, 0, 0)', opacity: 1 }
+        ],
+        { duration, delay: step * stagger, easing: EASE_OUT, fill: 'backwards' }
+      );
+    });
+  }
+
+  // ── Continuum Shared-Title Transition ────────────────────────────────────
+  function continuum(sourceEl, targetEl, { duration = 240 } = {}) {
+    if (isPaused() || document.hidden || !sourceEl || !targetEl) return;
+    const from = sourceEl.getBoundingClientRect();
+    const to = targetEl.getBoundingClientRect();
+    if (!from.width || !to.width) return;
+
+    const dx = from.left - to.left;
+    const dy = from.top - to.top;
+    const scale = Math.min(
+      Math.max(0.4, Math.min(1.6, from.width / to.width)),
+      Math.max(0.4, Math.min(1.6, from.height / to.height))
+    );
+    targetEl.animate(
+      [
+        { transformOrigin: 'top left', transform: `translate3d(${dx}px, ${dy}px, 0) scale(${scale})`, opacity: 0.65 },
+        { transformOrigin: 'top left', transform: 'translate3d(0, 0, 0) scale(1)', opacity: 1 }
+      ],
+      { duration, easing: EASE_OUT }
+    );
+  }
+
+  // ── Metric Count-Up (Quartic Ease-Out) ───────────────────────────────────
+  function countUp(el, target, format, { duration = 380 } = {}) {
+    if (!el || !Number.isFinite(target)) return;
+    if (isPaused() || document.hidden) {
+      el.textContent = format(target);
+      return;
+    }
+    const start = performance.now();
+    const from = target * 0.18;
+    function frame(now) {
+      const t = Math.min(1, (now - start) / duration);
+      const val = from + (target - from) * easeOut(t);
+      el.textContent = format(t >= 1 ? target : val);
+      if (t < 1 && el.isConnected) requestAnimationFrame(frame);
+    }
+    requestAnimationFrame(frame);
+  }
+
+  // ── Metro Pivot Engine (Big Light Headers + Parallax Swipe) ──────────────
+  function createPivot(rootOrOpts, opts = {}) {
+    let rootEl, onChange, initial, swipeTarget, swipeEnabled = true;
+    if (rootOrOpts && !(rootOrOpts instanceof Element) && typeof rootOrOpts === 'object') {
+      rootEl = rootOrOpts.navEl;
+      onChange = rootOrOpts.onChange;
+      initial = rootOrOpts.activeId ?? rootOrOpts.initial;
+      swipeTarget = rootOrOpts.contentEl ?? rootOrOpts.swipeTarget;
+      swipeEnabled = rootOrOpts.swipe !== false;
+      if (rootEl && Array.isArray(rootOrOpts.tabs)) {
+        const trackEl = document.createElement('div');
+        trackEl.className = 'pivot-track';
+        trackEl.setAttribute('role', 'tablist');
+        for (const t of rootOrOpts.tabs) {
+          const btn = document.createElement('button');
+          btn.type = 'button';
+          btn.className = 'pivot-tab';
+          btn.dataset.pivot = t.id;
+          btn.setAttribute('role', 'tab');
+          btn.setAttribute('aria-selected', String(t.id === initial));
+          btn.textContent = t.label;
+          if (t.count !== undefined && t.count !== null && t.count !== '') {
+            const cnt = document.createElement('span');
+            cnt.className = 'pivot-count';
+            cnt.textContent = String(t.count);
+            btn.append(cnt);
+          }
+          trackEl.append(btn);
+        }
+        rootEl.replaceChildren(trackEl);
+      }
+    } else {
+      rootEl = rootOrOpts;
+      onChange = opts.onChange;
+      initial = opts.initial;
+      swipeTarget = opts.swipeTarget;
+      swipeEnabled = opts.swipe !== false;
+    }
+    if (!rootEl) return null;
+
+    const track = rootEl.querySelector('.pivot-track') || rootEl;
+    const tabs = () => [...track.querySelectorAll('[data-pivot]')].filter(t => !t.hidden);
+    const panels = () => rootEl.id ? [...document.querySelectorAll(`[data-pivot-for="${CSS.escape(rootEl.id)}"]`)] : [];
+    let current = initial || tabs().find(t => t.getAttribute('aria-selected') === 'true')?.dataset.pivot || tabs()[0]?.dataset.pivot || '';
+
+    function apply(nextId, { animate = true, silent = false, direction = 0 } = {}) {
+      const list = tabs();
+      const targetTab = list.find(t => t.dataset.pivot === nextId);
+      if (!targetTab) return;
+      const prevIdx = list.findIndex(t => t.dataset.pivot === current);
+      const nextIdx = list.indexOf(targetTab);
+      const dir = direction || (prevIdx >= 0 && prevIdx !== nextIdx ? (nextIdx > prevIdx ? 1 : -1) : 1);
+      const changed = current !== nextId;
+      current = nextId;
+
+      list.forEach(t => {
+        const active = t.dataset.pivot === nextId;
+        t.setAttribute('aria-selected', String(active));
+        t.classList.toggle('active', active);
+        t.tabIndex = active ? 0 : -1;
+      });
+      targetTab.scrollIntoView({ behavior: isPaused() ? 'auto' : 'smooth', inline: 'nearest', block: 'nearest' });
+
+      if (changed && animate && !isPaused()) {
+        track.animate(
+          [{ transform: `translateX(${dir * 16}px)` }, { transform: 'translateX(0)' }],
+          { duration: 250, easing: EASE_PIVOT }
+        );
+      }
+
+      const panelList = panels();
+      if (panelList.length) {
+        panelList.forEach(p => {
+          const match = p.dataset.pivotPanel === nextId;
+          p.hidden = !match;
+          if (match && changed && animate && !isPaused()) {
+            p.animate(
+              [{ transform: `translate3d(${dir * 42}px, 0, 0)`, opacity: 0.25 }, { transform: 'translate3d(0, 0, 0)', opacity: 1 }],
+              { duration: 260, easing: EASE_PIVOT }
+            );
+          }
+        });
+      }
+
+      if (!silent && changed) onChange?.(nextId, { direction: dir, animate });
+    }
+
+    track.addEventListener('click', e => {
+      const tab = e.target.closest('[data-pivot]');
+      if (!tab || tab.disabled) return;
+      apply(tab.dataset.pivot, { animate: true });
+    });
+
+    track.addEventListener('keydown', e => {
+      if (!['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(e.key)) return;
+      const list = tabs();
+      const i = list.findIndex(t => t.dataset.pivot === current);
+      if (i < 0) return;
+      let next = i;
+      if (e.key === 'ArrowRight') next = (i + 1) % list.length;
+      else if (e.key === 'ArrowLeft') next = (i - 1 + list.length) % list.length;
+      else if (e.key === 'Home') next = 0;
+      else if (e.key === 'End') next = list.length - 1;
+      e.preventDefault();
+      list[next].focus();
+      apply(list[next].dataset.pivot, { animate: true, direction: e.key === 'ArrowLeft' ? -1 : 1 });
+    });
+
+    const host = swipeEnabled ? (swipeTarget || rootEl.parentElement) : null;
+    if (host) {
+      let swipe = null;
+      host.addEventListener('pointerdown', e => {
+        swipe = null;
+        if (e.pointerType !== 'touch' || !e.isPrimary || formState.form === 'desktop') return;
+        if (e.target.closest('input, select, textarea, canvas, [data-no-pivot-swipe], .metro-table-wrap')) return;
+        if (e.clientX < 20 || e.clientX > window.innerWidth - 20) return;
+        swipe = { id: e.pointerId, x: e.clientX, y: e.clientY };
+      }, { passive: true });
+      host.addEventListener('pointerup', e => {
+        if (!swipe || e.pointerId !== swipe.id) return;
+        const dx = e.clientX - swipe.x, dy = e.clientY - swipe.y;
+        swipe = null;
+        if (Math.abs(dx) < 58 || Math.abs(dx) < Math.abs(dy) * 1.9) return;
+        const list = tabs();
+        if (list.length < 2) return;
+        const i = list.findIndex(t => t.dataset.pivot === current);
+        const dir = dx < 0 ? 1 : -1;
+        apply(list[(i + dir + list.length) % list.length].dataset.pivot, { animate: true, direction: dir });
+      }, { passive: true });
+      host.addEventListener('pointercancel', () => { swipe = null; });
+    }
+
+    if (current) apply(current, { animate: false, silent: true });
+
+    return {
+      get value() { return current; },
+      set(id, o) { apply(id, o); },
+      refresh() { if (current) apply(current, { animate: false, silent: true }); }
+    };
+  }
+
+  // ── Semantic Zoom Overlay ────────────────────────────────────────────────
+  let activeZoom = null;
+
+  function closeSemanticZoom(restoreFocus = true) {
+    if (!activeZoom) return;
+    const { overlay, backdropTarget, opener, keyHandler } = activeZoom;
+    activeZoom = null;
+    document.removeEventListener('keydown', keyHandler, true);
+    const finish = () => {
+      overlay.remove();
+      if (backdropTarget) {
+        backdropTarget.style.removeProperty('transform');
+        backdropTarget.style.removeProperty('opacity');
+        backdropTarget.style.removeProperty('transition');
+        backdropTarget.inert = false;
+      }
+      if (restoreFocus && opener?.isConnected) opener.focus({ preventScroll: true });
+    };
+    if (isPaused()) { finish(); return; }
+    if (backdropTarget) {
+      backdropTarget.style.transition = `transform 200ms ${EASE_OUT}, opacity 200ms ${EASE_OUT}`;
+      backdropTarget.style.transform = 'scale(1)';
+      backdropTarget.style.opacity = '1';
+    }
+    const anim = overlay.animate(
+      [{ opacity: 1, transform: 'scale(1)' }, { opacity: 0, transform: 'scale(1.06)' }],
+      { duration: 170, easing: EASE_IN, fill: 'forwards' }
+    );
+    anim.finished.then(finish, finish);
+  }
+
+  function openSemanticZoom({ title = '快速跳转', items = [], activeId = '', columns = 4, onSelect, backdropTarget, opener } = {}) {
+    closeSemanticZoom(false);
+    const overlay = document.createElement('div');
+    overlay.className = 'metro-zoom-overlay';
+    overlay.setAttribute('role', 'dialog');
+    overlay.setAttribute('aria-modal', 'true');
+    overlay.setAttribute('aria-label', title);
+
+    const gridStyle = columns ? `--zoom-cols:${columns};` : '';
+    overlay.innerHTML = `<div class="metro-zoom-panel">
+      <header class="metro-zoom-head"><h2>${escapeText(title)}</h2><button type="button" class="metro-zoom-close" aria-label="关闭">×</button></header>
+      <div class="metro-zoom-grid" style="${gridStyle}">${items.map(item => `
+        <button type="button" class="zoom-tile${item.id === activeId ? ' current' : ''}${item.disabled ? ' empty' : ''}"
+          data-zoom-id="${escapeAttr(item.id)}"${item.disabled ? ' disabled' : ''}${item.color ? ` style="--zoom-tile:${escapeAttr(item.color)}"` : ''}>
+          <strong>${escapeText(item.label)}</strong>
+          ${item.sub ? `<small>${escapeText(item.sub)}</small>` : ''}
+          ${item.count !== undefined ? `<span class="zoom-count">${escapeText(String(item.count))}</span>` : ''}
+        </button>`).join('')}</div></div>`;
+
+    document.body.append(overlay);
+    if (backdropTarget) {
+      backdropTarget.inert = true;
+      if (!isPaused()) {
+        backdropTarget.style.transition = `transform 220ms ${EASE_OUT}, opacity 220ms ${EASE_OUT}`;
+        backdropTarget.style.transformOrigin = '50% 40vh';
+        backdropTarget.style.transform = 'scale(0.94)';
+        backdropTarget.style.opacity = '0.28';
+      }
+    }
+    if (!isPaused()) {
+      overlay.animate(
+        [{ opacity: 0, transform: 'scale(1.07)' }, { opacity: 1, transform: 'scale(1)' }],
+        { duration: 220, easing: EASE_OUT }
+      );
+    }
+
+    const keyHandler = e => {
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        e.stopImmediatePropagation();
+        closeSemanticZoom(true);
+      }
+    };
+    document.addEventListener('keydown', keyHandler, true);
+
+    overlay.addEventListener('click', e => {
+      if (e.target === overlay || e.target.closest('.metro-zoom-close')) {
+        closeSemanticZoom(true);
+        return;
+      }
+      const btn = e.target.closest('[data-zoom-id]');
+      if (!btn || btn.disabled) return;
+      const id = btn.dataset.zoomId;
+      closeSemanticZoom(false);
+      onSelect?.(id);
+    });
+
+    activeZoom = { overlay, backdropTarget, opener: opener || document.activeElement, keyHandler };
+    const focusTarget = overlay.querySelector('.zoom-tile.current:not(:disabled)') ||
+      overlay.querySelector('.zoom-tile:not(:disabled)') ||
+      overlay.querySelector('.metro-zoom-close');
+    focusTarget?.focus({ preventScroll: true });
+  }
+
+  // ── WP7/8 Bottom Application Bar ─────────────────────────────────────────
+  const MORE_SVG = '<svg aria-hidden="true" viewBox="0 0 24 24"><circle cx="5" cy="12" r="1.8"/><circle cx="12" cy="12" r="1.8"/><circle cx="19" cy="12" r="1.8"/></svg>';
+
+  function setAppBar(primary = [], overflow = []) {
+    let bar = document.getElementById('metro-appbar');
+    if (!primary.length && !overflow.length) {
+      bar?.remove();
+      document.body.classList.remove('has-metro-appbar');
+      return null;
+    }
+    if (!bar) {
+      bar = document.createElement('nav');
+      bar.id = 'metro-appbar';
+      bar.className = 'metro-appbar';
+      bar.setAttribute('aria-label', '快捷操作栏');
+      document.body.append(bar);
+    }
+    document.body.classList.add('has-metro-appbar');
+
+    const handlers = new Map();
+    let seq = 0;
+    const tag = list => list.map(item => {
+      const copy = { ...item, _idx: String(seq++) };
+      if (copy.onClick) handlers.set(copy._idx, copy.onClick);
+      return copy;
+    });
+    const renderBtn = (item, isOverflow) => {
+      const attrs = [
+        item.id ? `id="${escapeAttr(item.id)}"` : '',
+        item.pressed !== undefined ? `aria-pressed="${item.pressed}"` : '',
+        item.disabled ? 'disabled' : '',
+        item.title ? `title="${escapeAttr(item.title)}"` : '',
+        `aria-label="${escapeAttr(item.ariaLabel || item.label)}"`
+      ].filter(Boolean).join(' ');
+      const iconHtml = item.svg || '';
+      const cls = isOverflow ? 'appbar-menu-item' : 'appbar-btn';
+      if (item.href) {
+        return `<a class="${cls}" href="${escapeAttr(item.href)}"${item.external ? ' target="_blank" rel="noopener"' : ''} ${attrs}>${iconHtml}<span>${escapeText(item.label)}</span></a>`;
+      }
+      return `<button type="button" class="${cls}" data-appbar-idx="${escapeAttr(item._idx)}" ${attrs}>${iconHtml}<span>${escapeText(item.label)}</span></button>`;
+    };
+
+    const pItems = tag(primary);
+    const oItems = tag(overflow);
+    bar.innerHTML = `<div class="appbar-row">${pItems.map(i => renderBtn(i, false)).join('')}
+      ${oItems.length ? `<button type="button" class="appbar-more" aria-expanded="false" aria-label="更多操作">${MORE_SVG}</button>` : ''}
+      </div>${oItems.length ? `<div class="appbar-drawer" hidden>${oItems.map(i => renderBtn(i, true)).join('')}</div>` : ''}`;
+
+    const moreBtn = bar.querySelector('.appbar-more');
+    const drawer = bar.querySelector('.appbar-drawer');
+    const closeDrawer = () => {
+      if (!drawer || drawer.hidden) return;
+      drawer.hidden = true;
+      moreBtn?.setAttribute('aria-expanded', 'false');
+    };
+    if (moreBtn && drawer) {
+      moreBtn.onclick = () => {
+        const opening = drawer.hidden;
+        drawer.hidden = !opening;
+        moreBtn.setAttribute('aria-expanded', String(opening));
+        if (opening && !isPaused()) {
+          drawer.animate(
+            [{ transform: 'translateY(16px)', opacity: 0 }, { transform: 'translateY(0)', opacity: 1 }],
+            { duration: 200, easing: EASE_OUT }
+          );
+        }
+      };
+    }
+    bar.onclick = e => {
+      const btn = e.target.closest('[data-appbar-idx]');
+      if (!btn) return;
+      const fn = handlers.get(btn.dataset.appbarIdx);
+      if (btn.closest('.appbar-drawer')) closeDrawer();
+      fn?.(e, btn);
+    };
+    return { element: bar, closeDrawer };
+  }
+
+  // ── Organic Staggered Live Tile Scheduler ────────────────────────────────
+  function startLiveTiles(container, { minDelay = 4500, maxDelay = 8500 } = {}) {
+    const lastRotated = new WeakMap();
+    let timer = 0;
+
+    function tick() {
+      timer = 0;
+      if (!container.isConnected) return;
+      if (!isPaused() && !document.hidden) {
+        const tiles = [...container.querySelectorAll('.metro-live-tile')].filter(el => {
+          const faces = el.querySelectorAll('.faces > .face');
+          return faces.length > 1 && !el.matches(':hover, :focus-within') && el.offsetParent !== null;
+        });
+        if (tiles.length) {
+          tiles.sort((a, b) => (lastRotated.get(a) || 0) - (lastRotated.get(b) || 0));
+          const pool = tiles.slice(0, Math.min(3, tiles.length));
+          const pick = pool[Math.floor(Math.random() * pool.length)];
+          const faces = [...pick.querySelectorAll('.faces > .face')];
+          const curIdx = Math.max(0, faces.findIndex(f => !f.hidden));
+          const nextIdx = (curIdx + 1) % faces.length;
+          const mode = pick.dataset.liveMode === 'push' ? 'push' : 'flip';
+          const outCls = mode === 'push' ? 'out' : 'flip-out';
+          const inCls = mode === 'push' ? 'in' : 'flip-in';
+          const prev = faces[curIdx], next = faces[nextIdx];
+          prev.classList.remove('in', 'out', 'flip-in', 'flip-out');
+          next.classList.remove('in', 'out', 'flip-in', 'flip-out');
+          next.hidden = false;
+          prev.classList.add(outCls);
+          next.classList.add(inCls);
+          lastRotated.set(pick, Date.now());
+          setTimeout(() => {
+            prev.hidden = true;
+            prev.classList.remove(outCls);
+            next.classList.remove(inCls);
+          }, 560);
+        }
+      }
+      timer = setTimeout(tick, minDelay + Math.random() * (maxDelay - minDelay));
+    }
+
+    timer = setTimeout(tick, minDelay);
+    return () => clearTimeout(timer);
+  }
+
+  // ── Desktop Auto-Hiding Right-Flush Overlay Scrollbars ───────────────────
+  let scrollbarsAttached = false;
+
+  function attachScrollbars() {
+    if (scrollbarsAttached || !document.body) return;
+    scrollbarsAttached = true;
+
+    const root = document.documentElement;
+    const desktopMouse = matchMedia('(hover: hover) and (pointer: fine) and (forced-colors: none)');
+    root.classList.add('metro-scroll-managed');
+
+    // 1. Page-level right-flush 5px overlay thumb (20px right hit area)
+    let bar = null;
+    if (!document.body.hasAttribute('data-no-custom-scrollbar')) {
+      bar = document.getElementById('metro-page-scrollbar');
+      if (!bar) {
+        bar = document.createElement('input');
+        bar.type = 'range';
+        bar.id = 'metro-page-scrollbar';
+        bar.className = 'metro-page-scrollbar';
+        bar.min = '0';
+        bar.value = '0';
+        bar.tabIndex = -1;
+        bar.setAttribute('aria-label', '页面滚动位置');
+        document.body.append(bar);
+      }
+    }
+
+    function sizePageBar() {
+      if (!bar) return;
+      const enabled = desktopMouse.matches && formState.form === 'desktop';
+      root.classList.toggle('metro-has-scrollbar', enabled);
+      const height = root.clientHeight;
+      const content = root.scrollHeight;
+      bar.hidden = !enabled || content <= height + 1;
+      if (bar.hidden) return;
+      bar.max = String(content - height);
+      bar.value = String(window.scrollY);
+      bar.style.setProperty('--thumb-height', Math.max(28, (height * height) / content) + 'px');
+    }
+
+    if (bar) {
+      bar.addEventListener('input', () => window.scrollTo(0, bar.valueAsNumber));
+      new ResizeObserver(sizePageBar).observe(document.body);
+      window.addEventListener('resize', sizePageBar);
+      window.addEventListener('metro:formchange', sizePageBar);
+      desktopMouse.addEventListener('change', sizePageBar);
+      sizePageBar();
+    }
+
+    let pageIdle = 0;
+    const innerTimers = new WeakMap();
+    const revealInner = el => {
+      if (!(el instanceof Element) || el === root) return;
+      el.classList.add('metro-scroll-visible');
+      clearTimeout(innerTimers.get(el));
+      innerTimers.set(el, setTimeout(() => el.classList.remove('metro-scroll-visible'), 650));
+    };
+
+    document.addEventListener('scroll', e => {
+      if (e.target === document || e.target === root) {
+        if (!bar || bar.hidden) return;
+        bar.value = String(window.scrollY);
+        if (!pageIdle) bar.classList.add('scrolling');
+        clearTimeout(pageIdle);
+        pageIdle = setTimeout(() => {
+          bar.classList.remove('scrolling');
+          pageIdle = 0;
+        }, 550);
+      } else {
+        revealInner(e.target);
+      }
+    }, { capture: true, passive: true });
+
+    let edgeEl = null;
+    function setEdge(el) {
+      if (edgeEl === el) return;
+      edgeEl?.classList.remove('metro-scroll-edge');
+      edgeEl = el;
+      edgeEl?.classList.add('metro-scroll-edge');
+    }
+    document.addEventListener('pointerleave', () => setEdge(null));
+    document.addEventListener('pointermove', e => {
+      if (e.pointerType !== 'mouse') return;
+      let match = null;
+      for (let el = e.target; el && el !== document.body && el !== root; el = el.parentElement) {
+        const vScroll = el.scrollHeight > el.clientHeight + 1;
+        const hScroll = el.scrollWidth > el.clientWidth + 1;
+        if (!vScroll && !hScroll) continue;
+        const r = el.getBoundingClientRect();
+        if ((vScroll && r.right - e.clientX >= 0 && r.right - e.clientX <= 14) ||
+            (hScroll && r.bottom - e.clientY >= 0 && r.bottom - e.clientY <= 14)) {
+          match = el;
+          break;
+        }
+      }
+      setEdge(match);
+    }, { passive: true });
+  }
+
+  document.addEventListener('DOMContentLoaded', () => {
+    if (document.body?.classList.contains('metro-page')) attachScrollbars();
+  });
+
+  function escapeText(s) {
+    return String(s ?? '').replace(/[&<>]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;' }[c]));
+  }
+  function escapeAttr(s) {
+    return escapeText(s).replace(/"/g, '&quot;');
+  }
+
+  return {
+    EASE_OUT, EASE_IN, EASE_PIVOT, THEMES,
+    easeOut, easeIn,
+    getTheme, setTheme,
+    isPaused, setPaused,
+    get form() { return { ...formState }; },
+    updateForm,
+    attachReveal,
+    enterContent,
+    continuum,
+    countUp,
+    createPivot,
+    openSemanticZoom,
+    closeSemanticZoom,
+    setAppBar,
+    startLiveTiles,
+    attachScrollbars
+  };
+})();
+window.MetroMotion = MetroMotion;
+</script>
+<body class="metro-page">
+<button id="veil" aria-label="收起导航" tabindex="-1"></button>
+<aside id="rail" aria-label="Mira">
+  <div class="brand spread">
+    <button id="hub" class="row" aria-haspopup="true" aria-expanded="false" aria-controls="nav"><b>Mira</b><svg viewBox="0 0 20 20" aria-hidden="true"><path d="m5 8 5 5 5-5"/></svg></button>
+    <div class="row"><button id="find" aria-label="搜索对话" title="搜索对话 (Ctrl + K)" aria-keyshortcuts="Control+k Meta+k"><svg viewBox="0 0 20 20" aria-hidden="true"><circle cx="8" cy="8" r="6"/><path d="m12.5 12.5 6 6"/></svg></button><a href="#chat/8" id="new">＋ 新对话</a></div>
+  </div>
+  <nav id="nav" aria-label="Mira 菜单" hidden></nav>
+  <div id="items"></div>
+  <a href="#activity/0" id="foot" class="spread"><span>动态</span><span id="counts"></span></a>
+</aside>
+<main>
+  <header class="spread">
+    <div class="row"><button id="menu" aria-label="打开导航" aria-expanded="false" aria-controls="rail"><svg viewBox="0 0 20 20"><path d="M1 4h18M1 10h18M1 16h18"/></svg></button><span id="context"></span></div>
+    <div class="row controls">
+     <select id="theme" aria-label="试读配色" title="原型试读配色"><option value="mist">藤雾</option><option value="pulp">暖纸</option><option value="split">暮光＋纸白</option><option value="light">原浅色</option><option value="twilight">暮光</option></select>
+     <div id="extra" class="row"></div>
+    </div>
+  </header>
+  <div id="read"><article></article></div>
+  <section id="editor" hidden><div id="writer">
+    <textarea rows="2" id="draft" aria-label="草图输入框，仅本页临时保存"></textarea>
+    <div class="spread"><button id="account" title="查看设备与额度"></button><small>示例 · 不会发送</small></div>
+  </div></section>
+</main>
+<dialog id="drawer" aria-label="会话详情"></dialog>
+<script>const $=id=>document.getElementById(id);
+const nav=document.querySelector('nav'), paper=document.querySelector('article');
+const order={chat:'继续对话',activity:'动态',devices:'设备与账号',manage:'管理'};
+const threads=[
+ ['mira','定位构建变慢的原因','运行中','live','工作站','18.2k · $0.42','这周的构建时间翻倍了。先找出最慢的一步，别改配置。','我比对了最近两次构建。耗时主要增加在依赖安装这一步，编译和测试都只多了几秒。'],
+ ['mira','对话滚动位置恢复','未读','ok','笔记本','9.4k · $0.17','从文件预览回到原来的对话，能保留阅读位置吗？','可以。用正在阅读的消息和它离窗口顶部的距离做标记，返回时即使图片改变了页面高度，也能找到原来那一段。'],
+ ['mira','整理安装说明','运行中','live','工作站','6.7k · $0.12','安装文档应该先写哪部分？','先让读者选平台，再把安装、确认上线、更新分成三步。我正在核对各平台的安装命令。'],
+ ['atlas','检查数据导出','状态待确认','warn','实验机','12.3k · $0.31','导出上个月的观测记录。','最后收到的进度是 72%。实验机已离线，暂时无法判断导出有没有结束。'],
+ ['atlas','校对地名索引','等你回复','warn','笔记本','8.6k · $0.15','把同一个地点的不同写法标出来。','我已经按坐标把记录分组，正在逐组核对相似的地名。'],
+ ['atlas','地图配色与暗色模式','已完成','','工作站','4.5k · $0.08','深色地图上，怎么让路线一眼就能看清？','可以先降低地形和道路的对比度，再把主路线加粗一档，选中段加亮。'],
+ ['随手记','周末的骑行路线','昨天','','笔记本','2.1k · $0.05','周末想找一条平缓的路线。','沿河往返这段更合适，坡度小，途中也可以随时折返。'],
+ ['随手记','读书笔记归档','周三','','笔记本','3.1k · $0.06','帮我整理读书笔记的目录。','先按主题归类，书名作为二级目录。同一本书的摘录和批注放在一起。'],
+ ['新对话','未发送的草稿','草稿','','工作站','','','']
+];
+const devices=[
+ ['工作站','在线','ok','Linux','amd64','24 / 64 GB','42%','11%', ['文件','进程','交互式 Shell','Agent 运行环境']],
+ ['笔记本','在线','ok','macOS','arm64','13 / 24 GB','61%','9%', ['文件','进程','交互式 Shell','Agent 运行环境']],
+ ['移动设备','在线','ok','Android','arm64','6 / 12 GB','58%','8%', ['文件','进程','屏幕与输入']],
+ ['实验机','离线','','Linux','arm64','—','—','—', ['文件','进程','交互式 Shell']]
+];
+const accounts=[
+ ['主账号','Codex','工作站',68,42,'2 小时 18 分','周四 18:00'],
+ ['文档助手','Claude Code','笔记本',92,63,'4 小时 03 分','周三 09:00'],
+ ['备用账号','Codex','实验机',11,39,'34 分钟','周一 20:00'],
+ ['测试账号','Claude Code','工作站',54,71,'48 分钟','周六 20:00']
+];
+const tools=[
+ ['运行环境','工作站','默认运行节点','工作站','默认工作目录','~/work/mira','当前账号','Codex · 主账号'],
+ ['会话导入','桌面应用与命令行','扫描来源','笔记本','本地会话','42 条','继续运行的位置','工作站'],
+ ['定时任务','2 项已启用','整理构建记录','每天 02:00','生成周报','每周五 17:00','上次运行','成功'],
+ ['端口站点','1 个站点','项目手册','工作站','服务端口','8080','状态','在线'],
+ ['最近活动','设备与账号事件','20:11','工作站上线','19:43','管理员登录','18:35','实验机离线']
+];
+const positions={},drafts={},opened={},last={chat:0,devices:0,activity:0,manage:0};
+let key='',section='',index=0,search='';
+const line=(a,b)=>`<div class="line spread"><span class="muted">${a}</span><span>${b}</span></div>`;
+const group=name=>`<div class="group">${name}</div>`;
+const item=(id,title,label,cls='',tail='')=>`<a href="#${section}/${id}" class="item ${label==='未读'?'unread':''}" ${index===id?'aria-current="page"':''}><div class="spread"><strong>${title}</strong></div><small class="spread"><span class="${cls}">${label}</span>${tail}</small></a>`;
+const stat=(name,value,cls='')=>`<div><span>${name}</span><b class="${cls}">${value}</b></div>`;
+const collapsed=new Set();
+let finding=false;
+function filter(){
+ const q=search.toLowerCase().trim();
+ let prev='',html='';
+ threads.forEach(([project,name,state,cls,node,cost,prompt,answer],i)=>{
+  if((i===8 && index!==8 && !drafts['chat/8'])|| ![project,name,prompt,answer,node].join(' ').toLowerCase().includes(q))return;
+  if(project!==prev){
+    html+=`<button class="group" data-project="${project}" aria-expanded="${!!q || !collapsed.has(project)}"><svg viewBox="0 0 16 16"><path d="m2 5 6 6 6-6"/></svg>${project}</button>`;
+    prev=project;
+  }
+  if(!q && collapsed.has(project))return;
+  const badge=drafts['chat/'+i]&&!cls?'草稿':state==='状态待确认'?'状态未知':state==='已完成'?'':state;
+  html+=`<a class="item thread ${state==='未读'?'unread':''}" href="#chat/${i}" ${index===i?'aria-current="page"':''}><strong>${name}</strong><small class="${cls}">${badge}</small></a>`;
+ });
+ $('matches').innerHTML=html||group('没有匹配的对话');
+ $('matches').querySelectorAll('[data-project]').forEach(el=>el.onclick=()=>{
+   const p=el.dataset.project;
+   if(q){search="";$("query").value=""}
+   if(collapsed.has(p))collapsed.delete(p);else collapsed.add(p);
+   filter();
+   Array.from($('matches').querySelectorAll('[data-project]')).find(x=>x.dataset.project===p)?.focus({preventScroll:true});
+ });
+}
+function listing(){
+ $('items').innerHTML=`<div class="search row" ${finding?'':'hidden'}><input id="query" placeholder="搜索对话或运行设备" aria-label="搜索对话"><button id="cancel" aria-label="关闭搜索">×</button></div><div id="matches"></div>`;
+ $('query').value=search;
+ $('query').oninput=e=>{search=e.target.value;filter()};
+ $('cancel').onclick=()=>{finding=false;search='';listing();$('find').focus()};
+ filter();
+}
+function chat(){
+ collapsed.delete(threads[index][0]);
+ if(index===8 || (search && !threads[index].join(' ').toLowerCase().includes(search.toLowerCase().trim()))){search='';finding=false}
+ listing();
+ const [project,title,state,cls,node,cost,prompt,answer]=threads[index];
+ const acct=node==='笔记本'?1:node==='实验机'?2:0;
+ const acctName=accounts[acct][1]+' · '+accounts[acct][0];
+ $('account').onclick=()=>quotas(acct);
+ $('context').textContent=project+'　/　'+title;
+ $('extra').innerHTML=`<button id="details">详情</button>`;
+ $('details').onclick=()=>{
+  $('drawer').innerHTML=`<div class="spread"><h2>对话详情</h2><button aria-label="关闭">×</button></div><h3>${title}</h3><small>${project}</small>${line('状态',state)}${line('运行节点','<a href="#devices/'+devices.findIndex(d=>d[0]===node)+'">'+node+' ↗</a>')}${line('用量与估算费用',cost||'—')}<h3>本轮设置</h3>${line('账号',acctName)}${line('思考强度','高')}`;
+  $('drawer').querySelector('button').onclick=()=>$('drawer').close();
+  $('drawer').showModal();
+ };
+ paper.innerHTML=prompt?`<div class="bubble">${prompt}</div><div class="answer"><p>${answer}</p></div>`:`<h1>新对话</h1><p class="muted">工作站　/　~/work/mira</p>`;
+ if(index===0) paper.innerHTML+=`
+  <details id="steps"><summary>3 次工具调用　·　对比构建日志</summary><div class="steps">
+  <div class="spread">读取上周的构建日志<time>0.8 s</time></div><div class="spread">读取今天的构建日志<time>1.2 s</time></div><div class="spread">按阶段汇总耗时<time>0.3 s</time></div></div></details>
+  <div class="answer"><h3>依赖安装多用了 3 分 16 秒</h3><p>上周这一步只用了 24 秒，今天用了 3 分 40 秒。两次构建的依赖清单相同，但今天的日志里没有找到恢复缓存的记录。</p>
+  <p>我会继续检查缓存键和运行节点，确认是缓存过期，还是这次构建换了机器。</p></div>
+  <div class="bubble">优先查一下换机器的可能性。</div>
+  <div class="answer"><p>两次构建确实落在不同的节点上。上周的构建运行在工作站，这次在笔记本。两台机器上的依赖版本一致。</p>
+  <h3>接下来核对两件事</h3>
+  <p>先看两台机器算出的缓存键是否相同。只要键里包含了机器名称，即使依赖完全相同，新节点也会从头安装。可以直接比对日志中的键，无需再跑一次构建。</p>
+  <p>如果缓存键相同，再检查工作站有没有把缓存上传到共享存储。仅仅在旧节点上能命中缓存，还无法说明别的节点能读到它。</p>
+  <p>我会把这两项的证据放在一起，保留现有配置。</p></div>`;
+ if(index===4)paper.innerHTML+='<div class="callout"><p>有 12 组地名存在分歧。以本地词典还是地图标注为准？</p><button id="focusQuestion">写下回复 ↓</button></div>';
+ if($('focusQuestion'))$('focusQuestion').onclick=()=>$('draft').focus();
+ $('editor').hidden=false;
+ $('draft').value=drafts[key]||'';
+ $('draft').placeholder=index===4?'等你回复…':cls==='live'?'正在处理，随时补充要求…':cls==='warn'?'运行状态待确认，可先写草稿…':'写下你的想法…';
+ $('account').textContent=node+'　/　'+acctName+' · '+(acct===2?'离线快照 ':'' )+accounts[acct][3]+'% ▾';
+ $('writer').classList.toggle('busy',cls==='live');
+}
+function displayAccount(i){
+ const [name,engine,node,pct,week,reset,day]=accounts[i];
+ return `<details class="binding"><summary>${engine} · ${name}　<span class="${pct<15?'warn':'ok'}">${pct}%</span></summary>
+  ${node==='实验机'?'<small>设备离线，显示最后一次记录</small>':''}
+  ${line('5 小时剩余',pct+'%') }<div class="meter ${pct<15?'warn':'ok'}"><i style="width:${pct}%"></i></div>
+  ${line('本周剩余',week+'%')}<div class="meter ok"><i style="width:${week}%"></i></div>
+  ${node!=='实验机'?line('重置时间',reset+'后 / '+day):''}</details>`;
+}
+function quotas(selected=-1){
+ const order=devices.map((d,i)=>i);
+ if(selected>=0){
+   const id=devices.findIndex(d=>d[0]===accounts[selected][2]);
+   order.splice(order.indexOf(id),1);order.unshift(id);
+ }
+ $('drawer').innerHTML=`<div class="spread"><h2>账号额度</h2><button aria-label="关闭">×</button></div><small>按设备分组，显示 5 小时额度剩余比例</small>`+
+ order.map(id=>{
+   const [name,status]=devices[id];
+   const entries=accounts.map((acc,i)=>acc[2]===name?displayAccount(i).replace('<details ',i===selected?'<details open ':'<details '):'').join('');
+   return entries?`<h3><a href="#devices/${id}">${name}　<small style="display:inline">${status} ↗</small></a></h3>${entries}`:'';
+ }).join('');
+ $('drawer').querySelector('button').onclick=()=>$('drawer').close();
+ $('drawer').querySelectorAll('a').forEach(a=>a.onclick=()=>$('drawer').close());
+ $('drawer').showModal();$('drawer').scrollTop=0;
+}
+function showDevice(){
+ $('items').innerHTML=group('设备与账号')+devices.map(([name,status,cls,os,cpu],i)=>{
+  const n=accounts.filter(a=>a[2]===name).length;
+  return item(i,name,status,cls,os+(n?' · '+n+' 个账号':''));
+ }).join('')+'<button id="listQuotas" class="group">查看全部额度 ↗</button>';
+ $('listQuotas').onclick=()=>{toggleRail(false);quotas()};
+ const [name,status,cls,os,cpu,ram,disk,load,caps]=devices[index];
+ $('context').textContent='设备与账号';
+ const bindings=accounts.map((acc,i)=>acc[2]===name?displayAccount(i):'').join('');
+ paper.innerHTML=`<small class="${cls}">${status}　·　${os} / ${cpu}</small><h1>${name}</h1>
+ ${bindings?'<div class="spread"><h2>本机账号</h2><button class="muted" id="other">全部额度 ↗</button></div>'+bindings:''}
+ <h2>设备概况</h2><div class="stats">${stat('处理器',load)}${stat('内存',ram)}${stat('磁盘已用',disk)}</div>
+ <div class="muted">${caps.join('　·　')}</div>
+ <h2>相关对话</h2>${threads.map(([dir,title,state,color,node],i)=>node===name && i!==8?`<a href="#chat/${i}" class="line spread"><span>${title}<small>${dir}</small></span><small class="${color}">${state} ↗</small></a>`:'').join('')||'<p class="muted">这台设备没有运行对话。</p>'}`;
+ if($('other'))$('other').onclick=()=>quotas();
+}
+function activity(){
+ listing();
+ $('context').textContent='Mira　/　动态';
+ const entry=(i,txt)=>{
+  const [dir,title,state,cls,node]=threads[i];
+  return `<a class="line spread" href="#chat/${i}"><span>${title}<small class="preview">${dir} · ${node}　${txt}</small></span><small class="${cls}">${state} ↗</small></a>`;
+ };
+ paper.innerHTML=`<h1>动态</h1><h2>等你回复</h2>${entry(4,'12 组地名存在分歧，以本地词典还是地图标注为准？')}
+ <h2>未读结果</h2>${entry(1,'用消息和窗口顶部的距离即可恢复阅读位置。')}
+ <h2>状态待确认</h2>${entry(3,'设备离线，最后进度 72%。')}
+ <details><summary>2 个对话正在运行</summary>${entry(0,'正在核对共享缓存。')}${entry(2,'正在核对安装命令。')}</details>
+ <div class="line spread"><a href="#devices/0">设备与账号 ↗</a><button id="quotaSummary" class="muted">查看全部额度</button></div>`;
+ $('quotaSummary').onclick=()=>quotas();
+}
+function manage(){
+ $('items').innerHTML=group('运行与维护')+tools.map(([name,info],i)=>item(i,name,info)).join('');
+ const [name,info,...data]=tools[index];
+ $('context').textContent='管理';
+ paper.innerHTML=`<h1>${name}</h1>${line(data[0],data[1])}${line(data[2],data[3])}${line(data[4],data[5])}`;
+}
+function toggleRail(on){
+ document.body.classList.toggle('open',on);
+ $('menu').setAttribute('aria-expanded',String(on));
+ document.querySelector('main').inert=on && matchMedia('(max-width:850px)').matches;
+ if(on) $('hub').focus(); else menu(false);
+}
+function render(){
+ let [dest,n]=location.hash.slice(1).split('/');
+ if(!Object.hasOwn(order,dest)) dest='chat';
+ const size={chat:threads.length,devices:devices.length,activity:1,manage:tools.length}[dest];
+ n=Number(n);
+ if(!Number.isInteger(n)||n<0||n>=size)n=0;
+ if(key){
+   positions[key]=[$('read').scrollTop,$('items').scrollTop];
+   if(section==='chat'){
+     drafts[key]=$('draft').value;
+     opened[key]=$('steps')?.open;
+   }
+ }
+ if($('drawer').open)$('drawer').close();
+ toggleRail(false);
+ section=dest;index=last[section]=n;key=dest+'/'+n;
+ nav.innerHTML=Object.entries(order).map(([s,name])=>`<a href="#${s}/${last[s]}" ${section===s?'aria-current="page"':''}>${name}</a>`).join('');
+ $('editor').hidden=true;
+ $('extra').replaceChildren();
+ $('foot').hidden=section!=='chat';
+ $('counts').innerHTML='<span class="warn">1 待答</span><span class="ok">1 未读</span>2 运行';
+ nav.innerHTML += '<button id="allQuotas">全部额度</button><small>交互草图 · 示例数据</small>';
+ $('allQuotas').onclick=()=>{menu(false);toggleRail(false);quotas()};
+ if(section!=='chat') $('extra').innerHTML='<a id="jumpBack" href="#chat/'+last.chat+'">回到对话</a>';
+ ({chat,devices:showDevice,activity:activity,manage})[section]();
+ if($('steps'))$('steps').open=Boolean(opened[key]);
+ $('read').scrollTop=positions[key]?.[0]||0;
+ $('items').scrollTop=positions[key]?.[1]||0;
+ const row=$('items').querySelector('[aria-current]');
+ if(row && row.offsetHeight)row.scrollIntoView({block:'nearest'});
+ if(section==='chat' && index===8)$('draft').focus();
+}
+$('menu').onclick=()=>toggleRail(true);
+$('veil').onclick=()=>toggleRail(false);
+$('rail').onclick=e=>{
+ const link=e.target.closest('a');
+ if(link){
+   menu(false);
+   if(link.hash===location.hash || link.hash==='#'+key)toggleRail(false);
+ }
+};
+$('theme').value=MetroMotion.getTheme();
+$('theme').onchange=e=>MetroMotion.setTheme(e.target.value);
+function menu(on){
+ nav.hidden=!on;$('hub').setAttribute('aria-expanded',String(on));
+}
+$('hub').onclick=()=>menu(nav.hidden);
+document.addEventListener('click',e=>{if(!e.target.closest('#hub,#nav'))menu(false)});
+$('find').onclick=()=>{
+ if($('drawer').open)return;
+ menu(false);finding=true;
+ if(section!=='chat'&&section!=='activity'){
+  location.hash='chat/'+last.chat;
+  window.addEventListener('hashchange',()=>$('find').click(),{once:true});return;
+ }
+ if(matchMedia('(max-width:850px)').matches)toggleRail(true);
+ $('query').parentElement.hidden=false;$('items').scrollTop=0;
+ $('query').focus();$('query').select();
+};
+window.addEventListener('keydown',e=>{
+ if($('drawer').open)return;
+ if((e.ctrlKey||e.metaKey)&&e.key.toLowerCase()==='k'){e.preventDefault();$('find').click()}
+ if(e.key==='Escape'){
+   if(!nav.hidden){menu(false);$('hub').focus()}
+   else if(finding && $('cancel'))$('cancel').click();
+   else if(document.body.classList.contains('open')){toggleRail(false);$('menu').focus()}
+ }
+});
+matchMedia('(max-width:850px)').addEventListener('change',()=>toggleRail(false));
+window.addEventListener('hashchange',render);
+render();
+</script>
+</body></html>
