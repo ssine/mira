@@ -1560,7 +1560,9 @@ button.timeline-lane-label:disabled { color: var(--text); cursor: default; text-
 .batch-status-dot[data-status="failed"] { background: var(--danger); }
 
 .conversation-card.comparing #conversationScroll,
-.conversation-card.comparing #conversationRail { display: none; }
+.conversation-card.comparing #conversationRail,
+.conversation-card.comparing #conversationSteps,
+.conversation-card.comparing #claudePersistence { display: none; }
 .conversation-compare-pane {
   grid-area: 3 / 1 / 4 / 2;
   min-width: 0;
@@ -1653,6 +1655,17 @@ button.timeline-lane-label:disabled { color: var(--text); cursor: default; text-
 .compare-column-trace .trace-card.error,
 .compare-column-trace .tool-group { width: 100%; max-width: 100%; }
 .compare-column-trace .trace-card.user { width: auto; max-width: 92%; }
+.compare-column-trace .trace-card.image img { max-height: 140px; }
+.compare-column-trace .tool-group-counts { max-width: 34%; }
+.compare-column-steps {
+  flex: none;
+  width: 100%;
+  margin: 0;
+  border: 0;
+  border-top: 1px solid var(--line);
+  border-radius: 0;
+}
+.compare-column-steps .conversation-steps-list { max-height: 150px; }
 
 .composer-multi-toggle[aria-pressed="true"] {
   background: var(--accent-soft);

@@ -35,9 +35,9 @@ import { compactTokenUsage, compactTokenCount, tokenCount, tokenUsageTitle, form
 import { TraceImages } from "/trace-images.js";
 import { collectCodexTranscript, collectImages, embedDiagrams, exportedImages, exportFilename, exportMarkdownRenderer, renderConversationHtml } from "/conversation-export.js";
 import { invalidateModelCatalog, readModelCatalog } from "/thread-model.js";
-import { buildThreadTree, splitProjectThreads } from "/thread-list.js";
+import { buildThreadTree, projectThreadRecentWindowMs, projectThreadVisibleLimit } from "/thread-list.js";
 import { ThreadPager, mergeThreadPages } from "/thread-pages.js";
-import { ConversationBatches, groupAdjacentBatchEntries } from "/conversation-batches.js";
+import { ConversationBatches, clusterProjectBatchEntries } from "/conversation-batches.js";
 
 const $ = (selector) => document.querySelector(selector);
 const composerDrafts = new ComposerDrafts();
@@ -404,8 +404,16 @@ const conversationBatches = new ConversationBatches({
   prepareTurnInput,
   interruptCodexThread: interruptThread,
   renderMarkdown: source => DOMPurify.sanitize(marked.parse(String(source ?? ""))),
+  previewImage: openTraceImagePreview,
   onOpenThread: threadId => resumeAgentThread(threadId),
   onCompareChange: (active, focusThreadId, { updateRoute = false } = {}) => {
+    if (active) {
+      clearTimeout(claudePollTimer);
+      closeClaudeLive();
+      renderConversationSteps(null, null, null);
+    } else if (agent.threadId) {
+      void loadAgentTranscript(agent.threadId, null, { preserveLoaded: true }).catch(() => {});
+    }
     if (updateRoute && (focusThreadId || agent.threadId)) {
       writeBrowserRoute("agent", focusThreadId || agent.threadId, { replace: false, compare: active });
     }
@@ -1198,7 +1206,8 @@ function setStatusDetails(open) {
 function renderConversationSteps(threadId, steps, activeTurn) {
   const panel = $("#conversationSteps");
   if (!panel) return;
-  if (!threadId || threadId !== agent.threadId || !steps?.items?.length) {
+  const comparing = typeof conversationBatches !== "undefined" && Boolean(conversationBatches?.comparing);
+  if (comparing || !threadId || threadId !== agent.threadId || !steps?.items?.length) {
     if (!panel.hidden) {
       const follow = traceNearBottom();
       panel.hidden = true;
@@ -6401,8 +6410,8 @@ function renderAgentThreads(revealSelection = false) {
     conversations.setAttribute("role", "group");
     conversations.setAttribute("aria-label", `${name} · ${location} 的对话`);
     if (!total) conversations.append(element("p", "thread-project-empty", "发送第一条消息，开始项目对话"));
-    const appendGroupedBranches = (container, entries) => {
-      for (const item of groupAdjacentBatchEntries(entries, id => conversationBatches.batchIdOf(id))) {
+    const appendGroupedUnits = (container, units) => {
+      for (const item of units) {
         if (item.type === "single") {
           container.append(renderAgentThreadBranch(item.entry, selectedAncestors));
           continue;
@@ -6424,14 +6433,22 @@ function renderAgentThreads(revealSelection = false) {
         container.append(cluster);
       }
     };
-    const { visible, hidden } = splitProjectThreads(group.threads, renderedAt);
-    appendGroupedBranches(conversations, visible);
-    const hiddenCount = total - visible.length;
+    const { visible, hidden } = clusterProjectBatchEntries(
+      group.threads,
+      id => conversationBatches.batchIdOf(id),
+      id => conversationBatches.slotIndexOf(id),
+      { visibleLimit: projectThreadVisibleLimit, cutoff: new Date(renderedAt).getTime() - projectThreadRecentWindowMs },
+    );
+    appendGroupedUnits(conversations, visible);
+    const visibleCount = visible.reduce((sum, item) => sum + (item.type === "cluster" ? item.entries.length : 1), 0);
+    const hiddenCount = Math.max(0, total - visibleCount);
     if (hiddenCount) {
       const historyKey = JSON.stringify([agent.showArchived, group.key]);
       const history = element("details", "thread-project-history");
       history.dataset.historyKey = historyKey;
-      const containsSelection = hidden.some(entry => entry.threadId === selectedRoot);
+      const containsSelection = hidden.some(item => item.type === "cluster"
+        ? item.entries.some(entry => entry.threadId === selectedRoot)
+        : item.entry.threadId === selectedRoot);
       if (revealSelection && containsSelection) agent.projectHistoryOpen.set(historyKey, true);
       history.open = agent.projectHistoryOpen.get(historyKey) ?? containsSelection;
       const historySummary = element("summary", "thread-project-history-summary");
@@ -6444,7 +6461,7 @@ function renderAgentThreads(revealSelection = false) {
       updateHistoryLabel();
       historySummary.append(historyLabel);
       const historyThreads = element("div", "thread-project-history-threads");
-      appendGroupedBranches(historyThreads, hidden);
+      appendGroupedUnits(historyThreads, hidden);
       if (paged) {
         const more = threadPageFallback("roots", group.key);
         if (more) historyThreads.append(more);

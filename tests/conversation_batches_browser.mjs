@@ -11,6 +11,11 @@ const { chromium } = await import(process.argv[2] ?? "playwright");
 
 const nodeId = "00000000-0000-4000-8000-000000000001";
 const soloId = "00000000-0000-4000-8000-0000000000a1";
+const prodBatchId = "00000000-0000-4000-8000-0000000000b0";
+const prodCodexId = "00000000-0000-4000-8000-0000000000b1";
+const prodClaudeId = "00000000-0000-4000-8000-0000000000b2";
+const prodAgyId = "00000000-0000-4000-8000-0000000000b3";
+const soloInterleavedId = "00000000-0000-4000-8000-0000000000b9";
 const codexAcct = "10000000-0000-4000-8000-000000000001";
 const claudeAcct = "10000000-0000-4000-8000-000000000002";
 const agyAcct = "10000000-0000-4000-8000-000000000003";
@@ -68,6 +73,133 @@ async function startBatchFixture() {
   const presets = new Map(); // presetId -> preset
   let failAntigravityOnce = false;
   const followupCalls = [];
+
+  // Seed realistic production regression batch:
+  // - Codex: outline=1 + 3 functions.exec tools (no activity) + 2 tool-output screenshots + duplicate narratives + lazy tool detail
+  // - Claude: finished 10 minutes earlier (separated by soloInterleavedId in timestamp order!)
+  // - Antigravity: paginated events (seq 1 prompt on older page, seq 3..5 tail with update_steps todo list)
+  const nowMs = Date.now();
+  const iso = offsetMs => new Date(nowMs + offsetMs).toISOString();
+  const tinyPng = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=";
+  codexThreads.set(soloInterleavedId, {
+    engine: "codex",
+    threadId: soloInterleavedId,
+    cwd: "/work",
+    title: "中间穿插的普通对话",
+    runtimeNodeId: nodeId,
+    nodeAccountId: codexAcct,
+    generation: 1,
+    itemCount: 2,
+    model: "gpt-6.2-astra",
+    activity: { state: "idle" },
+    updatedAt: iso(-120_000),
+    trace: [
+      { key: "si-u", kind: "user", title: "你", body: "穿插消息", turnId: "t-si", sourceItemSeq: 1 },
+      { key: "si-a", kind: "assistant", title: "Codex", body: "穿插回复", turnId: "t-si", sourceItemSeq: 2 },
+    ],
+  });
+  codexThreads.set(prodCodexId, {
+    engine: "codex",
+    threadId: prodCodexId,
+    cwd: "/work",
+    title: "调研企微规则",
+    runtimeNodeId: nodeId,
+    nodeAccountId: codexAcct,
+    generation: 1,
+    itemCount: 624,
+    model: "gpt-6.3-astra",
+    reasoningEffort: "high",
+    activity: { state: "idle" },
+    costEstimate: { amount: 0.12, status: "complete" },
+    updatedAt: iso(-10_000),
+    useOutline: true,
+    trace: [
+      { key: "pc-u-13", kind: "user", title: "你", body: "调研腾讯企微规则", turnId: "t-pc", sourceItemSeq: 13 },
+      { key: "pc-u-14", kind: "user", title: "你", body: "调研腾讯企微规则", turnId: "t-pc", sourceItemSeq: 14 },
+      { key: "pc-c-15", kind: "assistant", title: "Codex", phase: "commentary", body: "我会先查内部制度库。", turnId: "t-pc", sourceItemSeq: 15 },
+      { key: "pc-c-16", kind: "assistant", title: "Codex", phase: "commentary", body: "我会先查内部制度库。", turnId: "t-pc", sourceItemSeq: 16 },
+      {
+        key: "pc-t-1", kind: "tool", title: "functions.exec", status: "完成", body: "", turnId: "t-pc", sourceItemSeq: 308,
+        toolFragment: { materialized: false, hasInput: true, hasOutput: true },
+        toolDetail: { pages: [{ cursor: "t2:1:312:624", from: 308, limit: 200, loaded: false }] },
+      },
+      { key: "pc-img-1", kind: "image", title: "图片", body: "", turnId: "t-pc", sourceItemSeq: 311, imageIndex: 0, image: { url: tinyPng } },
+      {
+        key: "pc-t-2", kind: "tool", title: "functions.exec", status: "完成", body: "", turnId: "t-pc", sourceItemSeq: 320,
+        toolFragment: { materialized: false, hasInput: true, hasOutput: true },
+        toolDetail: { pages: [{ cursor: "t2:1:324:624", from: 320, limit: 200, loaded: false }] },
+      },
+      { key: "pc-img-2", kind: "image", title: "图片", body: "", turnId: "t-pc", sourceItemSeq: 323, imageIndex: 0, image: { url: tinyPng } },
+      {
+        key: "pc-t-3", kind: "tool", title: "functions.exec", status: "完成", body: "", turnId: "t-pc", sourceItemSeq: 332,
+        toolFragment: { materialized: false, hasInput: true, hasOutput: true },
+        toolDetail: { pages: [{ cursor: "t2:1:336:624", from: 332, limit: 200, loaded: false }] },
+      },
+      { key: "pc-a-620", kind: "assistant", title: "Codex", phase: "final_answer", body: "Codex 最终调研结论", turnId: "t-pc", sourceItemSeq: 620 },
+      { key: "pc-a-621", kind: "assistant", title: "Codex", phase: "final_answer", body: "Codex 最终调研结论", turnId: "t-pc", sourceItemSeq: 621 },
+    ],
+    detailBodies: {
+      "pc-t-1": "输出\nloaded-codex-tool-output",
+    },
+  });
+  nativeSessions.set(prodClaudeId, {
+    engine: "claude",
+    summary: {
+      engine: "claude",
+      threadId: prodClaudeId,
+      sessionId: prodClaudeId,
+      cwd: "/work",
+      title: "调研企微规则",
+      runtimeNodeId: nodeId,
+      nodeAccountId: claudeAcct,
+      model: "opus",
+      reasoningEffort: "high",
+      itemCount: 3,
+      activity: { state: "idle" },
+      costEstimate: { amount: 0.05, status: "complete" },
+      updatedAt: iso(-600_000),
+    },
+    events: [
+      { seq: 1, turnId: "t-cl", payload: { type: "mira_user", text: "调研腾讯企微规则" } },
+      { seq: 2, turnId: "t-cl", payload: { type: "assistant", message: { id: "m-cl-1", content: [{ type: "text", text: "Claude 最终调研结论" }] } } },
+      { seq: 3, turnId: "t-cl", payload: { type: "mira_completed", failed: false } },
+    ],
+  });
+  nativeSessions.set(prodAgyId, {
+    engine: "antigravity",
+    summary: {
+      engine: "antigravity",
+      threadId: prodAgyId,
+      sessionId: prodAgyId,
+      cwd: "/work",
+      title: "调研企微规则",
+      runtimeNodeId: nodeId,
+      nodeAccountId: agyAcct,
+      model: "gemini-4-neon",
+      reasoningEffort: "high",
+      itemCount: 5,
+      activity: { state: "idle" },
+      costEstimate: { amount: 0.04, status: "complete" },
+      updatedAt: iso(-20_000),
+    },
+    pageSize: 3,
+    events: [
+      { seq: 1, turnId: "t-ag", payload: { type: "user", text: "调研腾讯企微规则" } },
+      { seq: 2, turnId: "t-ag", payload: { type: "acp", update: { sessionUpdate: "tool_call", toolCallId: "tc-ag-1", title: "read_file", status: "completed", rawInput: { Path: "/work/policy.md" } } } },
+      { seq: 3, turnId: "t-ag", payload: { type: "acp", update: { sessionUpdate: "tool_call", toolCallId: "tc-ag-steps", title: "Run update_steps", status: "completed", rawInput: { steps: [{ status: "done", title: "检索司内制度文档" }, { status: "in_progress", title: "核对合规红线" }] } } } },
+      { seq: 4, turnId: "t-ag", payload: { type: "acp", update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "AGY 最终调研结论" } } } },
+      { seq: 5, turnId: "t-ag", payload: { type: "turn_completed", stopReason: "end_turn" } },
+    ],
+  });
+  batches.set(prodBatchId, {
+    batchId: prodBatchId,
+    createdAt: iso(-600_000),
+    members: [
+      { engine: "codex", threadId: prodCodexId, slotIndex: 0, createdAt: iso(-600_000) },
+      { engine: "claude", threadId: prodClaudeId, slotIndex: 1, createdAt: iso(-600_000) },
+      { engine: "antigravity", threadId: prodAgyId, slotIndex: 2, createdAt: iso(-600_000) },
+    ],
+  });
 
   const server = http.createServer(async (req, res) => {
     const url = new URL(req.url, "http://localhost");
@@ -147,7 +279,26 @@ async function startBatchFixture() {
       const t = codexThreads.get(codexMatch[1]);
       if (!t) return json({ error: "not found" }, 404);
       if (!codexMatch[2]) { const { trace, ...summary } = t; return json(summary); }
-      if (codexMatch[2] === "transcript") return json({ threadId: t.threadId, generation: t.generation, itemCount: t.itemCount, totalTraceItems: t.trace.length, trace: t.trace, nextCursor: null });
+      if (codexMatch[2] === "transcript") {
+        if (t.useOutline && url.searchParams.get("toolDetails") === "1") {
+          const from = Number(url.searchParams.get("from") || 0);
+          const detailed = t.trace
+            .filter(item => item.kind === "tool" && item.sourceItemSeq >= from)
+            .map(item => ({
+              ...item,
+              body: t.detailBodies?.[item.key] || "输出\nloaded-detail",
+              toolFragment: { materialized: false, hasInput: true, hasOutput: true, output: "loaded-codex-tool-output" },
+              toolDetail: { pages: (item.toolDetail?.pages || []).map(p => ({ ...p, loaded: true })) },
+            }));
+          return json({ threadId: t.threadId, generation: t.generation, itemCount: t.itemCount, trace: detailed, nextCursor: null });
+        }
+        if (t.useOutline && url.searchParams.get("outline") === "1") {
+          const after = Number(url.searchParams.get("after") || 0);
+          const trace = after > 0 ? t.trace.filter(item => (item.sourceItemSeq || 0) > after) : t.trace;
+          return json({ threadId: t.threadId, generation: t.generation, itemCount: t.itemCount, totalTraceItems: t.trace.length, outline: true, trace, nextCursor: null });
+        }
+        return json({ threadId: t.threadId, generation: t.generation, itemCount: t.itemCount, totalTraceItems: t.trace.length, trace: t.trace, nextCursor: null });
+      }
       if (codexMatch[2] === "read") return json({ generation: t.generation, itemCount: t.itemCount, unread: false });
       if (codexMatch[2] === "timeline") return json({ lanes: [], spans: [], edges: [] });
     }
@@ -225,10 +376,10 @@ async function startBatchFixture() {
             );
           } else {
             s.events.push(
-              { seq: baseSeq + 1, turnId, payload: { kind: "user", text: parsed.text } },
-              { seq: baseSeq + 2, turnId, payload: { kind: "acp", update: { sessionUpdate: "tool_call", toolCallId: `tc-${turnId}`, title: "read_file", status: "completed", rawInput: { Path: "/work/README.md" } } } },
-              { seq: baseSeq + 3, turnId, payload: { kind: "acp", update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text: `Antigravity 回复（${parsed.model || "gemini-4-neon"}）：${parsed.text}` } } } },
-              { seq: baseSeq + 4, turnId, payload: { kind: "turn_completed", stopReason: "end_turn" } },
+              { seq: baseSeq + 1, turnId, payload: { type: "user", text: parsed.text } },
+              { seq: baseSeq + 2, turnId, payload: { type: "acp", update: { sessionUpdate: "tool_call", toolCallId: `tc-${turnId}`, title: "read_file", status: "completed", rawInput: { Path: "/work/README.md" } } } },
+              { seq: baseSeq + 3, turnId, payload: { type: "acp", update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text: `Antigravity 回复（${parsed.model || "gemini-4-neon"}）：${parsed.text}` } } } },
+              { seq: baseSeq + 4, turnId, payload: { type: "turn_completed", stopReason: "end_turn" } },
             );
           }
           s.summary.itemCount = s.events.length;
@@ -237,8 +388,25 @@ async function startBatchFixture() {
         }
         if (action === "events") {
           const after = Number(url.searchParams.get("after") || 0);
-          const data = after > 0 ? s.events.filter(e => e.seq > after) : s.events;
-          return json({ data, cursor: s.events.at(-1)?.seq || 0, earliest: null, more: false, session: { sessionId: s.summary.sessionId, activeTurn: null } });
+          const before = Number(url.searchParams.get("before") || 0);
+          if (after > 0) {
+            const data = s.events.filter(e => e.seq > after);
+            return json({ data, cursor: s.events.at(-1)?.seq || 0, earliest: null, more: false, session: { sessionId: s.summary.sessionId, activeTurn: null } });
+          }
+          if (s.pageSize && s.events.length > s.pageSize) {
+            const pool = before > 0 ? s.events.filter(e => e.seq < before) : s.events;
+            const slice = pool.slice(-s.pageSize);
+            const earliest = slice[0]?.seq ?? null;
+            const hasMore = earliest !== null && s.events.some(e => e.seq < earliest);
+            return json({
+              data: slice,
+              cursor: s.events.at(-1)?.seq || 0,
+              earliest: hasMore ? earliest : null,
+              more: hasMore,
+              session: { sessionId: s.summary.sessionId, activeTurn: null },
+            });
+          }
+          return json({ data: s.events, cursor: s.events.at(-1)?.seq || 0, earliest: null, more: false, session: { sessionId: s.summary.sessionId, activeTurn: null } });
         }
         if (action === "read") return json({ generation: 1, itemCount: s.summary.itemCount, unread: false });
         if (action === "interrupt") return json({ interrupted: true });
@@ -431,6 +599,56 @@ try {
   await page.locator(".compare-column-failed").waitFor({ state: "detached", timeout: 10_000 });
   await page.locator(".compare-column .trace-card.assistant").nth(2).waitFor({ timeout: 10_000 });
   assert.equal(await page.locator(".compare-column .trace-card.assistant").count(), 3);
+
+  // 10. Regression verification for production batch bugs:
+  //   (a) Sidebar binds all 3 members of prodBatchId into one cluster in slotIndex order
+  //       despite soloInterleavedId having an updatedAt between them.
+  //   (b) Opening AGY single view shows #conversationSteps; entering Compare View hides
+  //       #conversationSteps in the bottom composer and renders steps inside AGY's column only.
+  //   (c) Both Codex (outline=1) and AGY (paginated older pages) retain their initial prompt.
+  //   (d) Codex groups 3 functions.exec tools + 2 tool-output screenshots into 1 collapsed
+  //       tool-group, deduplicates paired messages, and lazily loads tool body on expand.
+  await page.goto(`${fixture.origin}/?thread=${prodAgyId}`);
+  await page.locator("#conversationSteps:not([hidden])").waitFor({ timeout: 10_000 });
+  const cluster = page.locator(`.sidebar-batch-cluster[data-batch-id="${prodBatchId}"]`);
+  await cluster.waitFor({ timeout: 10_000 });
+  const clusterIds = await cluster.locator("[data-thread-id]").evaluateAll(nodes => nodes.map(n => n.dataset.threadId));
+  assert.deepEqual(clusterIds, [prodCodexId, prodClaudeId, prodAgyId], "sidebar strongly binds batch members in slotIndex order despite interleaved solo thread");
+
+  await page.locator(".batch-compare-toggle").click();
+  await page.locator(`.compare-column[data-thread-id="${prodAgyId}"] .trace-card.assistant`).waitFor({ timeout: 10_000 });
+  assert.equal(await page.locator("#conversationSteps").isHidden(), true, "shared bottom #conversationSteps must stay hidden in Compare View");
+
+  const agyCol = page.locator(`.compare-column[data-thread-id="${prodAgyId}"]`);
+  const claudeCol = page.locator(`.compare-column[data-thread-id="${prodClaudeId}"]`);
+  const codexCol = page.locator(`.compare-column[data-thread-id="${prodCodexId}"]`);
+
+  assert.equal(await agyCol.locator(".compare-column-steps").count(), 1, "AGY column renders its own steps/todo panel");
+  assert.match(await agyCol.locator(".compare-column-steps").textContent(), /核对合规红线/);
+  assert.equal(await claudeCol.locator(".compare-column-steps").count(), 0, "Claude column must not show AGY steps");
+  assert.equal(await codexCol.locator(".compare-column-steps").count(), 0, "Codex column must not show AGY steps");
+
+  // Prompts preserved on both AGY (paginated) and Codex (outline), and deduplicated on Codex.
+  assert.equal(await agyCol.locator(".trace-card.user").count(), 1, "AGY drained older page to keep initial prompt");
+  assert.match(await agyCol.locator(".trace-card.user").textContent(), /调研腾讯企微规则/);
+  assert.equal(await codexCol.locator(".trace-card.user").count(), 1, "Codex keeps initial prompt and deduplicates paired user records");
+  assert.match(await codexCol.locator(".trace-card.user").textContent(), /调研腾讯企微规则/);
+  assert.equal(await codexCol.locator(".trace-card.assistant").count(), 2, "Codex deduplicates paired commentary + final_answer records");
+
+  // Codex tools + screenshots collapse into ONE tool-group with functions.exec fallback counts,
+  // and expanding a tool lazily fetches its full output.
+  assert.equal(await codexCol.locator(".tool-group").count(), 1, "Codex tool-output images do not split consecutive tools into separate groups");
+  assert.match(await codexCol.locator(".tool-group-total").textContent(), /工具调用 · 3 次 · 2 图/);
+  assert.match(await codexCol.locator(".tool-group-counts").textContent(), /functions\.exec × 3/);
+  await codexCol.locator(".tool-group-summary").click();
+  await codexCol.locator(".trace-detail .trace-head").first().click();
+  await codexCol.locator(".trace-detail .trace-body", { hasText: "loaded-codex-tool-output" }).waitFor({ timeout: 10_000 });
+
+  // 仅看结论 hides Codex commentary when final_answer exists, keeping prompt + final answer.
+  await page.getByRole("button", { name: "仅看结论" }).click();
+  assert.equal(await codexCol.locator(".tool-group").count(), 0);
+  assert.equal(await codexCol.locator(".trace-card.assistant").count(), 1);
+  assert.match(await codexCol.locator(".trace-card.assistant").textContent(), /Codex 最终调研结论/);
 
   assert.deepEqual(errors, [], `unexpected browser errors: ${errors.join("; ")}`);
   await context.close();

@@ -1,10 +1,12 @@
+import { summarizeSteps } from "./antigravity.js";
 import { accountNode, accountQuery } from "./codex-accounts.js";
 import { ClaudeRuntime } from "./claude.js";
 import { conversationPath, engineLabel, isNativeEngine } from "./engines.js";
 import { MiraSocket } from "./mira-socket.js";
 import { readModelCatalog } from "./thread-model.js";
 import { compactCost, compactTokenUsage } from "./thread-usage.js";
-import { activitySummary, formatActivityDuration, formatOutputRate, summarizeActivities } from "./trace-activity.js";
+import { activityStatus, activitySummary, formatActivityDuration, formatOutputRate, reasoningHeading, summarizeActivities } from "./trace-activity.js";
+import { TraceImages } from "./trace-images.js";
 
 const LAST_TARGETS_STORAGE_KEY = "mira.multiSend.lastTargets.v1";
 const PRESETS_STORAGE_KEY = "mira.multiSend.presets.v1";
@@ -98,6 +100,165 @@ export function groupAdjacentBatchEntries(entries = [], batchOf = () => null) {
     index++;
   }
   return result;
+}
+
+function entryRecencyMs(entry) {
+  const value = Date.parse(entry?.updatedAt);
+  return Number.isFinite(value) ? value : 0;
+}
+
+// Pure helper: strongly binds same-batch conversations within a project into one
+// cluster positioned by the newest member's updatedAt, ordered internally by slotIndex,
+// and never split across visible/hidden project boundaries.
+export function clusterProjectBatchEntries(
+  entries = [],
+  batchOf = () => null,
+  slotOf = () => 0,
+  { visibleLimit = 4, cutoff = 0 } = {},
+) {
+  const byBatch = new Map();
+  const solos = [];
+  for (const entry of entries) {
+    const batchId = batchOf(entry.threadId);
+    if (batchId) {
+      if (!byBatch.has(batchId)) byBatch.set(batchId, []);
+      byBatch.get(batchId).push(entry);
+    } else {
+      solos.push(entry);
+    }
+  }
+
+  const units = [];
+  for (const [batchId, group] of byBatch) {
+    if (group.length >= 2) {
+      const ordered = [...group].sort((left, right) => {
+        const ls = slotOf(left.threadId);
+        const rs = slotOf(right.threadId);
+        return (Number.isFinite(ls) ? ls : 0) - (Number.isFinite(rs) ? rs : 0)
+          || String(left.threadId ?? "").localeCompare(String(right.threadId ?? ""));
+      });
+      let maxUpdatedAt = "";
+      let maxMs = -Infinity;
+      for (const entry of ordered) {
+        const ms = entryRecencyMs(entry);
+        if (ms > maxMs || (ms === maxMs && String(entry.updatedAt || "") > maxUpdatedAt)) {
+          maxMs = ms;
+          maxUpdatedAt = entry.updatedAt || "";
+        }
+      }
+      units.push({
+        type: "cluster",
+        batchId,
+        entries: ordered,
+        updatedAt: maxUpdatedAt,
+        sortId: ordered[0]?.threadId || batchId,
+      });
+    } else {
+      solos.push(group[0]);
+    }
+  }
+  for (const entry of solos) {
+    units.push({
+      type: "single",
+      entry,
+      updatedAt: entry.updatedAt || "",
+      sortId: entry.threadId || "",
+    });
+  }
+
+  units.sort((left, right) =>
+    entryRecencyMs(right) - entryRecencyMs(left)
+    || String(right.sortId).localeCompare(String(left.sortId)));
+
+  const visible = [];
+  const hidden = [];
+  for (const unit of units) {
+    const updatedAt = Date.parse(unit.updatedAt);
+    if (visible.length < visibleLimit && Number.isFinite(updatedAt) && updatedAt >= cutoff) {
+      visible.push(unit);
+    } else {
+      hidden.push(unit);
+    }
+  }
+  return { visible, hidden };
+}
+
+const codexToolRangeEnd = page => /^t2:\d+:(\d+):\d+$/.exec(page?.cursor ?? "")?.[1] ?? page?.cursor;
+
+// Pure helper: merges Codex outline / paged / tool-detail transcript slices in
+// canonical order, preserving loaded tool details and deduplicating paired narratives.
+export function mergeCodexTranscriptItems(current = [], updates = []) {
+  const merged = new Map();
+  for (const item of [...current, ...updates]) {
+    if (!item?.key) continue;
+    const previous = merged.get(item.key);
+    if (previous?.toolFragment && item.toolFragment) {
+      const pageMap = new Map();
+      for (const page of [...(previous.toolDetail?.pages ?? []), ...(item.toolDetail?.pages ?? [])]) {
+        const outline = pageMap.get("outline");
+        const outlined = Number.isSafeInteger(page.from) || outline?.cursor === page.cursor;
+        const id = outlined ? "outline" : page.cursor;
+        const existing = pageMap.get(id);
+        const same = existing && (!outlined || codexToolRangeEnd(existing) === codexToolRangeEnd(page));
+        pageMap.set(id, same ? { ...existing, ...page, cursor: existing.cursor, loaded: Boolean(existing.loaded || page.loaded) } : page);
+      }
+      const previousHasInput = previous.toolFragment.hasInput ?? previous.toolFragment.input != null;
+      const itemHasInput = item.toolFragment.hasInput ?? item.toolFragment.input != null;
+      const previousHasOutput = previous.toolFragment.hasOutput ?? previous.toolFragment.output != null;
+      const itemHasOutput = item.toolFragment.hasOutput ?? item.toolFragment.output != null;
+      const materialized = item.toolFragment.materialized && item.body ? item
+        : previous.toolFragment.materialized && previous.body ? previous
+          : item.toolFragment.materialized ? item : previous.toolFragment.materialized ? previous : null;
+      const fragments = {
+        input: item.toolFragment.input ?? previous.toolFragment.input,
+        output: item.toolFragment.output ?? previous.toolFragment.output,
+        hasInput: itemHasInput || previousHasInput,
+        hasOutput: itemHasOutput || previousHasOutput,
+        materialized: Boolean(item.toolFragment.materialized || previous.toolFragment.materialized),
+      };
+      const next = {
+        ...previous,
+        ...item,
+        ...(materialized ?? {}),
+        sourceItemSeq: Math.min(previous.sourceItemSeq ?? Number.MAX_SAFE_INTEGER, item.sourceItemSeq ?? Number.MAX_SAFE_INTEGER),
+        toolDetail: pageMap.size ? { pages: [...pageMap.values()] } : undefined,
+        ...(!materialized ? {
+          title: fragments.hasInput ? (itemHasInput ? item.title : previous.title) : item.title,
+          activity: item.activity ?? previous.activity,
+          status: fragments.hasOutput ? "完成" : item.status,
+          toolFragment: fragments,
+          body: [fragments.input ? `输入\n${fragments.input}` : "", fragments.output ? `输出\n${fragments.output}` : ""].filter(Boolean).join("\n\n")
+            || item.body || previous.body || "",
+        } : {}),
+      };
+      merged.set(item.key, next);
+    } else if (previous) {
+      const mergedPages = [...(previous.toolDetail?.pages ?? []), ...(item.toolDetail?.pages ?? [])];
+      const next = {
+        ...previous,
+        ...item,
+        body: item.body || previous.body || "",
+        ...(mergedPages.length ? { toolDetail: item.toolDetail ?? previous.toolDetail } : {}),
+      };
+      merged.set(item.key, next);
+    } else {
+      merged.set(item.key, item);
+    }
+  }
+  const narratives = new Map();
+  return [...merged.values()]
+    .sort((left, right) =>
+      (left.sourceItemSeq ?? Number.MAX_SAFE_INTEGER) - (right.sourceItemSeq ?? Number.MAX_SAFE_INTEGER)
+      || (left.kind === "image") - (right.kind === "image")
+      || (left.imageIndex ?? 0) - (right.imageIndex ?? 0))
+    .filter(item => {
+      if (!["user", "assistant", "reasoning"].includes(item.kind)) return true;
+      const signature = `${item.turnId ?? ""}\n${item.kind}\n${item.phase ?? ""}\n${item.body ?? ""}`;
+      const previous = narratives.get(signature);
+      if (previous && (item.turnId || (item.sourceItemSeq ?? 0) - (previous.sourceItemSeq ?? 0) <= 3)) return false;
+      narratives.set(signature, item);
+      return true;
+    });
 }
 
 // Pure helper: builds selectable account choices for one Node across all three engines.
@@ -275,6 +436,7 @@ export class ConversationBatches {
     this.prepareTurnInput = deps.prepareTurnInput;
     this.interruptCodexThread = deps.interruptCodexThread;
     this.renderMarkdown = deps.renderMarkdown;
+    this.previewImage = deps.previewImage;
     this.onOpenThread = deps.onOpenThread;
     this.onCompareChange = deps.onCompareChange;
     this.onMultiModeChange = deps.onMultiModeChange;
@@ -322,6 +484,9 @@ export class ConversationBatches {
     this.compareFollowupTargets = new Set();
     this.failedSlots = new Map(); // batchId -> Map<slotIndex, failedEntry>
     this.filterMode = readLocalJSON(FILTER_MODE_STORAGE_KEY, "full") === "final" ? "final" : "full";
+    this.compareImages = (this.comparePaneEl && typeof IntersectionObserver === "function")
+      ? new TraceImages(this.comparePaneEl, (href, signal) => this.api(href, { signal }), () => {}, (blob, path) => this.previewImage?.(blob, path))
+      : null;
 
     this.#bindStaticEvents();
   }
@@ -348,6 +513,13 @@ export class ConversationBatches {
 
   batchIdOf(threadId) {
     return threadId ? this.byThread.get(threadId) || null : null;
+  }
+
+  slotIndexOf(threadId) {
+    const batchId = this.batchIdOf(threadId);
+    if (!batchId) return 0;
+    const member = this.membersOfBatch(batchId).find(m => m.threadId === threadId);
+    return Number.isFinite(member?.slotIndex) ? member.slotIndex : 0;
   }
 
   membersOfBatch(batchId) {
@@ -1312,6 +1484,28 @@ export class ConversationBatches {
     if (this.comparing) void this.refreshCompare({ force: true });
   }
 
+  #createColumnState(member) {
+    return {
+      member,
+      summary: this.getThread(member.threadId) || null,
+      runtime: isNativeEngine(member.engine) ? new ClaudeRuntime(this.api, member.engine) : null,
+      session: null,
+      items: [],
+      questions: new Map(),
+      steps: null,
+      generation: null,
+      itemCount: null,
+      outline: false,
+      loadedAllPages: false,
+      loading: true,
+      error: "",
+      openTools: new Set(),
+      openToolDetails: new Set(),
+      stepsOpen: new Map(),
+      toolDetailRequests: new Map(),
+    };
+  }
+
   async enterCompare(batchId, { focusThreadId = null, updateRoute = true } = {}) {
     if (!batchId) return;
     await this.#hydrateBatchSummaries(batchId);
@@ -1329,19 +1523,7 @@ export class ConversationBatches {
       this.compareColumns.clear();
       this.compareFollowupTargets = new Set(members.map(m => m.threadId));
       for (const m of members) {
-        this.compareColumns.set(m.threadId, {
-          member: m,
-          summary: this.getThread(m.threadId) || null,
-          runtime: isNativeEngine(m.engine) ? new ClaudeRuntime(this.api, m.engine) : null,
-          session: null,
-          items: [],
-          questions: new Map(),
-          generation: null,
-          itemCount: null,
-          loading: true,
-          error: "",
-          openTools: new Set(),
-        });
+        this.compareColumns.set(m.threadId, this.#createColumnState(m));
       }
     }
 
@@ -1407,19 +1589,7 @@ export class ConversationBatches {
     const members = this.membersOfBatch(this.compareBatchId);
     for (const m of members) {
       if (!this.compareColumns.has(m.threadId)) {
-        this.compareColumns.set(m.threadId, {
-          member: m,
-          summary: this.getThread(m.threadId) || null,
-          runtime: isNativeEngine(m.engine) ? new ClaudeRuntime(this.api, m.engine) : null,
-          session: null,
-          items: [],
-          questions: new Map(),
-          generation: null,
-          itemCount: null,
-          loading: true,
-          error: "",
-          openTools: new Set(),
-        });
+        this.compareColumns.set(m.threadId, this.#createColumnState(m));
       }
     }
 
@@ -1441,6 +1611,76 @@ export class ConversationBatches {
     }, anyActive ? 2000 : 6000);
   }
 
+  async #refreshCodexColumn(member, col, summary, force, epoch) {
+    if (col.generation !== null && summary.generation != null && col.generation !== summary.generation) {
+      col.items = [];
+      col.outline = false;
+      col.loadedAllPages = false;
+      col.itemCount = null;
+    }
+    const changed = force || col.loading || !col.loadedAllPages
+      || col.generation !== summary.generation || col.itemCount !== summary.itemCount;
+    if (!changed) return;
+
+    let transcript = null;
+    const outlineQuery = new URLSearchParams({ storeId: "personal", outline: "1" });
+    if (col.outline && col.loadedAllPages && Number.isSafeInteger(col.itemCount) && Number.isSafeInteger(col.generation)) {
+      outlineQuery.set("after", String(col.itemCount));
+      outlineQuery.set("generation", String(col.generation));
+    }
+    try {
+      transcript = await this.api(`/v1/codex/threads/${encodeURIComponent(member.threadId)}/transcript?${outlineQuery}`);
+    } catch {
+      transcript = null;
+    }
+    if (epoch !== this.compareEpoch) return;
+
+    if (transcript?.outline === true) {
+      const incoming = Array.isArray(transcript.trace) ? transcript.trace : [];
+      col.items = col.generation === (transcript.generation ?? summary.generation)
+        ? mergeCodexTranscriptItems(col.items, incoming)
+        : mergeCodexTranscriptItems([], incoming);
+      col.generation = transcript.generation ?? summary.generation;
+      col.itemCount = transcript.itemCount ?? summary.itemCount;
+      col.outline = true;
+      col.loadedAllPages = true;
+      return;
+    }
+
+    // Fallback: paged tail read + walk older pages back to seq 1 so prompts are never cut off.
+    if (!transcript) {
+      try {
+        transcript = await this.api(`/v1/codex/threads/${encodeURIComponent(member.threadId)}/transcript?storeId=personal&tail=1&toolDetails=0&limit=120`);
+      } catch (error) {
+        if (error.status === 404 && !summary.itemCount && summary.activity?.state === "running") return;
+        throw error;
+      }
+      if (epoch !== this.compareEpoch) return;
+    }
+    const generation = transcript.generation ?? summary.generation;
+    const sameGen = col.generation === generation;
+    let items = mergeCodexTranscriptItems(sameGen ? col.items : [], Array.isArray(transcript.trace) ? transcript.trace : []);
+    let cursor = transcript.nextCursor ?? null;
+    if (!col.loadedAllPages || !sameGen) {
+      for (let page = 0; cursor && page < 40 && epoch === this.compareEpoch; page++) {
+        const olderQuery = new URLSearchParams({ storeId: "personal", tail: "1", toolDetails: "0", limit: "120", cursor: String(cursor) });
+        const older = await this.api(`/v1/codex/threads/${encodeURIComponent(member.threadId)}/transcript?${olderQuery}`);
+        if (epoch !== this.compareEpoch) return;
+        items = mergeCodexTranscriptItems(Array.isArray(older.trace) ? older.trace : [], items);
+        if (!older.nextCursor || older.nextCursor === cursor) {
+          cursor = null;
+          break;
+        }
+        cursor = older.nextCursor;
+      }
+      if (cursor === null) col.loadedAllPages = true;
+    }
+    col.generation = generation;
+    col.itemCount = transcript.itemCount ?? summary.itemCount;
+    col.outline = false;
+    col.items = items;
+  }
+
   async #refreshColumn(member, force, epoch) {
     const col = this.compareColumns.get(member.threadId);
     if (!col) return;
@@ -1450,11 +1690,27 @@ export class ConversationBatches {
         if (epoch !== this.compareEpoch) return;
         col.summary = summary;
         this.upsertThread(summary);
-        const result = await col.runtime.history(summary, { poll: col.runtime.cursor > 0 && !force });
+        const isPoll = col.runtime.cursor > 0;
+        let result = await col.runtime.history(summary, { poll: isPoll });
         if (epoch !== this.compareEpoch || !result) return;
+        if (isPoll) {
+          let hops = 0;
+          while (result.more && hops < 20 && epoch === this.compareEpoch) {
+            hops++;
+            result = await col.runtime.history(summary, { poll: true });
+            if (!result) return;
+          }
+        }
+        if (col.runtime.earliest !== null && epoch === this.compareEpoch) {
+          await col.runtime.loadAllOlder(summary, { cancelled: () => epoch !== this.compareEpoch });
+          if (epoch !== this.compareEpoch) return;
+          const activeTurn = col.runtime.session?.activeTurn ?? result.session?.activeTurn ?? null;
+          result = { ...col.runtime.trace(summary, activeTurn), session: col.runtime.session ?? result.session };
+        }
         col.session = result.session || col.session;
         col.items = result.trace || [];
         col.questions = result.questions || new Map();
+        col.steps = result.steps ?? null;
         col.loading = false;
         col.error = "";
         this.onMarkRead?.(member.threadId);
@@ -1463,14 +1719,8 @@ export class ConversationBatches {
         if (epoch !== this.compareEpoch) return;
         col.summary = summary;
         this.upsertThread(summary);
-        const changed = force || col.loading || col.generation !== summary.generation || col.itemCount !== summary.itemCount;
-        if (changed) {
-          const transcript = await this.api(`/v1/codex/threads/${encodeURIComponent(member.threadId)}/transcript?storeId=personal&tail=1&toolDetails=1&limit=120`);
-          if (epoch !== this.compareEpoch) return;
-          col.generation = transcript.generation ?? summary.generation;
-          col.itemCount = transcript.itemCount ?? summary.itemCount;
-          col.items = transcript.trace || [];
-        }
+        await this.#refreshCodexColumn(member, col, summary, force, epoch);
+        if (epoch !== this.compareEpoch) return;
         col.loading = false;
         col.error = "";
         this.onMarkRead?.(member.threadId);
@@ -1485,7 +1735,7 @@ export class ConversationBatches {
   renderComparePane() {
     if (!this.comparePaneEl || !this.comparing || !this.compareBatchId) return;
 
-    // Preserve scroll positions and expanded tool groups per column
+    // Preserve scroll positions and expanded tool/detail/step states per column
     const scrollInfo = new Map();
     for (const colEl of this.comparePaneEl.querySelectorAll(".compare-column[data-thread-id]")) {
       const tid = colEl.dataset.threadId;
@@ -1499,6 +1749,10 @@ export class ConversationBatches {
         colState.openTools.clear();
         for (const group of colEl.querySelectorAll(".tool-group[data-group-key]")) {
           if (group.open) colState.openTools.add(group.dataset.groupKey);
+        }
+        colState.openToolDetails.clear();
+        for (const detail of colEl.querySelectorAll(".trace-detail[data-item-key]")) {
+          if (detail.open) colState.openToolDetails.add(detail.dataset.itemKey);
         }
       }
     }
@@ -1564,6 +1818,53 @@ export class ConversationBatches {
 
     col.append(head, scroll);
     return col;
+  }
+
+  #renderColumnSteps(member, colState) {
+    const steps = colState?.steps;
+    if (!steps?.items?.length) return null;
+    const activeTurn = colState?.session?.activeTurn ?? null;
+    const active = Boolean(activeTurn && steps.turnId === activeTurn);
+    const summary = summarizeSteps(steps.items);
+    const toggleKey = `${member.threadId}:${steps.turnId || ""}:${active ? "running" : "settled"}`;
+
+    const panel = el("details", "conversation-steps compare-column-steps");
+    panel.dataset.stepsKey = toggleKey;
+    panel.dataset.active = String(active);
+    panel.dataset.complete = String(summary.complete);
+    panel.dataset.failed = String(summary.failed > 0);
+    panel.style.setProperty("--steps-progress", `${Math.round(((summary.done + summary.skipped) / summary.total) * 100)}%`);
+
+    const head = el("summary", "conversation-steps-head");
+    const current = el("span", "conversation-steps-current", summary.current);
+    current.title = summary.current;
+    head.append(
+      el("span", "conversation-steps-label", "步骤"),
+      current,
+      el("span", "conversation-steps-summary", summary.count),
+    );
+
+    const iconText = { done: "✓", in_progress: active ? "" : "◦", pending: "○", skipped: "−", failed: "×" };
+    const stateLabel = { in_progress: active ? "进行中" : "未完成", skipped: "已跳过", failed: "失败" };
+    const list = el("ol", "conversation-steps-list");
+    for (const step of steps.items) {
+      const row = el("li", "conversation-step");
+      row.dataset.status = step.status;
+      const icon = el("span", "conversation-step-icon", iconText[step.status] ?? "○");
+      icon.setAttribute("aria-hidden", "true");
+      row.append(icon, el("span", "conversation-step-title", step.title));
+      if (stateLabel[step.status]) row.append(el("span", "conversation-step-state", stateLabel[step.status]));
+      list.append(row);
+    }
+
+    const remembered = colState.stepsOpen.get(toggleKey);
+    const wantOpen = remembered !== undefined ? remembered : (active || !summary.complete);
+    panel.open = wantOpen;
+    panel.addEventListener("toggle", () => {
+      colState.stepsOpen.set(toggleKey, panel.open);
+    });
+    panel.append(head, list);
+    return panel;
   }
 
   #renderMemberColumn(member) {
@@ -1657,76 +1958,234 @@ export class ConversationBatches {
     }
     scroller.append(body);
 
-    col.append(head, scroller);
+    const stepsPanel = this.#renderColumnSteps(member, state);
+    if (stepsPanel) col.append(head, scroller, stepsPanel);
+    else col.append(head, scroller);
     return col;
+  }
+
+  async #loadCompareToolDetails(member, colState, entry, detailEl, bodyEl) {
+    const pages = (entry?.toolDetail?.pages ?? []).filter(page => !page.loaded);
+    if (!pages.length || detailEl._miraDetailLoading) return;
+    detailEl._miraDetailLoading = true;
+    const epoch = this.compareEpoch;
+    const generation = colState.generation;
+    let status = detailEl.querySelector(".trace-detail-status");
+    if (!status) {
+      status = el("div", "trace-detail-status trace-image-status", "正在加载工具详情…");
+      status.setAttribute("role", "status");
+      detailEl.append(status);
+    }
+    const reqKey = JSON.stringify([member.threadId, generation, pages.map(p => `${p.cursor}:${p.from ?? ""}`)]);
+    let job = colState.toolDetailRequests.get(reqKey);
+    if (!job) {
+      job = Promise.all(pages.map(page => {
+        const query = new URLSearchParams({
+          storeId: "personal",
+          tail: "1",
+          toolDetails: "1",
+          limit: String(page.limit ?? 60),
+          cursor: page.cursor,
+        });
+        if (Number.isSafeInteger(page.from)) query.set("from", String(page.from));
+        return this.api(`/v1/codex/threads/${encodeURIComponent(member.threadId)}/transcript?${query}`);
+      }));
+      colState.toolDetailRequests.set(reqKey, job);
+      void job.finally(() => colState.toolDetailRequests.delete(reqKey)).catch(() => {});
+    }
+    try {
+      const results = await job;
+      if (epoch !== this.compareEpoch || colState.generation !== generation) return;
+      const updates = results.flatMap(r => r?.trace ?? []);
+      colState.items = mergeCodexTranscriptItems(colState.items, updates);
+      const updated = colState.items.find(item => item.key === entry.key);
+      if (updated) {
+        entry.body = updated.body;
+        entry.toolDetail = updated.toolDetail;
+        if (detailEl.isConnected) bodyEl.textContent = updated.body || "";
+      }
+      status.remove();
+    } catch (error) {
+      if (status.isConnected) status.textContent = `加载工具详情失败：${error.message}`;
+    } finally {
+      detailEl._miraDetailLoading = false;
+    }
+  }
+
+  #renderCompareImageCard(item) {
+    const card = el("article", "trace-card image");
+    const body = el("div", "trace-body");
+    card.append(body);
+    if (item.image && this.compareImages) {
+      this.compareImages.mount(body, item.image);
+    } else if (item.image?.url) {
+      const img = document.createElement("img");
+      img.src = item.image.url;
+      img.alt = item.title || "图片";
+      body.append(img);
+    }
+    return card;
   }
 
   #renderColumnItems(member, colState) {
     const frag = document.createDocumentFragment();
     const items = colState.items || [];
+    const turnsWithFinalAnswer = new Set();
+    for (const item of items) {
+      if (item.kind === "assistant" && item.phase === "final_answer" && item.body?.trim()) {
+        turnsWithFinalAnswer.add(item.turnId ?? "");
+      }
+    }
+
     let toolBatch = null;
     let toolBatchIdx = 0;
 
+    const toolActivityOf = item => item.activity ?? {
+      status: activityStatus(item.status),
+      actions: [{ kind: "tool", label: item.title || "工具" }],
+    };
+
+    const mountToolBatchItems = (list, batch) => {
+      const itemsFrag = document.createDocumentFragment();
+      for (const entry of batch) {
+        if (entry.kind === "image") {
+          itemsFrag.append(this.#renderCompareImageCard(entry));
+          continue;
+        }
+        const card = el("article", `trace-card ${entry.kind}`);
+        const detail = el("details", "trace-detail");
+        if (entry.key) {
+          detail.dataset.itemKey = entry.key;
+          if (colState.openToolDetails.has(entry.key)) detail.open = true;
+        }
+        const dHead = el("summary", "trace-head");
+        const act = entry.kind === "tool" ? toolActivityOf(entry) : null;
+        const kindText = entry.kind === "tool"
+          ? activitySummary(act) || entry.title || "工具"
+          : reasoningHeading(entry.body) || entry.title || "思考";
+        const dur = Number.isFinite(act?.durationMs) ? formatActivityDuration(act.durationMs) : "";
+        if (act && ["failed", "declined", "interrupted"].includes(act.status)) card.classList.add("activity-failed");
+        dHead.append(el("span", "trace-kind", kindText));
+        if (dur) dHead.append(el("span", "trace-status", dur));
+        let dBody;
+        if (entry.kind === "reasoning") {
+          dBody = el("div", "trace-body markdown-body");
+          dBody.innerHTML = this.renderMarkdown(entry.body || "");
+        } else {
+          dBody = el("div", "trace-body", entry.body || "");
+        }
+        detail.append(dHead, dBody);
+        const maybeLoad = () => {
+          if (detail.open && !isNativeEngine(member.engine) && entry.toolDetail?.pages?.some(p => !p.loaded)) {
+            void this.#loadCompareToolDetails(member, colState, entry, detail, dBody);
+          }
+        };
+        detail.addEventListener("toggle", () => {
+          if (entry.key) {
+            if (detail.open) colState.openToolDetails.add(entry.key);
+            else colState.openToolDetails.delete(entry.key);
+          }
+          maybeLoad();
+        });
+        if (detail.open) maybeLoad();
+        card.append(detail);
+        itemsFrag.append(card);
+      }
+      list.replaceChildren(itemsFrag);
+    };
+
     const flushTools = () => {
       if (!toolBatch) return;
-      if (this.filterMode !== "final") {
-        const groupKey = `tg-${toolBatchIdx++}`;
-        const details = el("details", "tool-group");
-        details.dataset.groupKey = groupKey;
-        if (colState.openTools.has(groupKey)) details.open = true;
-        const activities = toolBatch.filter(i => i.kind === "tool");
-        const hasRunning = activities.some(i => i.activity?.status === "running");
-        if (hasRunning) details.classList.add("has-running-tool");
-        const summary = el("summary", "tool-group-summary");
-        const labelText = activities.length
-          ? `${activities.length} 项工具${toolBatch.length > activities.length ? "与思考" : ""}`
-          : "思考";
-        const latestItem = toolBatch[toolBatch.length - 1];
-        const latestText = latestItem.kind === "tool" && latestItem.activity
-          ? activitySummary(latestItem.activity) || latestItem.title
-          : latestItem.title || "思考";
-        const countsText = activities.length ? summarizeActivities(activities.map(i => i.activity)) : "";
+      const batch = toolBatch;
+      toolBatch = null;
+      if (this.filterMode === "final") return;
+
+      const groupKey = `tg:${batch[0]?.key || toolBatchIdx++}`;
+      const details = el("details", "tool-group");
+      details.dataset.groupKey = groupKey;
+      if (colState.openTools.has(groupKey)) details.open = true;
+
+      const tools = batch.filter(i => i.kind === "tool");
+      const thoughts = batch.filter(i => i.kind === "reasoning");
+      const images = batch.filter(i => i.kind === "image");
+      const summary = el("summary", "tool-group-summary");
+
+      if (tools.length) {
+        const activities = tools.map(toolActivityOf);
+        const running = activities.filter(a => a.status === "running").length;
+        if (running > 0) details.classList.add("has-running-tool");
+        const labelText = `工具调用 · ${tools.length} 次${images.length ? ` · ${images.length} 图` : ""}${running ? ` · ${running} 运行中` : ""}`;
+        const latest = activities.findLast(a => a.status === "running") ?? activities.at(-1);
+        const dur = formatActivityDuration(latest?.durationMs);
+        const latestText = `${activitySummary(latest)}${dur ? ` · ${dur}` : ""}`;
+        const countsText = summarizeActivities(activities);
         summary.append(
           el("span", "tool-group-total", labelText),
+          el("span", "tool-group-latest", latestText),
           ...(countsText ? [el("span", "tool-group-counts", countsText)] : []),
+        );
+      } else {
+        const labelText = thoughts.length > 1 ? `思考 · ${thoughts.length} 段` : "思考";
+        const latestText = reasoningHeading(thoughts.at(-1)?.body) || thoughts.at(-1)?.title || "思考";
+        summary.append(
+          el("span", "tool-group-total", labelText),
           el("span", "tool-group-latest", latestText),
         );
-        const list = el("div", "tool-group-items");
-        for (const entry of toolBatch) {
-          const card = el("article", `trace-card ${entry.kind}`);
-          const detail = el("details", "trace-detail");
-          const dHead = el("summary", "trace-head");
-          const kindText = entry.kind === "tool" && entry.activity
-            ? activitySummary(entry.activity) || entry.title
-            : entry.title || (entry.kind === "reasoning" ? "思考" : "工具");
-          const dur = Number.isFinite(entry.activity?.durationMs) ? formatActivityDuration(entry.activity.durationMs) : "";
-          dHead.append(el("span", "trace-kind", kindText));
-          if (dur) dHead.append(el("span", "trace-status", dur));
-          const dBody = el("pre", "trace-body", entry.body || "");
-          detail.append(dHead, dBody);
-          card.append(detail);
-          list.append(card);
-        }
-        details.append(summary, list);
-        frag.append(details);
       }
-      toolBatch = null;
+
+      const list = el("div", "tool-group-items");
+      if (details.open) mountToolBatchItems(list, batch);
+      details.addEventListener("toggle", () => {
+        if (details.open) {
+          colState.openTools.add(groupKey);
+          mountToolBatchItems(list, batch);
+        } else {
+          colState.openTools.delete(groupKey);
+          list.replaceChildren();
+        }
+      });
+      details.append(summary, list);
+      frag.append(details);
     };
 
     for (const item of items) {
-      if (item.kind === "tool" || item.kind === "reasoning") {
+      if (item.kind === "reasoning" && !item.body?.trim()) continue;
+      if (item.kind === "assistant" && !item.body?.trim()) continue;
+
+      if (item.kind === "tool" || (item.kind === "reasoning" && item.title !== "计划")) {
         toolBatch ??= [];
         toolBatch.push(item);
         continue;
       }
+      // Keep tool-output screenshots inside the active tool group so consecutive
+      // Codex browser/image tool calls stay collapsed together instead of splitting.
+      if (item.kind === "image" && toolBatch) {
+        toolBatch.push(item);
+        continue;
+      }
+
+      if (item.kind === "assistant" && this.filterMode === "final"
+        && item.phase === "commentary" && turnsWithFinalAnswer.has(item.turnId ?? "")) {
+        continue;
+      }
+
       flushTools();
 
       if (item.kind === "user") {
         const card = el("article", "trace-card user");
         card.append(el("div", "trace-body", item.body || ""));
         frag.append(card);
+      } else if (item.kind === "image") {
+        if (this.filterMode !== "final") frag.append(this.#renderCompareImageCard(item));
+      } else if (item.kind === "reasoning" && item.title === "计划") {
+        if (this.filterMode !== "final") {
+          const card = el("article", "trace-card reasoning");
+          const body = el("div", "trace-body markdown-body");
+          body.innerHTML = this.renderMarkdown(item.body);
+          card.append(el("div", "trace-kind", "计划"), body);
+          frag.append(card);
+        }
       } else if (item.kind === "assistant") {
-        if (!item.body?.trim()) continue;
         const card = el("article", "trace-card assistant");
         const body = el("div", "trace-body markdown-body");
         body.innerHTML = this.renderMarkdown(item.body);
