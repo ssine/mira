@@ -6,6 +6,8 @@ Mira 把 Windows、WSL、Linux、NAS 和 Android 组织成一个由用户批准�
 顺序和热历史；可选的对象存储只保存不可变、按哈希校验的冷历史正文（见
 [冷历史](docs/cold-history.md)）。
 
+1.0.183 为 [Antigravity 托管会话](protocol/antigravity-sessions-v1.md)补齐可重建的数据库用量与费用读投影（schema 65），使侧边栏列表（含根对话与展开的子 Agent）直接返回并显示 token 用量及估算费用，无需逐行补拉，与 Claude 保持一致。从 1.0.182 升级时 Server 自动执行纯增量迁移 65（历史会话按需自愈缓存），刷新网页即生效，无需更新执行节点。
+
 1.0.182 修复[自动协作](docs/agent-collaboration.md)截断中文标题时可能导致 Claude 和 Antigravity 子对话创建失败的问题。标题只在完整字符处截断，参与者收到的原文保持不变。侧边栏不再为协作子对话单列 Workspace 或重复计数。参与者沿用自己的工作目录，在主持对话下展开查看。同目录的普通对话仍然可见。从 1.0.180 升级只需更新 Server 并刷新网页，无需迁移数据库或更新执行节点。
 
 1.0.180 新增[自动协作模板](docs/agent-collaboration.md)。在输入框旁选择「模板」和参与者，发送一次原始需求。主持人把原文分别交给指定 Agent 独立完成，再按需组织交流并整合成果。模板取代旧版「多发」，保留常用组合和并排查看。Server 启动时自动应用增量迁移 63，主持和派工所用的执行节点也需升级到本版。
@@ -333,13 +335,13 @@ Supervisor 和 Web 已合并进同一个原生 Mira 镜像，运行时不需要 
 Linux（也适用于 WSL，支持 amd64/arm64）：
 
 ```sh
-curl -fsSL https://raw.githubusercontent.com/ssine/mira/main/scripts/install.sh | sh -s -- --role node --server https://mira.example.com --version 1.0.182
+curl -fsSL https://raw.githubusercontent.com/ssine/mira/main/scripts/install.sh | sh -s -- --role node --server https://mira.example.com --version 1.0.183
 ```
 
 Windows x64（在管理员 PowerShell 中运行）：
 
 ```powershell
-powershell.exe -NoProfile -ExecutionPolicy Bypass -Command "& ([scriptblock]::Create((irm 'https://raw.githubusercontent.com/ssine/mira/main/scripts/install.ps1'))) -Role node -Server 'https://mira.example.com' -Version '1.0.182'"
+powershell.exe -NoProfile -ExecutionPolicy Bypass -Command "& ([scriptblock]::Create((irm 'https://raw.githubusercontent.com/ssine/mira/main/scripts/install.ps1'))) -Role node -Server 'https://mira.example.com' -Version '1.0.183'"
 ```
 
 命令会下载并校验指定 Release、安装并启动 Node，然后向 Server 提交注册申请。显式版本可以避免查询

@@ -268,11 +268,24 @@ func TestAntigravityCostsTimingsAndImages(t *testing.T) {
 		t.Fatalf("session tokenUsage mismatch: %+v", tokenUsage)
 	}
 
-	// 4. Conversation summary includes costEstimate and tokenUsage.
+	// 4. Conversation summary and list endpoint both include costEstimate, tokenUsage, and tokenUsageSummary.
 	conv := f.call("GET", "/v1/antigravity/conversations/"+id, nil)
 	rawSummary, _ := json.Marshal(conv)
-	if conv["costEstimate"] == nil || conv["tokenUsage"] == nil {
+	if conv["costEstimate"] == nil || conv["tokenUsage"] == nil || conv["tokenUsageSummary"] == nil {
 		t.Fatalf("conversation summary missing usage/cost: %s", rawSummary)
+	}
+	listResp := f.call("GET", "/v1/antigravity/conversations", nil)
+	listRows := listResp["data"].([]any)
+	if len(listRows) != 1 {
+		t.Fatalf("expected 1 listed Antigravity conversation, got %d", len(listRows))
+	}
+	listed := listRows[0].(map[string]any)
+	listedCost := listed["costEstimate"].(map[string]any)
+	listedUsage := listed["tokenUsage"].(map[string]any)
+	if math.Abs(listedCost["amount"].(float64)-0.114) > 1e-9 || listedCost["status"] != "complete" ||
+		int64(listedUsage["inputTokens"].(float64)) != 47000 || int64(listedUsage["outputTokens"].(float64)) != 4600 ||
+		listed["tokenUsageSummary"] == nil {
+		t.Fatalf("listed Antigravity summary missing or mismatched usage/cost: %+v", listed)
 	}
 
 	// 5. CLI conversation read and timeline handle escaped NUL in tool outputs cleanly.
@@ -1024,7 +1037,22 @@ func TestAntigravitySubagentsStorageViewsCostsAndCLI(t *testing.T) {
 		t.Fatalf("unexpected root costEstimate with subagents: %+v", costEst)
 	}
 
+	// Sidebar root list directly includes subagent cost/usage rollup.
+	rootList := f.call("GET", "/v1/antigravity/conversations", nil)["data"].([]any)
+	if len(rootList) != 1 {
+		t.Fatalf("expected 1 root conversation, got %d", len(rootList))
+	}
+	listedRoot := rootList[0].(map[string]any)
+	listedRootCost := listedRoot["costEstimate"].(map[string]any)
+	if listedRootCost["includesSubagents"] != true || listedRootCost["subagentAmount"].(float64) <= 0 || listedRootCost["selfAmount"].(float64) <= 0 {
+		t.Fatalf("listed root missing subagent cost rollup: %+v", listedRootCost)
+	}
+	if listedRoot["tokenUsageSummary"].(map[string]any)["includesSubagents"] != true {
+		t.Fatalf("listed root missing tokenUsageSummary rollup: %+v", listedRoot["tokenUsageSummary"])
+	}
+
 	// Sidebar view=children for root returns depth-1 child; for child returns depth-2 grandchild.
+	// Both directly include projected tokenUsage, costEstimate, and tokenUsageSummary.
 	rootChildren := f.call("GET", "/v1/antigravity/conversations?view=children&parentThreadId="+sessID, nil)
 	list := rootChildren["data"].([]any)
 	if len(list) != 1 {
@@ -1036,10 +1064,22 @@ func TestAntigravitySubagentsStorageViewsCostsAndCLI(t *testing.T) {
 		int(childItem["childCount"].(float64)) != 1 {
 		t.Fatalf("unexpected depth-1 child item: %+v", childItem)
 	}
+	childListUsage := childItem["tokenUsage"].(map[string]any)
+	childListCost := childItem["costEstimate"].(map[string]any)
+	if int(childListUsage["inputTokens"].(float64)) != 7000 || int(childListUsage["cachedInputTokens"].(float64)) != 2000 ||
+		int(childListUsage["outputTokens"].(float64)) != 400 || childListCost["amount"].(float64) <= 0 ||
+		childItem["tokenUsageSummary"].(map[string]any)["scope"] != "antigravity_subagent" {
+		t.Fatalf("depth-1 child list item missing projected usage/cost: %+v", childItem)
+	}
 	nestedChildren := f.call("GET", "/v1/antigravity/conversations?view=children&parentThreadId="+childThreadID, nil)
 	nestedList := nestedChildren["data"].([]any)
 	if len(nestedList) != 1 || nestedList[0].(map[string]any)["threadId"] != grandThreadID {
 		t.Fatalf("expected depth-2 grandchild %s, got %+v", grandThreadID, nestedList)
+	}
+	grandItem := nestedList[0].(map[string]any)
+	if grandItem["costEstimate"].(map[string]any)["amount"].(float64) <= 0 ||
+		int(grandItem["tokenUsage"].(map[string]any)["inputTokens"].(float64)) != 3000 {
+		t.Fatalf("depth-2 grandchild list item missing projected usage/cost: %+v", grandItem)
 	}
 
 	// Direct child conversation summary and history endpoint.
@@ -1084,5 +1124,188 @@ func TestAntigravitySubagentsStorageViewsCostsAndCLI(t *testing.T) {
 	tlRaw, _ := json.Marshal(tl.Body)
 	if !strings.Contains(string(tlRaw), childThreadID) || !strings.Contains(string(tlRaw), grandThreadID) {
 		t.Fatalf("timeline missing subagent lanes: %s", tlRaw)
+	}
+}
+
+func TestAntigravityUsageProjectionRebuildAndInvalidation(t *testing.T) {
+	f := newClaudeFixture(t)
+	ctx := context.Background()
+	exec := func(q string, args ...any) {
+		t.Helper()
+		if _, err := f.server.pool.Exec(ctx, q, args...); err != nil {
+			t.Fatal(err)
+		}
+	}
+	acct, sessID, turn1 := uuidClaude(), uuidClaude(), uuidClaude()
+	rootNative, childNative := uuidClaude(), uuidClaude()
+	exec("INSERT INTO mira_agy_accounts(node_account_id,node_id,name,auth_type,configured,enabled) VALUES($1,$2,'Proj','google',true,true)", acct, f.nodeID)
+	exec("INSERT INTO mira_agy_sessions(id,creation_digest,node_id,account_id,cwd,title,model) VALUES($1,'',$2,$3,'/proj','Projection Test','gemini-4-neon-xhigh')", sessID, f.nodeID, acct)
+	exec("INSERT INTO mira_agy_turns(id,session_id,node_id,account_id,runtime_id,request_digest) VALUES($1,$2,$3,$4,'rt','')", turn1, sessID, f.nodeID, acct)
+	exec("UPDATE mira_agy_sessions SET active_turn=$2 WHERE id=$1", sessID, turn1)
+
+	nodeHeaders := map[string]string{"Authorization": "Bearer " + f.token}
+	shaHex := func(s string) string { h := sha256.Sum256([]byte(s)); return hex.EncodeToString(h[:]) }
+	manifestHex := func(raw []byte) string { return shaHex(shaHex(string(raw)) + "\n") }
+
+	// 1. Write-through populates projection rows via normal storage APIs, including NUL-bearing tool output.
+	if st, b := f.request("POST", "/v1/antigravity/storage/"+turn1+"/events/"+uuidClaude(),
+		`{"type":"user","text":"hello","model":"gemini-4-neon-xhigh"}`, nodeHeaders); st != 200 {
+		t.Fatalf("user event: %d %s", st, b)
+	}
+	if st, b := f.request("POST", "/v1/antigravity/storage/"+turn1+"/events/"+uuidClaude(),
+		`{"type":"acp","update":{"sessionUpdate":"tool_call_update","toolCallId":"c1","status":"completed","rawOutput":"a\u0000b"}}`, nodeHeaders); st != 200 {
+		t.Fatalf("nul tool event: %d %s", st, b)
+	}
+	// gemini-4-neon: 10000*3000 + 2000*15000 = 60_000_000 nanodollars = $0.06
+	if st, b := f.request("POST", "/v1/antigravity/storage/"+turn1+"/events/"+uuidClaude(),
+		`{"type":"result","model":"gemini-4-neon-xhigh","result":{"stopReason":"end_turn","usage":{"inputTokens":10000,"outputTokens":2000}}}`, nodeHeaders); st != 200 {
+		t.Fatalf("result event: %d %s", st, b)
+	}
+	// Subagent: gemini-4-neon: 5000*3000 + 1000*15000 = 30_000_000 nanodollars = $0.03
+	subBatch, _ := json.Marshal(map[string]any{
+		"rootNativeId": rootNative,
+		"subagents": []map[string]any{{
+			"nativeId": childNative, "parentNativeId": rootNative, "role": "Helper", "typeName": "research",
+			"model": "gemini-4-neon-xhigh", "status": "running",
+			"events": []map[string]any{{
+				"stepIndex": 0, "status": "DONE",
+				"payload": map[string]any{"step_index": 0, "type": "PLANNER_RESPONSE", "model": "gemini-4-neon-xhigh", "input_tokens": 5000, "output_tokens": 1000},
+			}},
+		}},
+	})
+	if st, b := f.request("POST", "/v1/antigravity/storage/"+turn1+"/subagents", string(subBatch), nodeHeaders); st != 200 {
+		t.Fatalf("subagents: %d %s", st, b)
+	}
+	wire := []byte("cp")
+	if st, b := f.request("PUT", "/v1/antigravity/storage/"+turn1+"/parts/0", string(wire), nodeHeaders); st != 200 {
+		t.Fatalf("part: %d %s", st, b)
+	}
+	finBody, _ := json.Marshal(map[string]any{
+		"nativeId": rootNative, "version": "1.5.25", "chunks": 1, "bytes": len(wire),
+		"hash": manifestHex(wire), "format": agyFormatZstdV2, "contentSha256": shaHex("packed"),
+	})
+	if st, b := f.request("POST", "/v1/antigravity/storage/"+turn1+"/finish", string(finBody), nodeHeaders); st != 200 {
+		t.Fatalf("finish: %d %s", st, b)
+	}
+
+	childThreadID := agySubagentThreadID(sessID, childNative)
+
+	// Verify both projection tables were populated by write-through BEFORE any read.
+	var sessRev, subRev string
+	var sessUpdatedAt, subUpdatedAt time.Time
+	if err := f.server.pool.QueryRow(ctx, `SELECT pricing_revision,updated_at FROM mira_agy_session_usage WHERE session_id=$1`, sessID).Scan(&sessRev, &sessUpdatedAt); err != nil {
+		t.Fatalf("missing session projection after write-through: %v", err)
+	}
+	if err := f.server.pool.QueryRow(ctx, `SELECT pricing_revision,updated_at FROM mira_agy_subagent_usage WHERE thread_id=$1`, childThreadID).Scan(&subRev, &subUpdatedAt); err != nil {
+		t.Fatalf("missing subagent projection after write-through: %v", err)
+	}
+	if sessRev != agyUsageProjectionRevision || subRev != agyUsageProjectionRevision {
+		t.Fatalf("unexpected pricing revisions: sess=%q sub=%q want=%q", sessRev, subRev, agyUsageProjectionRevision)
+	}
+
+	assertAmounts := func(wantRoot, wantChild float64) {
+		t.Helper()
+		list := f.call("GET", "/v1/antigravity/conversations", nil)["data"].([]any)
+		var root map[string]any
+		for _, item := range list {
+			m := item.(map[string]any)
+			if m["sessionId"] == sessID {
+				root = m
+			}
+		}
+		if root == nil {
+			t.Fatalf("session %s missing from list", sessID)
+		}
+		gotRoot := root["costEstimate"].(map[string]any)["amount"].(float64)
+		if math.Abs(gotRoot-wantRoot) > 1e-9 {
+			t.Fatalf("root list cost = %v, want %v (full=%+v)", gotRoot, wantRoot, root["costEstimate"])
+		}
+		children := f.call("GET", "/v1/antigravity/conversations?view=children&parentThreadId="+sessID, nil)["data"].([]any)
+		if len(children) != 1 {
+			t.Fatalf("expected 1 child, got %d", len(children))
+		}
+		gotChild := children[0].(map[string]any)["costEstimate"].(map[string]any)["amount"].(float64)
+		if math.Abs(gotChild-wantChild) > 1e-9 {
+			t.Fatalf("child list cost = %v, want %v", gotChild, wantChild)
+		}
+	}
+
+	// 2. Fresh reads hit the cached projection without rewriting updated_at.
+	assertAmounts(0.09, 0.03)
+	var afterHitSessAt, afterHitSubAt time.Time
+	if err := f.server.pool.QueryRow(ctx, `SELECT updated_at FROM mira_agy_session_usage WHERE session_id=$1`, sessID).Scan(&afterHitSessAt); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.server.pool.QueryRow(ctx, `SELECT updated_at FROM mira_agy_subagent_usage WHERE thread_id=$1`, childThreadID).Scan(&afterHitSubAt); err != nil {
+		t.Fatal(err)
+	}
+	if !afterHitSessAt.Equal(sessUpdatedAt) || !afterHitSubAt.Equal(subUpdatedAt) {
+		t.Fatalf("cache hit unexpectedly rewrote projection rows")
+	}
+
+	// 3. Non-usage streaming prose events do not invalidate mira_agy_session_usage.
+	exec(`INSERT INTO mira_agy_events(session_id,seq,turn_id,event_id,payload,digest) VALUES($1,99,$2,$3,'{"type":"acp","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"stream"}}}','')`, sessID, turn1, uuidClaude())
+	assertAmounts(0.09, 0.03)
+	var afterProseAt time.Time
+	if err := f.server.pool.QueryRow(ctx, `SELECT updated_at FROM mira_agy_session_usage WHERE session_id=$1`, sessID).Scan(&afterProseAt); err != nil {
+		t.Fatal(err)
+	}
+	if !afterProseAt.Equal(sessUpdatedAt) {
+		t.Fatalf("streaming prose event unnecessarily invalidated session usage projection")
+	}
+
+	// 4. Clearing projection tables triggers transparent self-heal on next list read.
+	exec(`DELETE FROM mira_agy_session_usage`)
+	exec(`DELETE FROM mira_agy_subagent_usage`)
+	assertAmounts(0.09, 0.03)
+	var rebuiltSess, rebuiltSub int
+	if err := f.server.pool.QueryRow(ctx, `SELECT count(*) FROM mira_agy_session_usage WHERE session_id=$1`, sessID).Scan(&rebuiltSess); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.server.pool.QueryRow(ctx, `SELECT count(*) FROM mira_agy_subagent_usage WHERE thread_id=$1`, childThreadID).Scan(&rebuiltSub); err != nil {
+		t.Fatal(err)
+	}
+	if rebuiltSess != 1 || rebuiltSub != 1 {
+		t.Fatalf("expected both projections rebuilt on read, got sess=%d sub=%d", rebuiltSess, rebuiltSub)
+	}
+
+	// 5. Stale pricing_revision triggers recomputation and overwrites bogus cached payload.
+	exec(`UPDATE mira_agy_session_usage SET pricing_revision='stale', payload='{}'::jsonb WHERE session_id=$1`, sessID)
+	exec(`UPDATE mira_agy_subagent_usage SET pricing_revision='stale', payload='{}'::jsonb WHERE thread_id=$1`, childThreadID)
+	assertAmounts(0.09, 0.03)
+	if err := f.server.pool.QueryRow(ctx, `SELECT pricing_revision FROM mira_agy_session_usage WHERE session_id=$1`, sessID).Scan(&sessRev); err != nil || sessRev != agyUsageProjectionRevision {
+		t.Fatalf("session pricing_revision not refreshed: %q err=%v", sessRev, err)
+	}
+	if err := f.server.pool.QueryRow(ctx, `SELECT pricing_revision FROM mira_agy_subagent_usage WHERE thread_id=$1`, childThreadID).Scan(&subRev); err != nil || subRev != agyUsageProjectionRevision {
+		t.Fatalf("subagent pricing_revision not refreshed: %q err=%v", subRev, err)
+	}
+
+	// 6. Direct SQL event write (simulating rolled-back server) invalidates session projection automatically.
+	// Add +10000 input tokens on gemini-4-neon = +$0.03 => root becomes $0.12.
+	exec(`INSERT INTO mira_agy_events(session_id,seq,turn_id,event_id,payload,digest) VALUES($1,100,$2,$3,'{"type":"result","model":"gemini-4-neon-xhigh","result":{"stopReason":"end_turn","usage":{"inputTokens":10000,"outputTokens":0}}}','')`, sessID, turn1, uuidClaude())
+	assertAmounts(0.12, 0.03)
+
+	// 7. In-place subagent event update invalidates both subagent and parent session projections.
+	// Change subagent step 0 from 5000 in / 1000 out ($0.03) to 15000 in / 1000 out ($0.06) => root becomes $0.15.
+	exec(`UPDATE mira_agy_subagent_events SET payload='{"step_index":0,"type":"PLANNER_RESPONSE","model":"gemini-4-neon-xhigh","input_tokens":15000,"output_tokens":1000}'::json, updated_at=updated_at+interval '1 second' WHERE thread_id=$1 AND step_index=0`, childThreadID)
+	assertAmounts(0.15, 0.06)
+
+	// 8. Fork write-through sets scope="fork" in mira_agy_session_usage immediately, visible in list.
+	forkReq := uuidClaude()
+	f.call("POST", "/v1/antigravity/sessions/"+sessID+"/fork", map[string]any{"requestId": forkReq, "lastTurnId": turn1})
+	var forkFlag bool
+	if err := f.server.pool.QueryRow(ctx, `SELECT forked FROM mira_agy_session_usage WHERE session_id=$1`, forkReq).Scan(&forkFlag); err != nil || !forkFlag {
+		t.Fatalf("fork write-through missing in mira_agy_session_usage: forked=%v err=%v", forkFlag, err)
+	}
+	forkList := f.call("GET", "/v1/antigravity/conversations", nil)["data"].([]any)
+	var foundFork map[string]any
+	for _, item := range forkList {
+		m := item.(map[string]any)
+		if m["sessionId"] == forkReq {
+			foundFork = m
+		}
+	}
+	if foundFork == nil || foundFork["costEstimate"].(map[string]any)["scope"] != "fork" || foundFork["costEstimate"].(map[string]any)["amount"] != nil {
+		t.Fatalf("forked session list entry unexpected: %+v", foundFork)
 	}
 }

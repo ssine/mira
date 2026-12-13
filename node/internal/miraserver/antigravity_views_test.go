@@ -116,3 +116,27 @@ func TestAntigravityExtractEventImages(t *testing.T) {
 		t.Fatalf("direct image not rewritten cleanly: %+v", second)
 	}
 }
+
+func TestAntigravityUsageProjectionHelpers(t *testing.T) {
+	if len(agyUsageProjectionRevision) != 16 {
+		t.Fatalf("unexpected pricing revision length: %q", agyUsageProjectionRevision)
+	}
+	intPtr := func(v int64) *int64 { return &v }
+	var totals agyCostTotals
+	totals.applyUsage(&agyUsagePayload{
+		InputTokens:  intPtr(1000),
+		OutputTokens: intPtr(200),
+	}, "gemini-4-neon-\x00xhigh")
+	est := totals.estimateMap()
+	models := est["models"].([]string)
+	if len(models) != 1 || strings.Contains(models[0], "\x00") {
+		t.Fatalf("expected NUL-sanitized model name for JSONB safety, got %+v", models)
+	}
+	if _, ok := agyDecodeUsagePayload([]byte(`{}`)); ok {
+		t.Fatal("empty payload should be rejected as stale")
+	}
+	decoded, ok := agyDecodeUsagePayload([]byte(`{"costEstimate":{"status":"complete"},"tokenUsage":{"status":"complete"},"tokenUsageSummary":{"scope":"antigravity_session"}}`))
+	if !ok || len(decoded) != 3 {
+		t.Fatalf("valid projection payload failed decode: ok=%v decoded=%+v", ok, decoded)
+	}
+}

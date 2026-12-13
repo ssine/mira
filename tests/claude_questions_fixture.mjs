@@ -4,6 +4,7 @@ import fs from "node:fs/promises";
 import { fileURLToPath } from "node:url";
 
 export const questionThread = "00000000-0000-4000-8000-0000000000a1";
+export const siblingThread = "00000000-0000-4000-8000-0000000000a2";
 export async function startQuestionFixture({ cacheHistory = false, images = false, compaction = false, longHistory = 0, engine = "claude" } = {}) {
   const nodeId = "00000000-0000-4000-8000-000000000001", accountId = "00000000-0000-4000-8000-000000000002";
   const turnId = "00000000-0000-4000-8000-000000000003", questionId = "00000000-0000-4000-8000-000000000004";
@@ -13,6 +14,8 @@ export async function startQuestionFixture({ cacheHistory = false, images = fals
     claudeAccounts: [{ nodeAccountId: accountId, name: "Claude fixture", enabled: true, configured: true, engine: "claude", reportedAppServer: { status: "ready" } }] };
   const events = [], answers = [], turns = [];
   let failAnswer = false, delayAnswer = false, heldAnswer;
+  const startedAt = Date.now() - 40_000;
+  let sessionUpdatedAt = new Date(startedAt).toISOString();
   const emit = payload => {
     if (engine === "antigravity") {
       if (payload.type === "mira_user") payload = { ...payload, type: "user" };
@@ -28,9 +31,9 @@ export async function startQuestionFixture({ cacheHistory = false, images = fals
         } },
       };
     }
-    events.push({ seq: events.length + 1, turnId, payload, createdAt: new Date(startedAt + events.length * 1000).toISOString() });
+    sessionUpdatedAt = new Date(startedAt + events.length * 1000).toISOString();
+    events.push({ seq: events.length + 1, turnId, payload, createdAt: sessionUpdatedAt });
   };
-  const startedAt = Date.now() - 40_000;
   const fixturePng = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==";
   if (engine === "antigravity") {
     node.capabilities.antigravityRuntimeV1 = true;
@@ -84,7 +87,7 @@ export async function startQuestionFixture({ cacheHistory = false, images = fals
       emit({ type: "mira_completed" });
     }
   }
-  const pageRequests = [], timelineRequests = [], wrongEngineTimelineRequests = [], costRequests = [], imageRequests = [];
+  const pageRequests = [], timelineRequests = [], wrongEngineTimelineRequests = [], costRequests = [], imageRequests = [], siblingSummaryRequests = [];
   let holdHistory = false;
   const heldHistory = new Set();
   const timeline = () => ({
@@ -99,8 +102,54 @@ export async function startQuestionFixture({ cacheHistory = false, images = fals
       messages: [{ at: startedAt, seq: 1, role: "user", preview: "请先让我选择，再继续。" }],
     }],
   });
-  const summary = () => ({ ...session, threadId: questionThread, engine, runtimeNodeId: nodeId, generation: 1, listRoot: true, childCount: 0,
-    itemCount: events.length, updatedAt: new Date().toISOString(), activity: { state: session.activeTurn ? "running" : "idle", turnId: session.activeTurn, generation: 1, itemCount: events.length } });
+  const siblingUpdatedAt = new Date(startedAt - 60_000).toISOString();
+  const siblingSummary = (withUsage = false) => ({
+    sessionId: siblingThread, threadId: siblingThread, engine, nodeId, runtimeNodeId: nodeId, sourceNodeId: nodeId, nodeAccountId: accountId,
+    title: "Antigravity 历史对话", cwd: "/work", model: "gemini-4-neon", generation: 1, listRoot: true, childCount: 0, subagentCount: 0, hasSubagents: false,
+    itemCount: 6, activeTurn: null, updatedAt: siblingUpdatedAt,
+    activity: { state: "idle", turnId: null, generation: 1, itemCount: 6 },
+    ...(withUsage ? {
+      tokenUsage: { inputTokens: 45000, outputTokens: 4000, cachedInputTokens: 30000, status: "complete" },
+      costEstimate: {
+        currency: "USD", basis: "standard", pricingDate: "2026-12-06",
+        pricingSource: "https://ai.google.dev/gemini-api/docs/pricing",
+        status: "complete", amount: 0.14,
+        breakdown: { input: 0.045, cached: 0.0045, write: 0, output: 0.0905 },
+        models: ["gemini-4-neon"], pricedRequests: 1, unpricedRequests: 0, reasons: [],
+      },
+      tokenUsageSummary: {
+        total: { inputTokens: 45000, outputTokens: 4000, cachedInputTokens: 30000, status: "complete" },
+        self: { inputTokens: 45000, outputTokens: 4000, cachedInputTokens: 30000, status: "complete" },
+        includesSubagents: false, subagentCount: 0, scope: "antigravity_session",
+      },
+    } : {}),
+  });
+  const agyCompletedUsage = () => {
+    const costEstimate = {
+      currency: "USD", basis: "standard", pricingDate: "2026-12-06",
+      pricingSource: "https://ai.google.dev/gemini-api/docs/pricing",
+      status: "complete", amount: 0.087,
+      breakdown: { input: 0.03, cached: 0.003, write: 0, output: 0.054 },
+      models: ["gemini-4-neon-xhigh"], pricedRequests: 1, unpricedRequests: 0, reasons: [],
+      outputRate: { outputTokens: 3600, activeMs: 20000 },
+    };
+    const tokenUsage = { inputTokens: 30000, outputTokens: 3600, cachedInputTokens: 20000, status: "complete" };
+    return {
+      costEstimate,
+      tokenUsage,
+      tokenUsageSummary: { total: tokenUsage, self: tokenUsage, includesSubagents: false, subagentCount: 0, scope: "antigravity_session" },
+    };
+  };
+  const summary = (withAgyUsage = false) => ({
+    ...session, threadId: questionThread, engine, runtimeNodeId: nodeId, generation: 1, listRoot: true, childCount: 0,
+    itemCount: events.length, updatedAt: sessionUpdatedAt,
+    activity: { state: session.activeTurn ? "running" : "idle", turnId: session.activeTurn, generation: 1, itemCount: events.length },
+    ...(withAgyUsage && engine === "antigravity" ? (session.activeTurn ? {
+      costEstimate: { currency: "USD", basis: "standard", pricingDate: "2026-12-06", status: "unavailable", amount: null, reasons: [] },
+      tokenUsage: { inputTokens: null, outputTokens: null, cachedInputTokens: null, status: "unavailable" },
+      tokenUsageSummary: { total: { inputTokens: null, outputTokens: null, cachedInputTokens: null, status: "unavailable" }, self: { inputTokens: null, outputTokens: null, cachedInputTokens: null, status: "unavailable" }, includesSubagents: false, subagentCount: 0, scope: "antigravity_session" },
+    } : agyCompletedUsage()) : {}),
+  });
   const source = await fs.readFile(new URL("../node/internal/webassets/webassets.go", import.meta.url), "utf8");
   const csp = source.match(/const contentSecurityPolicy = "([^"]+)"/)[1];
   const server = http.createServer(async (req, res) => {
@@ -108,7 +157,7 @@ export async function startQuestionFixture({ cacheHistory = false, images = fals
     const json = (value, status = 200) => { res.writeHead(status, { "Content-Type": "application/json", "Cache-Control": "no-store" }); res.end(JSON.stringify(value)); };
     let raw = ""; for await (const chunk of req) raw += chunk;
     const body = raw ? JSON.parse(raw) : {};
-    if (path === "/__test/state") return json({ answers, turns, activeTurn: session.activeTurn, held: !!heldAnswer, pageRequests, timelineRequests, wrongEngineTimelineRequests, costRequests, imageRequests });
+    if (path === "/__test/state") return json({ answers, turns, activeTurn: session.activeTurn, held: !!heldAnswer, pageRequests, timelineRequests, wrongEngineTimelineRequests, costRequests, imageRequests, siblingSummaryRequests });
     if (path === "/__test/control") {
       if (body.action === "title") {
         session.autoTitleStatus = body.status;
@@ -163,8 +212,15 @@ export async function startQuestionFixture({ cacheHistory = false, images = fals
       timelineRequests.push(path);
       return json(timeline());
     }
-    if (path === `/v1/${engine}/conversations`) return json({ data: [summary()], projects: [{ key: JSON.stringify([nodeId, "/work"]), nodeId, cwd: "/work", count: 1 }], paged: true });
-    if (path === `/v1/${engine}/conversations/${questionThread}`) return json(summary());
+    if (path === `/v1/${engine}/conversations`) {
+      const list = engine === "antigravity" ? [summary(true), siblingSummary(true)] : [summary()];
+      return json({ data: list, projects: [{ key: JSON.stringify([nodeId, "/work"]), nodeId, cwd: "/work", count: list.length }], paged: true });
+    }
+    if (path === `/v1/${engine}/conversations/${questionThread}`) return json(summary(true));
+    if (engine === "antigravity" && path === `/v1/${engine}/conversations/${siblingThread}`) {
+      siblingSummaryRequests.push(path);
+      return json(siblingSummary(true));
+    }
     if (/^\/v1\/(claude|antigravity)\/conversations\//.test(path)) return json({ error: "missing" }, 404);
     if (path.includes("/runtimes/")) return json(path.endsWith("describe") ? { models: [{ value: "opus", displayName: "Claude" }] } : { status: "ready" });
     if (path.endsWith("/events")) {

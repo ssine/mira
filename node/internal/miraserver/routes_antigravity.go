@@ -596,24 +596,17 @@ func (s *Server) agyConversation(ctx context.Context, id string) (map[string]any
 	}
 	var httpErr *HTTPError
 	if errors.As(err, &httpErr) && httpErr.Status == 404 {
-		return s.agySubagentSummary(ctx, id, true)
+		return s.agySubagentSummary(ctx, id)
 	}
 	return nil, err
 }
 func (s *Server) agySession(ctx context.Context, id string) (map[string]any, error) {
-	session, err := s.agySessionBase(ctx, id)
+	row := s.pool.QueryRow(ctx, `WITH page AS (SELECT `+agySessionPageColumns+` FROM mira_agy_sessions WHERE id=$1)`+agySessionUsageJoinSQL, id)
+	scanned, err := s.agyScanSummaryWithUsage(row)
 	if err != nil {
 		return nil, err
 	}
-	forkedFrom, _ := session["forkedFromSessionId"].(*string)
-	usage, err := s.agyUsageFields(ctx, id, claudeString(session, "model"), forkedFrom != nil)
-	if err != nil {
-		return nil, err
-	}
-	for k, v := range usage {
-		session[k] = v
-	}
-	return session, nil
+	return s.agyAttachSessionUsage(ctx, scanned)
 }
 func (s *Server) agyList(ctx context.Context, w http.ResponseWriter, r *http.Request) error {
 	q := r.URL.Query()
@@ -639,30 +632,42 @@ func (s *Server) agyList(ctx context.Context, w http.ResponseWriter, r *http.Req
 	if len(pair) == 2 {
 		node, cwd = pair[0], pair[1]
 	}
-	rows, e := s.pool.Query(ctx, agySummary+`WHERE archived=$1 AND ($2='' OR node_id::text=$3 AND `+claudeProjectNormalized+`=$4) AND (updated_at,id)<($5,$6::uuid) ORDER BY updated_at DESC,id DESC LIMIT 51`, archived, project, node, cwd, cur.At, cur.ID)
+	rows, e := s.pool.Query(ctx, `WITH page AS (
+  SELECT `+agySessionPageColumns+` FROM mira_agy_sessions
+  WHERE archived=$1 AND ($2='' OR node_id::text=$3 AND `+claudeProjectNormalized+`=$4) AND (updated_at,id)<($5,$6::uuid)
+  ORDER BY updated_at DESC,id DESC LIMIT 51
+)`+agySessionUsageJoinSQL+` ORDER BY s.updated_at DESC, s.id DESC`, archived, project, node, cwd, cur.At, cur.ID)
 	if e != nil {
 		return e
 	}
 	defer rows.Close()
+	var scanned []agyScannedSession
 	for rows.Next() {
-		v, e := s.agyReadSummary(rows)
+		v, e := s.agyScanSummaryWithUsage(rows)
 		if e != nil {
 			return e
 		}
-		data = append(data, v)
+		scanned = append(scanned, v)
 	}
 	rows.Close()
 	if e = rows.Err(); e != nil {
 		return e
 	}
 	var next any
-	if len(data) > 50 {
-		data = data[:50]
-		last := data[49]
-		cur.ID = last["sessionId"].(string)
-		cur.At = last["updatedAt"].(time.Time)
+	if len(scanned) > 50 {
+		scanned = scanned[:50]
+		last := scanned[49]
+		cur.ID = last.id
+		cur.At = last.summary["updatedAt"].(time.Time)
 		raw, _ := json.Marshal(cur)
 		next = base64.RawURLEncoding.EncodeToString(raw)
+	}
+	for _, item := range scanned {
+		attached, e := s.agyAttachSessionUsage(ctx, item)
+		if e != nil {
+			return e
+		}
+		data = append(data, attached)
 	}
 	rows, e = s.pool.Query(ctx, `SELECT node_id::text,`+claudeProjectNormalized+`,max(cwd),count(*),max(updated_at) FROM mira_agy_sessions WHERE archived=$1 GROUP BY 1,2`, archived)
 	if e != nil {

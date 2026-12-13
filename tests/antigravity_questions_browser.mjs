@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { startQuestionFixture, questionThread } from "./claude_questions_fixture.mjs";
+import { startQuestionFixture, questionThread, siblingThread } from "./claude_questions_fixture.mjs";
 
 const { chromium } = await import(process.argv[2] ?? "playwright");
 const fixture = await startQuestionFixture({ engine: "antigravity" });
@@ -109,14 +109,23 @@ try {
       last.querySelector(".trace-rate")?.textContent?.includes("180 tok/s") &&
       last.querySelector(".trace-cost")?.textContent?.includes("$0.09"));
   });
+  // An unopened Antigravity conversation receives projected token usage and
+  // estimated price directly from GET /v1/antigravity/conversations with zero per-row fetches.
+  await page.waitForFunction(id =>
+    document.querySelector(`[data-thread-token-usage="${id}"]`)?.textContent === "45k in · 4k out" &&
+    document.querySelector(`[data-thread-cost="${id}"]`)?.textContent === "· $0.14",
+  siblingThread);
+
   // The title can arrive after the turn has finished with no change in
   // transcript length. Both the open conversation and the sidebar must follow it.
   await page.request.post(fixture.origin + "/__test/control", { data: { action: "title", status: "", title: "检查部署计划" } });
   await page.waitForFunction(id => document.querySelector("#conversationTitle")?.textContent === "检查部署计划" &&
-    document.querySelector(`[data-thread-row="${id}"] strong`)?.textContent === "检查部署计划", questionThread);
+    document.querySelector(`[data-thread-row="${id}"] strong`)?.textContent === "检查部署计划" &&
+    document.querySelector(`[data-thread-cost="${id}"]`)?.textContent === "· $0.09", questionThread);
   const finalState = await (await page.request.get(fixture.origin + "/__test/state")).json();
   assert.ok(finalState.imageRequests.length >= 1, "Antigravity image endpoint was fetched");
   assert.ok(finalState.costRequests.some(p => p.startsWith(`/v1/antigravity/sessions/${questionThread}/costs`)), "Antigravity costs endpoint was fetched");
+  assert.deepEqual(finalState.siblingSummaryRequests, [], "unopened Antigravity list row must not trigger per-row summary fetches");
   assert.deepEqual(finalState.wrongEngineTimelineRequests, []);
   assert.deepEqual(errors, []);
   console.log("PASS: Antigravity questions, pinned timeline, workflow steps, inline images, and turn metrics footer");

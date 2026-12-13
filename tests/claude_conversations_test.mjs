@@ -703,3 +703,92 @@ test("antigravityTrace omits output rate when a steered turn misses steer result
   assert.equal(completeAssistant.turnElapsedMs, 50000);
   assert.deepEqual(completeAssistant.turnOutputRate, { outputTokens: 4000, activeMs: 40000 });
 });
+
+test("Antigravity list rows populate sidebar tokens and cost directly via acceptThreadActivity with zero lazy refetches", async () => {
+  const app = await fs.readFile(new URL("../server/public/app.js", import.meta.url), "utf8");
+  const acceptUsageSrc = app.slice(app.indexOf("function acceptThreadTokenUsage("), app.indexOf("\nfunction threadTokenDisplay(", app.indexOf("function acceptThreadTokenUsage(")));
+  const acceptActivitySrc = app.slice(app.indexOf("function acceptThreadActivity("), app.indexOf("\nfunction renderThreadStates(", app.indexOf("function acceptThreadActivity(")));
+  const costSrc = app.slice(app.indexOf("function rememberThreadCost("), app.indexOf("\nfunction acceptThreadReadState(", app.indexOf("function rememberThreadCost(")));
+  const keySrc = app.slice(app.indexOf("function conversationCostKey("), app.indexOf("\nfunction renderConversationCost(", app.indexOf("function conversationCostKey(")));
+
+  const threads = [
+    {
+      threadId: "agy-root", engine: "antigravity", generation: 1, itemCount: 10, subagentCount: 1, hasSubagents: true,
+      updatedAt: "2026-12-14T00:00:00.000Z", activeTurn: null,
+      activity: { state: "idle", generation: 1, itemCount: 10 },
+      tokenUsage: { inputTokens: 40000, cachedInputTokens: 20000, outputTokens: 3000, status: "complete" },
+      costEstimate: { amount: 0.11, status: "complete", includesSubagents: true, subagentCount: 1 },
+      tokenUsageSummary: {
+        total: { inputTokens: 40000, cachedInputTokens: 20000, outputTokens: 3000, status: "complete" },
+        self: { inputTokens: 30000, cachedInputTokens: 15000, outputTokens: 2000, status: "complete" },
+        subagents: { inputTokens: 10000, cachedInputTokens: 5000, outputTokens: 1000, status: "complete" },
+        includesSubagents: true, subagentCount: 1, scope: "antigravity_session",
+      },
+    },
+    {
+      threadId: "agy-sub", engine: "antigravity", subpath: "subagent/00000000-0000-4000-8000-000000000009",
+      generation: 1, itemCount: 4, subagentCount: 0, hasSubagents: false,
+      updatedAt: "2026-12-14T00:00:00.000Z",
+      activity: { state: "idle", generation: 1, itemCount: 4 },
+      tokenUsage: { inputTokens: 10000, cachedInputTokens: 5000, outputTokens: 1000, status: "complete" },
+      costEstimate: { amount: 0.03, status: "complete" },
+      tokenUsageSummary: {
+        total: { inputTokens: 10000, cachedInputTokens: 5000, outputTokens: 1000, status: "complete" },
+        self: { inputTokens: 10000, cachedInputTokens: 5000, outputTokens: 1000, status: "complete" },
+        includesSubagents: false, scope: "antigravity_subagent",
+      },
+    },
+  ];
+  const rows = threads.map(t => ({
+    dataset: { threadRow: t.threadId },
+    closest: () => null,
+    getBoundingClientRect: () => ({ top: 10, bottom: 50, height: 40 }),
+  }));
+  const fetched = [];
+  const snapshots = new Map();
+  const agent = {
+    threads,
+    tokenUsages: new Map(),
+    costEstimates: new Map(),
+    costRequests: new Map(),
+    costRetryAfter: new Map(),
+    costFrame: null,
+    persistedActivity: new Map(),
+    activeTurns: new Map(),
+    turnThreads: new Map(),
+    readStates: new Map(),
+    threadId: null,
+  };
+  const context = vm.createContext({
+    AbortSignal,
+    agent,
+    agentThreadDrawerOpen: true,
+    document: { hidden: false, body: { dataset: { view: "agentView" } } },
+    $: () => ({
+      getBoundingClientRect: () => ({ top: 0, bottom: 500 }),
+      querySelector: () => null,
+      querySelectorAll: () => rows,
+    }),
+    isNativeEngine: engine => engine === "claude" || engine === "antigravity",
+    threadActivity: id => agent.persistedActivity.get(id) ?? { state: "idle" },
+    acceptThreadReadState: () => {},
+    clientCache: { writeSnapshot: (name, value) => snapshots.set(name, value) },
+    readConversation: async id => { fetched.push(id); return {}; },
+    renderThreadStates: () => {},
+    requestAnimationFrame: cb => cb(),
+  });
+  vm.runInContext(`${acceptUsageSrc}\n${acceptActivitySrc}\n${keySrc}\n${costSrc}`, context);
+
+  for (const thread of threads) context.acceptThreadActivity(thread);
+  assert.equal(agent.costEstimates.get("agy-root").estimate.amount, 0.11);
+  assert.equal(agent.costEstimates.get("agy-root").tokenUsageSummary.includesSubagents, true);
+  assert.equal(agent.tokenUsages.get("agy-root").usage.inputTokens, 40000);
+  assert.equal(agent.costEstimates.get("agy-sub").estimate.amount, 0.03);
+  assert.equal(agent.tokenUsages.get("agy-sub").usage.outputTokens, 1000);
+  assert.ok(snapshots.has("costs"));
+
+  // Sidebar lazy cost loader must skip rows whose list payload already supplied costEstimate.
+  context.loadVisibleSidebarCosts();
+  await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual(fetched, [], "Antigravity list rows with projected costs must not trigger per-row sidebar fetches");
+});

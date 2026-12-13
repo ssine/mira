@@ -405,6 +405,9 @@ func (s *Server) agyFork(ctx context.Context, w http.ResponseWriter, r *http.Req
 	if err != nil {
 		return err
 	}
+	if err = agyRefreshSessionUsageTx(ctx, tx, requestID); err != nil {
+		return err
+	}
 	if err = tx.Commit(ctx); err != nil {
 		return err
 	}

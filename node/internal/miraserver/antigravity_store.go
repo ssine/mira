@@ -334,37 +334,48 @@ func agyAppendEvent(ctx context.Context, tx pgx.Tx, id, turn, operation string, 
 	}
 	var role, body string
 	update, _ := p["update"].(map[string]any)
-	if p["type"] == "user" {
+	eventType, _ := p["type"].(string)
+	sessionUpdate, _ := update["sessionUpdate"].(string)
+	usageRelevant := eventType == "user" || eventType == "steer_ack" || eventType == "result" || eventType == "finished" || sessionUpdate == "config_option_update"
+	if eventType == "user" {
 		role = "user"
 		body, _ = p["text"].(string)
-	} else if update["sessionUpdate"] == "agent_message_chunk" {
+	} else if sessionUpdate == "agent_message_chunk" {
 		content, _ := update["content"].(map[string]any)
 		if content["type"] == "text" {
 			role = "assistant"
 			body, _ = content["text"].(string)
 		}
 	}
-	if body == "" {
-		return nil
-	}
-	if role == "assistant" {
-		if _, err = tx.Exec(ctx, "UPDATE mira_agy_sessions SET latest_prose=$2 WHERE id=$1", id, seq); err != nil {
-			return err
+	if body != "" {
+		if role == "assistant" {
+			if _, err = tx.Exec(ctx, "UPDATE mira_agy_sessions SET latest_prose=$2 WHERE id=$1", id, seq); err != nil {
+				return err
+			}
 		}
-	}
-	body = stringsNoNUL(body)
-	if role == "assistant" {
-		// Join consecutive stream fragments so a phrase spanning two chunks is searchable.
-		tag, e := tx.Exec(ctx, `UPDATE mira_conversation_messages SET body=body||$3
+		body = stringsNoNUL(body)
+		merged := false
+		if role == "assistant" {
+			// Join consecutive stream fragments so a phrase spanning two chunks is searchable.
+			tag, e := tx.Exec(ctx, `UPDATE mira_conversation_messages SET body=body||$3
      WHERE engine='antigravity' AND store_id='' AND thread_id=$1 AND generation=1 AND role='assistant' AND octet_length(body)<65536 AND item_seq=(
        SELECT max(item_seq) FROM mira_conversation_messages WHERE engine='antigravity' AND store_id='' AND thread_id=$1 AND generation=1)
      AND EXISTS(SELECT 1 FROM mira_agy_events WHERE session_id=$1::text::uuid AND seq=$2::bigint-1 AND turn_id=$4 AND payload::text ~ '"sessionUpdate"[[:space:]]*:[[:space:]]*"agent_message_chunk"')`, id, seq, body, turn)
-		if e != nil || tag.RowsAffected() > 0 {
-			return e
+			if e != nil {
+				return e
+			}
+			merged = tag.RowsAffected() > 0
+		}
+		if !merged {
+			if _, err = tx.Exec(ctx, `INSERT INTO mira_conversation_messages(engine,store_id,thread_id,generation,item_seq,role,body,recorded_at) VALUES('antigravity','',$1,1,$2,$3,$4,now())`, id, seq, role, body); err != nil {
+				return err
+			}
 		}
 	}
-	_, err = tx.Exec(ctx, `INSERT INTO mira_conversation_messages(engine,store_id,thread_id,generation,item_seq,role,body,recorded_at) VALUES('antigravity','',$1,1,$2,$3,$4,now())`, id, seq, role, body)
-	return err
+	if usageRelevant {
+		return agyRefreshSessionUsageTx(ctx, tx, id)
+	}
+	return nil
 }
 func (s *Server) agyFinish(ctx context.Context, tx pgx.Tx, id, turn, baseTurn string, c agyCheckpoint, raw []byte) error {
 	status := "failed"

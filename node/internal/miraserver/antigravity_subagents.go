@@ -5,7 +5,6 @@ import (
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"math/big"
 	"net/http"
@@ -187,10 +186,16 @@ ON CONFLICT(session_id,native_id) DO UPDATE SET
 				return nil, err
 			}
 		}
+		if err := agyRefreshSubagentUsageTx(ctx, tx, threadID); err != nil {
+			return nil, err
+		}
 		threads[sub.NativeID] = threadID
 	}
 	if len(threads) > 0 {
 		if _, err := tx.Exec(ctx, `UPDATE mira_agy_sessions SET updated_at=GREATEST(updated_at,now()) WHERE id=$1`, sessionID); err != nil {
+			return nil, err
+		}
+		if err := agyRefreshSessionUsageTx(ctx, tx, sessionID); err != nil {
 			return nil, err
 		}
 	}
@@ -265,9 +270,9 @@ func agySettleSubagents(ctx context.Context, tx pgx.Tx, sessionID, terminalStatu
 	return err
 }
 
-func (s *Server) agySubagentEventTotals(ctx context.Context, whereSQL string, arg string, fallbackModel string) (*agyCostTotals, error) {
+func agySubagentEventTotalsQuery(ctx context.Context, q agyQuerier, whereSQL string, arg string, fallbackModel string) (*agyCostTotals, error) {
 	totals := &agyCostTotals{}
-	rows, err := s.pool.Query(ctx, `SELECT payload::text FROM mira_agy_subagent_events WHERE `+whereSQL+` ORDER BY seq`, arg)
+	rows, err := q.Query(ctx, `SELECT payload::text FROM mira_agy_subagent_events WHERE `+whereSQL+` ORDER BY seq`, arg)
 	if err != nil {
 		return nil, err
 	}
@@ -343,101 +348,21 @@ func agyTotalDollars(t *agyCostTotals) float64 {
 	return agyDollars(sum)
 }
 
-func (s *Server) agySubagentCount(ctx context.Context, sessionID string) (direct int64, total int64, err error) {
-	err = s.pool.QueryRow(ctx, `SELECT
+func agySubagentCountQuery(ctx context.Context, q agyQuerier, sessionID string) (direct int64, total int64, err error) {
+	err = q.QueryRow(ctx, `SELECT
  COALESCE(count(*) FILTER (WHERE parent_thread_id=$1),0),
  COALESCE(count(*),0)
  FROM mira_agy_subagents WHERE session_id=$1`, sessionID).Scan(&direct, &total)
 	return direct, total, err
 }
 
-func (s *Server) agySubagentSummary(ctx context.Context, threadID string, includeUsage bool) (map[string]any, error) {
-	var sessionID, nativeID, parentThreadID, role, typeName, subModel, status string
-	var nodeID, acctID, cwd, sessionModel, effort string
-	var archived bool
-	var activeTurn *string
-	var nextSeq, childCount, itemCount int64
-	var startedAt, updatedAt time.Time
-	err := s.pool.QueryRow(ctx, `SELECT
- sub.session_id::text, sub.native_id::text, sub.parent_thread_id::text,
- sub.role, sub.type_name, sub.model, sub.status, sub.next_seq,
- sub.started_at, sub.updated_at,
- s.node_id::text, s.account_id::text, s.cwd, s.model, s.effort, s.archived, s.active_turn::text,
- (SELECT count(*) FROM mira_agy_subagents c WHERE c.parent_thread_id=sub.thread_id),
- (SELECT count(*) FROM mira_agy_subagent_events e WHERE e.thread_id=sub.thread_id)
- FROM mira_agy_subagents sub
- JOIN mira_agy_sessions s ON s.id=sub.session_id
- WHERE sub.thread_id=$1`, threadID).Scan(
-		&sessionID, &nativeID, &parentThreadID,
-		&role, &typeName, &subModel, &status, &nextSeq,
-		&startedAt, &updatedAt,
-		&nodeID, &acctID, &cwd, &sessionModel, &effort, &archived, &activeTurn,
-		&childCount, &itemCount,
-	)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return nil, claudeError(404, "Antigravity conversation not found")
-	}
+func (s *Server) agySubagentSummary(ctx context.Context, threadID string) (map[string]any, error) {
+	row := s.pool.QueryRow(ctx, `WITH page AS (SELECT `+agySubagentPageColumns+` FROM mira_agy_subagents WHERE thread_id=$1)`+agySubagentUsageJoinSQL, threadID)
+	scanned, err := s.agyScanSubagentWithUsage(row)
 	if err != nil {
 		return nil, err
 	}
-	model := subModel
-	if model == "" {
-		model = sessionModel
-	}
-	actState := "idle"
-	if status == "running" && activeTurn != nil && s.channel.IsConnected(nodeID) {
-		actState = "running"
-	}
-	if itemCount == 0 && nextSeq > 1 {
-		itemCount = nextSeq - 1
-	}
-	out := map[string]any{
-		"engine":          agyEngine,
-		"threadId":        threadID,
-		"sessionId":       sessionID,
-		"subpath":         agySubagentSubpathPrefix + nativeID,
-		"nativeId":        nativeID,
-		"parentThreadId":  parentThreadID,
-		"listRoot":        false,
-		"title":           agySubagentTitle(role, typeName, nativeID),
-		"role":            role,
-		"typeName":        typeName,
-		"status":          status,
-		"cwd":             cwd,
-		"model":           model,
-		"reasoningEffort": effort,
-		"nodeId":          nodeID,
-		"runtimeNodeId":   nodeID,
-		"sourceNodeId":    nodeID,
-		"nodeAccountId":   acctID,
-		"archived":        archived,
-		"generation":      int64(1),
-		"itemCount":       itemCount,
-		"childCount":      childCount,
-		"descendantCount": childCount,
-		"subagentCount":   childCount,
-		"hasSubagents":    childCount > 0,
-		"createdAt":       startedAt,
-		"updatedAt":       updatedAt,
-		"activity":        map[string]any{"state": actState, "generation": 1, "itemCount": itemCount},
-	}
-	if includeUsage {
-		totals, err := s.agySubagentEventTotals(ctx, "thread_id=$1", threadID, model)
-		if err != nil {
-			return nil, err
-		}
-		usage := totals.tokenUsageMap()
-		est := totals.estimateMap()
-		out["tokenUsage"] = usage
-		out["costEstimate"] = est
-		out["tokenUsageSummary"] = map[string]any{
-			"total":             usage,
-			"self":              usage,
-			"includesSubagents": false,
-			"scope":             "antigravity_subagent",
-		}
-	}
-	return out, nil
+	return s.agyAttachSubagentUsage(ctx, scanned)
 }
 
 func (s *Server) agyListChildren(ctx context.Context, w http.ResponseWriter, r *http.Request) error {
@@ -457,45 +382,43 @@ func (s *Server) agyListChildren(ctx context.Context, w http.ResponseWriter, r *
 			return claudeError(400, "Invalid cursor")
 		}
 	}
-	rows, err := s.pool.Query(ctx, `SELECT thread_id::text,started_at FROM mira_agy_subagents
- WHERE parent_thread_id=$1 AND (started_at,thread_id)<($2,$3::uuid)
- ORDER BY started_at DESC,thread_id DESC LIMIT 51`, parent, cur.At, cur.ID)
+	rows, err := s.pool.Query(ctx, `WITH page AS (
+  SELECT `+agySubagentPageColumns+` FROM mira_agy_subagents
+  WHERE parent_thread_id=$1 AND (started_at,thread_id)<($2,$3::uuid)
+  ORDER BY started_at DESC,thread_id DESC LIMIT 51
+)`+agySubagentUsageJoinSQL+` ORDER BY sub.started_at DESC, sub.thread_id DESC`, parent, cur.At, cur.ID)
 	if err != nil {
 		return err
 	}
-	type ref struct {
-		id string
-		at time.Time
-	}
-	var refs []ref
+	var scanned []agyScannedSubagent
 	for rows.Next() {
-		var x ref
-		if err = rows.Scan(&x.id, &x.at); err != nil {
+		item, err := s.agyScanSubagentWithUsage(rows)
+		if err != nil {
 			rows.Close()
 			return err
 		}
-		refs = append(refs, x)
+		scanned = append(scanned, item)
 	}
 	rows.Close()
 	if err = rows.Err(); err != nil {
 		return err
 	}
 	var next any
-	if len(refs) > 50 {
-		refs = refs[:50]
-		last := refs[len(refs)-1]
-		cur.ID = last.id
-		cur.At = last.at
+	if len(scanned) > 50 {
+		scanned = scanned[:50]
+		last := scanned[len(scanned)-1]
+		cur.ID = last.threadID
+		cur.At = last.summary["createdAt"].(time.Time)
 		b, _ := json.Marshal(cur)
 		next = base64.RawURLEncoding.EncodeToString(b)
 	}
-	data := make([]map[string]any, 0, len(refs))
-	for _, x := range refs {
-		item, err := s.agySubagentSummary(ctx, x.id, false)
+	data := make([]map[string]any, 0, len(scanned))
+	for _, item := range scanned {
+		attached, err := s.agyAttachSubagentUsage(ctx, item)
 		if err != nil {
 			return err
 		}
-		data = append(data, item)
+		data = append(data, attached)
 	}
 	return writeJSON(w, 200, map[string]any{"data": data, "paged": true, "nextCursor": next})
 }

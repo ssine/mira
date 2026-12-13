@@ -167,6 +167,7 @@ func (t *agyCostTotals) applyUsage(usage *agyUsagePayload, model string) {
 	t.inputTokens += totalInput
 	t.cachedTokens += cached
 	t.outputTokens += out
+	model = stringsNoNUL(model)
 	price, ok := agyModelPrice(model)
 	if !ok {
 		t.unpriced++
@@ -305,8 +306,12 @@ type agyMetrics struct {
 }
 
 func (s *Server) agyComputeMetrics(ctx context.Context, sessionID, sessionModel string) (*agyMetrics, error) {
+	return agyComputeMetricsQuery(ctx, s.pool, sessionID, sessionModel)
+}
+
+func agyComputeMetricsQuery(ctx context.Context, q agyQuerier, sessionID, sessionModel string) (*agyMetrics, error) {
 	m := &agyMetrics{turns: map[string]*agyTurnMeta{}}
-	rows, err := s.pool.Query(ctx, `SELECT id::text,status,created_at,inherited FROM mira_agy_turns WHERE session_id=$1 ORDER BY created_at,id`, sessionID)
+	rows, err := q.Query(ctx, `SELECT id::text,status,created_at,inherited FROM mira_agy_turns WHERE session_id=$1 ORDER BY created_at,id`, sessionID)
 	if err != nil {
 		return nil, err
 	}
@@ -323,9 +328,8 @@ func (s *Server) agyComputeMetrics(ctx context.Context, sessionID, sessionModel 
 	if err = rows.Err(); err != nil {
 		return nil, err
 	}
-	evRows, err := s.pool.Query(ctx, `SELECT turn_id::text,created_at,payload::text FROM mira_agy_events
- WHERE session_id=$1 AND (payload::text ~ '"type"[[:space:]]*:[[:space:]]*"(user|steer_ack|result|finished)"'
-   OR payload::text ~ '"sessionUpdate"[[:space:]]*:[[:space:]]*"config_option_update"')
+	evRows, err := q.Query(ctx, `SELECT turn_id::text,created_at,payload::text FROM mira_agy_events
+ WHERE session_id=$1 AND `+agyUsageEventFilterSQL+`
  ORDER BY seq`, sessionID)
 	if err != nil {
 		return nil, err
@@ -434,16 +438,12 @@ func (s *Server) agyComputeMetrics(ctx context.Context, sessionID, sessionModel 
 	return m, nil
 }
 
-func (s *Server) agyUsageFields(ctx context.Context, sessionID, sessionModel string, forked bool) (map[string]any, error) {
-	m, err := s.agyComputeMetrics(ctx, sessionID, sessionModel)
-	if err != nil {
-		return nil, err
-	}
-	return s.agyUsageRollup(ctx, sessionID, sessionModel, forked, &m.sessionTotals)
+func (s *Server) agyUsageRollup(ctx context.Context, sessionID, sessionModel string, forked bool, selfTotals *agyCostTotals) (map[string]any, error) {
+	return agyUsageRollupQuery(ctx, s.pool, sessionID, sessionModel, forked, selfTotals)
 }
 
-func (s *Server) agyUsageRollup(ctx context.Context, sessionID, sessionModel string, forked bool, selfTotals *agyCostTotals) (map[string]any, error) {
-	_, subCount, err := s.agySubagentCount(ctx, sessionID)
+func agyUsageRollupQuery(ctx context.Context, q agyQuerier, sessionID, sessionModel string, forked bool, selfTotals *agyCostTotals) (map[string]any, error) {
+	_, subCount, err := agySubagentCountQuery(ctx, q, sessionID)
 	if err != nil {
 		return nil, err
 	}
@@ -451,7 +451,7 @@ func (s *Server) agyUsageRollup(ctx context.Context, sessionID, sessionModel str
 	totalTotals := selfTotals
 	var subTotals *agyCostTotals
 	if subCount > 0 {
-		subTotals, err = s.agySubagentEventTotals(ctx, "session_id=$1", sessionID, sessionModel)
+		subTotals, err = agySubagentEventTotalsQuery(ctx, q, "session_id=$1", sessionID, sessionModel)
 		if err != nil {
 			return nil, err
 		}

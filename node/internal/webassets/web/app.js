@@ -520,7 +520,7 @@ async function loadClaudeTranscript(threadId, options = {}) {
     if (!options.poll || activeBefore !== result.session.activeTurn || Date.now() - (thread._claudeReadAt || 0) > 10_000) {
       const summary = await readConversation(threadId);
       if (agent.threadId !== threadId || agent.selectionEpoch !== epoch) return;
-      summary._claudeReadAt = Date.now(); acceptClaudeSummary(summary); renderReplyProgress();
+      summary._claudeReadAt = Date.now(); acceptClaudeSummary(summary); renderThreadStates(); renderReplyProgress();
     }
     if (!options.poll || result.changed || activeBefore !== (result.session.activeTurn ?? null)) {
       paintClaudeTranscript(threadId, thread, result, options);
@@ -6544,7 +6544,8 @@ async function refreshConversationCost() {
   try {
     const thread = await readConversation(threadId, { includeCost: true });
     if (!panel.open || panel._miraRevision !== job.revision || conversationCostKey(threadId) !== key) return;
-    panel._miraCostKey = key;
+    if (thread.engine === "antigravity") acceptThreadTokenUsage(thread);
+    panel._miraCostKey = conversationCostKey(threadId);
     panel._miraCostAt = Date.now();
     rememberThreadCost(thread);
     renderConversationDetails(thread);
@@ -6759,7 +6760,7 @@ async function openConversationDetails(threadId) {
     acceptThreadTokenUsage(thread, checkedAt);
     rememberThreadCost(thread);
     renderConversationDetails(thread);
-    panel._miraCostKey = costJob.key;
+    panel._miraCostKey = conversationCostKey(threadId);
     panel._miraCostAt = Date.now();
     renderConversationCost(thread.costEstimate ?? { status: "unavailable", amount: null });
     renderThreadStates();
