@@ -234,7 +234,7 @@ func (s *Server) dispatchCollaboration(ctx context.Context, r *collaborationRece
 				return "", false, e
 			}
 			id = session.ID
-		} else if err = s.createAgySession(ctx, args, ignore); err != nil {
+		} else if err = s.createAgySession(ctx, args, strings.TrimSpace(b.Text) != "", ignore); err != nil {
 			return
 		}
 		if err = s.bindCreation(ctx, r, id); err != nil {

@@ -2,6 +2,9 @@ package foundation
 
 import _ "embed"
 
+//go:embed migrations_antigravity_titles.sql
+var antigravityTitlesSQL string
+
 //go:embed migrations_collaboration.sql
 var collaborationSQL string
 
@@ -890,4 +893,5 @@ CREATE INDEX codex_thread_events_provider_idx
 	{Version: 61, Name: "native-account-deletion", SQL: nativeAccountDeletionSQL, Checksum: "0375184ac84ce502b70be8d13780328b1ee2798b18f2a2262facf5a01b383407"},
 	{Version: 62, Name: "android-completion-reads", SQL: completionReadsSQL, Checksum: "6e0eb58603701409114e909f18a2a432d98b086aa93f77e527d92506ff02dc85"},
 	{Version: 63, Name: "conversation-collaboration", SQL: collaborationSQL, Checksum: "da927ed441451cee3c4124279c73c5bf8b6b3d8cfcd4764b18afda257d67f988"},
+	{Version: 64, Name: "antigravity-background-titles", SQL: antigravityTitlesSQL, Checksum: "dcbd0f55cb72286d3332ef88bea01c7f5cd8395185fc76a423caf521cf221bff"},
 }

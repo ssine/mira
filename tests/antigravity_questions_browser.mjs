@@ -109,6 +109,11 @@ try {
       last.querySelector(".trace-rate")?.textContent?.includes("180 tok/s") &&
       last.querySelector(".trace-cost")?.textContent?.includes("$0.09"));
   });
+  // The title can arrive after the turn has finished with no change in
+  // transcript length. Both the open conversation and the sidebar must follow it.
+  await page.request.post(fixture.origin + "/__test/control", { data: { action: "title", status: "", title: "检查部署计划" } });
+  await page.waitForFunction(id => document.querySelector("#conversationTitle")?.textContent === "检查部署计划" &&
+    document.querySelector(`[data-thread-row="${id}"] strong`)?.textContent === "检查部署计划", questionThread);
   const finalState = await (await page.request.get(fixture.origin + "/__test/state")).json();
   assert.ok(finalState.imageRequests.length >= 1, "Antigravity image endpoint was fetched");
   assert.ok(finalState.costRequests.some(p => p.startsWith(`/v1/antigravity/sessions/${questionThread}/costs`)), "Antigravity costs endpoint was fetched");

@@ -1,5 +1,7 @@
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 import test from 'node:test';
+import vm from 'node:vm';
 import { titleMessages, titlePrompt, parseGeneratedTitle, generateThreadTitle } from '../server/public/thread-title.js';
 
 const byteLength = text => new TextEncoder().encode(text).length;
@@ -115,4 +117,69 @@ for (const mode of ['cancel', 'timeout', 'tool']) test(`${mode} interrupts the t
   assert.ok(requests.some(r => r.method === 'turn/interrupt'));
   assert.equal(requests.at(-1).method, 'thread/unsubscribe');
   assert.equal(sockets[0].readyState, 3);
+});
+
+const app = readFileSync(new URL("../server/public/app.js", import.meta.url), "utf8");
+function loadAppFunction(name, globals) {
+  const start = app.indexOf(`async function ${name}(`);
+  assert.notEqual(start, -1);
+  const code = app.slice(start, app.indexOf("\n}", start) + 2);
+  return vm.runInNewContext(`(${code})`, globals);
+}
+
+test("new Antigravity threads opt in once, without running a second title job in the browser", async () => {
+  for (const [text, supported, requests] of [["首条消息", true, 0], ["", true, 0], ["旧版 Server", false, 1]]) {
+    const agent = { activeTurns: new Map(), untitledNewThreadIds: new Set(), projectOpen: new Map() };
+    const thread = { threadId: "session", sessionId: "session", engine: "antigravity", ...(supported ? { autoTitleStatus: "" } : {}) };
+    const noop = () => {};
+    let created, titleCalls = 0;
+    const runtime = {
+      engine: thread.engine, turnRequests: new Map(), steerRequests: new Map(),
+      prepare: noop, reset: noop,
+      call: async (path, body) => { assert.equal(path, "sessions"); created = body; return thread; },
+      send: async () => ({ turnId: "turn" }),
+    };
+    const send = loadAppFunction("sendClaudeMessage", {
+      agent, crypto, engineLabel: () => "Antigravity", conversationEngine: () => thread.engine, nativeRuntime: () => runtime,
+      currentAgentThread: () => agent.threadId && thread, claudeHistoryAcknowledgementRequired: () => false,
+      selectedAccountNode: () => ({ status: "online", nodeId: "node", nodeAccountId: "account" }),
+      selectedConversationModel: () => "model", selectedConversationEffort: noop, conversationSupportsFast: () => false,
+      $: () => ({ value: "/work" }), conversationTimeline: { select: noop }, projectForThread: () => ({ key: "p" }),
+      composerDraftKey: "", composerDraftRemoveKey: "", api: async () => thread, conversationPath: () => "/conversations",
+      prepareTurnInput: async () => ({ nativeAttachments: [] }), loadClaudeTranscript: noop, loadAgentThreads: async () => {},
+      stopAgentRecovery: noop, closeAgentSocket: noop, updateReplyProgress: noop, acceptClaudeSummary: noop,
+      saveComposerDraft: noop, writeBrowserRoute: noop, refreshAccountChoices: noop, renderAgentThreads: noop,
+      regenerateThreadTitle: () => titleCalls++,
+    });
+    await send(text, [], null);
+    assert.equal(created.autoTitle, text ? true : undefined);
+    assert.equal(titleCalls, requests);
+    assert.equal(agent.untitledNewThreadIds.size, 0);
+  }
+});
+
+test("manual Antigravity titles retry invalid output with the conversation model and compare the old title", async () => {
+  const thread = { engine: "antigravity", sessionId: "session", runtimeNodeId: "node", nodeAccountId: "account", title: "原标题", model: "main" };
+  const models = [];
+  let saved;
+  const generate = loadAppFunction("regenerateNativeTitle", {
+    titlePrompt, titleMessages, parseGeneratedTitle, URLSearchParams,
+    antigravityTrace: () => ({ trace: [{ kind: "user", body: "最新请求" }] }),
+    nativeRuntime: () => ({ prepare: async () => {} }),
+    api: async (path, options) => {
+      if (path.includes("/events?")) return { data: [], more: false };
+      const data = JSON.parse(options.body);
+      if (options.method === "PATCH") { saved = data; return {}; }
+      assert.equal(path, "/v1/antigravity/runtimes/node/title");
+      assert.equal(data.normalize, true);
+      assert.match(data.prompt, /最新请求/);
+      models.push(data.model);
+      if (models.length === 1) throw Object.assign(new Error("invalid title"), { status: 502 });
+      return { title: "更新标题" };
+    },
+    agent: {}, syncTitleMenu() {}, readConversation: async () => thread, acceptClaudeSummary() {}, threadMetadataChannel: null, toast() {},
+  });
+  await generate("session", thread, { controller: new AbortController() }, { automatic: false });
+  assert.deepEqual(models, ["", "main"]);
+  assert.deepEqual(saved, { title: "更新标题", expectedTitle: "原标题" });
 });

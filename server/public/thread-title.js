@@ -7,7 +7,7 @@ const TITLE_RESPONSE_MAX_BYTES = 8 * 1024;
 const encoder = new TextEncoder();
 const byteLength = text => encoder.encode(text).length;
 
-const titleInstructions = "Generate a concise, single-line task title of at most 36 characters and under five words where possible. Start with an imperative verb. Capitalize only the first word unless the user's language, proper nouns, acronyms, or code terms require otherwise. Preserve ticket references exactly. Write in the user's language. Do not use quotes, markdown, or trailing punctuation. Do not answer the request.";
+const titleInstructions = "Generate a concise, single-line task title of at most 36 characters and under five words where possible. Start with an imperative verb. Capitalize only the first word unless the user's language, proper nouns, acronyms, or code terms require otherwise. Preserve ticket references exactly. Write in the user's language. Do not use quotes, markdown, or trailing punctuation in the title itself. Do not answer the request.";
 
 function truncateToBytes(text, maxBytes) {
   if (maxBytes <= 0) return "";

@@ -922,7 +922,8 @@ async function sendClaudeMessage(text, attachments, progress, template) {
   if (!agent.threadId) {
     if (!agent.newThreadRequestId) {
       agent.newThreadRequestId = crypto.randomUUID();
-      agent.newThreadRequestSignature = JSON.stringify({ requestId: agent.newThreadRequestId, nodeId, nodeAccountId, cwd, title: text.slice(0, 100), model: requestedModel });
+      agent.newThreadRequestSignature = JSON.stringify({ requestId: agent.newThreadRequestId, nodeId, nodeAccountId, cwd, title: text.slice(0, 100), model: requestedModel,
+        ...(runtime.engine === "antigravity" && text.trim() ? { autoTitle: true } : {}) });
     }
     const session = await runtime.call("sessions", JSON.parse(agent.newThreadRequestSignature));
     const thread = await api(`${conversationPath(runtime.engine)}/${session.sessionId}`);
@@ -935,7 +936,10 @@ async function sendClaudeMessage(text, attachments, progress, template) {
     agent.draftProject = null; agent.projectOpen.set(projectForThread(thread).key, true);
     refreshAccountChoices(nodeAccountId); renderAgentThreads();
     updateReplyProgress(progress, { threadId: thread.threadId });
-    if (text.trim() && isNativeEngine(runtime.engine)) agent.untitledNewThreadIds.add(thread.threadId);
+    // New Antigravity servers own the title request, even after this page closes.
+    if (text.trim() && (runtime.engine === "claude" || !Object.hasOwn(thread, "autoTitleStatus"))) {
+      agent.untitledNewThreadIds.add(thread.threadId);
+    }
   }
   const thread = currentAgentThread();
   let body = runtime.turnRequests.get(thread.sessionId);
@@ -961,7 +965,6 @@ async function sendClaudeMessage(text, attachments, progress, template) {
   }
   updateReplyProgress(progress, { threadId: thread.threadId, turnId: result.turnId, phase: `${engineLabel(runtime.engine)} 正在处理，等待回复…` });
   $("#claudeContinue").checked = false;
-  // Like Codex, the first message of a new conversation gets a generated title.
   if (text.trim() && agent.untitledNewThreadIds.delete(thread.threadId)) {
     void regenerateThreadTitle(thread.threadId, { automatic: true, firstMessage: text });
   }
@@ -1376,7 +1379,17 @@ function renderThreadStates() {
       : activity.state === "interrupted" ? `已中断${unread ? " · 未读" : ""}`
       : activity.state === "unknown" ? `状态待确认${unread ? " · 未读" : ""}`
       : unread ? `${activity.turnId ? "已完成" : "有更新"} · 未读` : "";
-    if (label.dataset.updatedAt) label.dataset.recency = agent.titleJobs.has(id) ? "正在生成标题…" : `${label.dataset.subagent === "true" ? "子对话 · " : ""}${threadTimestamp(label.dataset.updatedAt)}`;
+    const thread = threadsById.get(id);
+    if (thread?.engine === "antigravity") {
+      // Transcript polling may have merged the new title before the next list refresh.
+      const button = row.querySelector("button[data-thread-id]");
+      const title = thread.title || "未命名会话";
+      if (button && button.title !== title) {
+        button.title = title;
+        button.querySelector("strong").textContent = title;
+      }
+    }
+    if (label.dataset.updatedAt) label.dataset.recency = threadTitleStatus(thread) || `${label.dataset.subagent === "true" ? "子对话 · " : ""}${threadTimestamp(label.dataset.updatedAt)}`;
     label.textContent = stateLabel || label.dataset.recency || "";
     label.dataset.state = activity.state;
     label.title = stateLabel ? activity.state === "idle" ? stateLabel : activityLabel(activity, id) : label.dataset.recency || "";
@@ -6218,6 +6231,11 @@ function projectForThread(thread) {
   return { key: JSON.stringify([nodeId, cwd ? path : ""]), nodeId, cwd };
 }
 
+function threadTitleStatus(thread) {
+  if (agent.titleJobs.has(thread?.threadId) || thread?.autoTitleStatus === "pending") return "正在生成标题…";
+  return thread?.autoTitleStatus === "failed" ? "标题生成失败，可在菜单重试" : "";
+}
+
 function renderAgentThreadRow(thread) {
   const row = element("div", "agent-thread-row");
   row.dataset.threadRow = thread.threadId;
@@ -6230,8 +6248,7 @@ function renderAgentThreadRow(thread) {
   button.title = thread.title || "未命名会话";
   const status = element("span", "thread-state-label");
   status.dataset.threadActivity = thread.threadId;
-  status.dataset.recency = agent.titleJobs.has(thread.threadId)
-    ? "正在生成标题…" : `${thread.parentThreadId ? "子对话 · " : ""}${threadTimestamp(thread.updatedAt)}`;
+  status.dataset.recency = threadTitleStatus(thread) || `${thread.parentThreadId ? "子对话 · " : ""}${threadTimestamp(thread.updatedAt)}`;
   status.dataset.updatedAt = thread.updatedAt || "";
   status.dataset.subagent = thread.parentThreadId ? "true" : "false";
   const meta = element("span", "thread-meta");
@@ -6927,15 +6944,18 @@ async function editThreadTitle() {
 
 function syncTitleMenu() {
   const job = agent.titleJobs.get(agent.menuThreadId);
-  $("#threadRegenerateTitle").disabled = Boolean(job || agent.sendPromise || agent.forkPromise || agent.threadActionPromise);
-  $("#threadRegenerateTitle").textContent = job ? (job.saving ? "正在保存标题…" : "正在生成标题…") : "重新生成标题";
-  $("#threadCancelTitle").classList.toggle("hidden", !job || job.saving);
+  const pending = agent.menuThreadId && agent.threads.find(t => t.threadId === agent.menuThreadId)?.autoTitleStatus === "pending";
+  $("#threadRegenerateTitle").disabled = Boolean(pending || job || agent.sendPromise || agent.forkPromise || agent.threadActionPromise);
+  $("#threadRegenerateTitle").textContent = job || pending ? (job?.saving ? "正在保存标题…" : "正在生成标题…") : "重新生成标题";
+  $("#threadCancelTitle").classList.toggle("hidden", !pending && (!job || job.saving));
 }
 
 async function regenerateThreadTitle(threadId, { automatic = false, firstMessage = "" } = {}) {
   if (!threadId || agent.titleJobs.has(threadId)) return;
   const job = { controller: new AbortController(), saving: false };
-  const deadline = setTimeout(() => job.controller.abort(new Error("生成标题超时，原标题已保留，请重试。")), 35_000);
+  // Manual AGY requests allow two 90s attempts plus preparation and reads.
+  const timeout = engineOf(threadId) === "antigravity" ? 210_000 : 35_000;
+  const deadline = setTimeout(() => job.controller.abort(new Error("生成标题超时，原标题已保留，请重试。")), timeout);
   agent.titleJobs.set(threadId, job);
   renderAgentThreads();
   syncTitleMenu();
@@ -7026,21 +7046,22 @@ async function regenerateNativeTitle(threadId, source, job, { automatic, firstMe
     signal.throwIfAborted();
   }
   const request = model => api(`/v1/${engine}/runtimes/${nodeId}/title`, { method: "POST", signal,
-    body: JSON.stringify({ nodeAccountId: source.nodeAccountId || "", prompt, model }) });
+    body: JSON.stringify({ nodeAccountId: source.nodeAccountId || "", prompt, model, ...(engine === "antigravity" ? { normalize: true } : {}) }) });
   // A small/fast model first; accounts or gateways without it use the conversation's model.
   let result;
   if (engine === "antigravity") {
     try { result = await request(""); }
     catch (error) {
       signal.throwIfAborted();
-      if (!source.model || error.status === 409) throw error;
-      result = await request(source.model);
+      if (error.status === 409) throw error;
+      result = await request(source.model || "");
     }
   } else {
     try { result = await request("haiku"); }
     catch (error) { signal.throwIfAborted(); result = await request(source.model || ""); }
   }
-  const title = parseGeneratedTitle(String(result.text || "").replace(/^\s*```(?:json)?\s*|\s*```\s*$/g, "").trim());
+  const title = engine === "antigravity" && result.title ? result.title
+    : parseGeneratedTitle(String(result.text || "").replace(/^\s*```(?:json)?\s*|\s*```\s*$/g, "").trim());
   signal.throwIfAborted();
   job.saving = true;
   syncTitleMenu();
@@ -7409,7 +7430,7 @@ function mergeAgentThreadSummaries(threads, removed = []) {
   if (selected && !agent.threads.some(thread => thread.threadId === selected.threadId) && Boolean(selected.archived) !== agent.showArchived) agent.threads.push(selected);
   return previous.size !== agent.threads.length || agent.threads.some(thread => {
     const before = previous.get(thread.threadId);
-    return !before || ["parentThreadId", "hasSubagents", "listRoot", "childCount", "subagentCount", "title", "archived", "cwd", "runtimeNodeId", "sourceNodeId"].some(key => before[key] !== thread[key]);
+    return !before || ["parentThreadId", "hasSubagents", "listRoot", "childCount", "subagentCount", "title", "autoTitleStatus", "archived", "cwd", "runtimeNodeId", "sourceNodeId"].some(key => before[key] !== thread[key]);
   });
 }
 
@@ -9056,9 +9077,19 @@ $("#threadRegenerateTitle").addEventListener("click", () => {
   $("#threadOptionsMenu").hidePopover();
   void regenerateThreadTitle(threadId);
 });
-$("#threadCancelTitle").addEventListener("click", () => {
-  agent.titleJobs.get(agent.menuThreadId)?.controller.abort();
+$("#threadCancelTitle").addEventListener("click", async () => {
+  const threadId = agent.menuThreadId;
+  const job = agent.titleJobs.get(threadId);
   $("#threadOptionsMenu").hidePopover();
+  if (job) return job.controller.abort();
+  if (engineOf(threadId) !== "antigravity") return;
+  try {
+    const summary = await api(`/v1/antigravity/sessions/${encodeURIComponent(threadId)}`, {
+      method: "PATCH", body: JSON.stringify({ cancelAutoTitle: true }),
+    });
+    acceptClaudeSummary(summary);
+    renderAgentThreads();
+  } catch (error) { toast(error.message); }
 });
 $("#threadExport").addEventListener("click", openThreadExport);
 $("#threadExportCancel").addEventListener("click", () => $("#threadExportDialog").close());

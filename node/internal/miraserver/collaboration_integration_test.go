@@ -156,8 +156,9 @@ func TestCollaborationRoundTrip(t *testing.T) {
 		t.Fatal(overview)
 	}
 	var savedTitle string
-	if err := f.server.pool.QueryRow(ctx, "SELECT title FROM mira_agy_sessions WHERE id=$1", id).Scan(&savedTitle); err != nil || savedTitle != title {
-		t.Fatalf("unexpected participant title %q, err %v", savedTitle, err)
+	var pending bool
+	if err := f.server.pool.QueryRow(ctx, "SELECT title,auto_title_after IS NOT NULL FROM mira_agy_sessions WHERE id=$1", id).Scan(&savedTitle, &pending); err != nil || savedTitle != title || !pending {
+		t.Fatalf("unexpected participant title %q, pending %v, err %v", savedTitle, pending, err)
 	}
 	first := receive()
 	if first["text"] != config.Topic.Text || first["session"] != id || strings.Contains(fmt.Sprint(first["instructions"]), "仅供主持人") {

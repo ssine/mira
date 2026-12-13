@@ -14,11 +14,23 @@ Mira 为登录及执行设置 `AGY_CLI_FORCE_FILE_TOKEN_STORAGE=1`。每个 Goog
 
 共用对话页使用 ACP 协商的模型选项：`describe` 优先读取 `configOptions` 中的基础 `model` 列表并按模型探测各自的 `thought_level` 可选档位（含不支持思考强度的模型，如 Orchestrator）；旧会话或账号中遗留的带档位后缀变体 ID（如 `gemini-4-neon-xhigh`）在前端与 worker 均自动规范到基础模型与对应思考档，且切换模型时同步刷新 `thought_level` 配置项。可发送附件、查看工具活动与编辑、回答问题、在运行中追加输入或中断，再从另一浏览器打开。工具默认获准执行。Node 收到 ACP `session/request_permission` 时选择 `allow_once`，或使用可用的 `allow_always`，将原始请求和自动答复保存为 `permission` 事件后回复原生进程。`elicitation/create` 继续显示问答表单，等待用户输入。历史权限问答仍可回放。项目规则由原生 AGY 加载，Mira 的 Node 指令及 CLI 路径写入本轮私有 `GEMINI.md`。stdio MCP 适配器使用本轮的回环地址和临时凭据调用共享设备工具，Mira Node 身份留在父 worker。命令行可以使用 `mira conversation search <关键词> --engine antigravity` 和 `mira conversation read <会话 ID>`。
 
-- **标题**：上报 `antigravityTitleV1` 的 Node 接受管理员 `POST /v1/antigravity/runtimes/{nodeId}/title` `{nodeAccountId,prompt,model?}`（`prompt` 不超过 64 KiB），在空临时目录内禁用全部工具权限运行一次无状态 ACP 请求，优先选用可用 Flash 模型与低思考档，返回 `{text}`。新建会话发出首条消息时自动生成标题，菜单支持重新生成；`PATCH /v1/antigravity/sessions/{id}` 支持 `expectedTitle` 并发比对（冲突返回 409），避免覆盖用户同时进行的手动重命名。
+- **标题**：网页与协作派工在创建新会话时启用[后台自动命名](#后台自动命名)。对话菜单支持取消、重新生成和手动改名。
 - **上下文压缩**：`agy 1.5.25` 触发自动压缩或手动 `/compact` 时会将检查点写入会话 SQLite `steps`（`step_type = 23`）。worker 在恢复后跳过历史步骤索引，于运行期间和轮次结束时捕获本轮新增检查点并持久化 `compaction` 事件（含触发方式、压缩前 token 及摘要），Web 与 CLI 读取投影结合后续 `usage_update` 展示压缩前后 token 及可折叠摘要。[Google ACP 文档](https://antigravity.google/docs/ide/extensions/acp/)
 - **分支（整段或任意轮次结束位置）**：管理员 `POST /v1/antigravity/sessions/{id}/fork` `{requestId,lastTurnId?}`（按 `requestId` 幂等，参数不一致返回 409）从 `lastTurnId`（缺省取 `saved_turn`）沿 `base_turn` 因果链克隆已完成/已中断轮次的事件和消息索引到独立新会话，按需复制目标轮次增量基线链及紧凑 v2 快照分块（并重映射 `delta_base_turn`，跳过目标之前冗大的旧版 `raw-v1` 快照），标记克隆轮次 `inherited = true`、记录 `forked_from_session_id`/`forked_from_turn_id` 且自动编号标题。后续首轮请求 `GET /v1/antigravity/storage/{turn}/base` 会得到 `fork: true`，worker 恢复快照后调用 ACP `session/fork` 生成独立原生会话 ID，并在打包新快照前清理旧 `base.nativeId` 文件。继承轮次不计入分支会话的总费用与用量统计（`scope: "fork"`）。
 - **节点本地会话缓存与侧栏状态**：上报 `antigravitySessionCacheV1` / `antigravitySessionCacheStatusV1` 的 Node 为每个会话保留可淘汰的本地目录 `runtimes/antigravity/sessions/<sessionId>/`（默认容量 4 GiB，可通过 `POST /v1/antigravity/runtimes/{nodeId}/cache-status` 与 `cache-configure` 读写，`maxBytes: 0` 关闭）。每轮开始前先移除 `cache-meta.json` 并按服务端权威 `saved_turn` 与 `contentSha256` 校验本地 SQLite 打包摘要：命中则免下载直接续聊并保留本地 `brain/` 目录，失配/失败/分支则清空后从服务端重建；轮次结束在 `finish` 成功后才原子写回 `cache-meta.json`，并在同步完 Google 令牌后删除缓存目录中的临时 `antigravity-oauth-token` 副本。管理员 `GET /v1/antigravity/sessions/{id}/cache` 将节点缓存与服务端 `saved_turn` 核对后投影到侧栏圆圈。
 - **子 Agent 映射（`antigravitySubagentsV1`）**：上报 `antigravitySubagentsV1` 的 Node 在轮次执行期间定期与轮次结束时扫描 `brain/<childNativeId>/.system_generated/logs/transcript.jsonl`，结合原生 SQLite `steps` 中的 `invoke_subagent` 元数据（`Role`/`TypeName`/`conversationId`）与子会话首条消息的 `sender`，按 `step_index` 增量镜像到 `POST /v1/antigravity/storage/{turn}/subagents`（不把 `brain/` 打进 checkpoint）。worker 同时按父/子 SQLite `callId` 自动过滤 `agy` 混入主会话 ACP 流的子 Agent 工具调用，并为 `invoke_subagent` 卡片附带确定性子对话 ID 与角色标题。服务端通过 `mira_agy_subagents` / `mira_agy_subagent_events` 暴露侧栏子树（`GET /v1/antigravity/conversations?view=children&parentThreadId=...`）、只读子对话分页（`GET /v1/antigravity/sessions/{id}/history?subpath=subagent/<nativeId>`）、CLI 读取（`mira conversation read` 的 `children` 与子对话直读）及子 Agent 用量与费用汇总（`tokenUsageSummary.subagents`、`costEstimate.subagentAmount`）。
+
+## 后台自动命名
+
+网页在有首条文本时向 `POST /v1/antigravity/sessions` 传入 `autoTitle: true`。Server 在创建协作参与者时也为文本任务启用该选项。两者先保留首条消息的开头作为临时标题。旧版客户端未传此参数时仍可自行生成。旧会话、分支和仅附件的网页新会话不自动命名。
+
+迁移 64 给 `mira_agy_sessions` 增加两个可空字段和一个待处理时间索引。已有行和旧 Server 的插入默认不参与。新会话启用时将 `auto_title_attempts` 设为零，首轮预留与首条事件在同一事务设置 `auto_title_after`。首轮确认执行或结束后，Server 的两个后台消费者从首条事件读取消息、模型和所属轮次的 Node、账号。标题任务不另存消息，不依赖浏览器。领取时将下次可领取时间推迟两分钟，释放行锁后再调用模型。Server 停止后，未提交结果的任务可在此时间后恢复。恢复任务只生成标题，不重发会话输入。
+
+Node 需上报 `antigravityTitleV1`。它在空临时目录中禁用工具，优先使用可用的 Flash 模型和低思考档。Node 等待 80 秒，worker 限时 85 秒，Server 每次等待最多 90 秒。要求返回 `{"title":"简短标题"}`，也接受简短的单行纯文本，最终保留至多 36 个 Unicode 字符。调用失败或输出无效时，后台等 15 秒再用首轮模型试一次，未指定模型则沿用快速模型选择。两次都失败会保留临时标题。会话摘要通过 `autoTitleStatus` 返回 `pending`、`failed` 或空串。
+
+管理员可用 `POST /v1/antigravity/runtimes/{nodeId}/title` 发送 `{nodeAccountId,prompt,model?,normalize?}`。发往 Node 的 prompt 至多 64 KiB。旧请求仍返回 `{text}`。新网页手动重试时使用最近至多八条正文和 `normalize: true`，Server 返回校验后的 `{title}`，格式错误返回 502。网页为两次请求和准备过程预留 210 秒。
+
+`PATCH /v1/antigravity/sessions/{id}` 支持 `{title,expectedTitle?}`，原标题不符返回 409。写入标题或提交 `{cancelAutoTitle:true}` 会清除后台任务，正在生成的结果不会覆盖手动保存的标题。已发出的模型调用可能仍会结束。标题写入不改变对话活动时间。
 
 ## 存储与恢复
 

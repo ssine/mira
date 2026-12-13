@@ -37,6 +37,7 @@ export async function startQuestionFixture({ cacheHistory = false, images = fals
     node.antigravityAccounts = node.claudeAccounts.map(account => ({ ...account, engine, name: "Antigravity fixture" }));
     node.claudeAccounts = [];
     session.title = "Antigravity 问答回归";
+    session.autoTitleStatus = "";
     emit({ type: "permission", method: "session/request_permission", params: { toolCall: { title: "Read project files" } },
       result: { outcome: { outcome: "selected", optionId: "allow" } } });
   }
@@ -109,6 +110,10 @@ export async function startQuestionFixture({ cacheHistory = false, images = fals
     const body = raw ? JSON.parse(raw) : {};
     if (path === "/__test/state") return json({ answers, turns, activeTurn: session.activeTurn, held: !!heldAnswer, pageRequests, timelineRequests, wrongEngineTimelineRequests, costRequests, imageRequests });
     if (path === "/__test/control") {
+      if (body.action === "title") {
+        session.autoTitleStatus = body.status;
+        if (body.title) session.title = body.title;
+      }
       if (body.action === "hold-history") holdHistory = true;
       if (body.action === "release-history") { holdHistory = false; for (const release of heldHistory) release(); heldHistory.clear(); }
       if (body.action === "append-history") emit({ type: "assistant", uuid: "new-saved", message: { id: "new-saved", content: [{ type: "text", text: "新保存的回复，缓存也应更新。" }] } });
