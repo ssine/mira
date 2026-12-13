@@ -39,7 +39,26 @@ def wait(expression, timeout=20):
         time.sleep(.2)
     raise AssertionError('browser condition timed out: ' + expression)
 
+def sample_pdf():
+    # One page with a green square, generated locally without a PDF library.
+    paint = '0 0.7 0.3 rg 20 20 160 160 re f'
+    objects = [
+        '<< /Type /Catalog /Pages 2 0 R >>',
+        '<< /Type /Pages /Kids [3 0 R] /Count 1 >>',
+        '<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] /Resources <<>> /Contents 4 0 R >>',
+        f'<< /Length {len(paint)} >>\nstream\n{paint}\nendstream',
+    ]
+    pdf = '%PDF-1.4\n'
+    offsets = []
+    for number, obj in enumerate(objects, 1):
+        offsets.append(len(pdf))
+        pdf += f'{number} 0 obj\n{obj}\nendobj\n'
+    start = len(pdf)
+    pdf += 'xref\n0 5\n0000000000 65535 f \n' + ''.join(f'{n:010} 00000 n \n' for n in offsets)
+    return (pdf + f'trailer\n<< /Size 5 /Root 1 0 R >>\nstartxref\n{start}\n%%EOF\n').encode('ascii')
+
 root = Path(fixture['root'])
+(root / '示例.pdf').write_bytes(sample_pdf())
 thread = str(uuid.uuid4())
 turn = str(uuid.uuid4())
 rollout = root / 'codex-home' / 'sessions' / '2026' / '10' / '04' / f'rollout-2026-10-04-{thread}.jsonl'
@@ -47,6 +66,7 @@ rollout.parent.mkdir(parents=True, exist_ok=True)
 message = '[Read document](readme.md)\n\n[Browse directory](' + str(root) + '/)\n\n[Browse ZIP](bundle.zip)\n\n[Website](site/pages/index.html)\n\n[Source](readme.md:3)'
 message += '\n\n[Large source](big.txt)\n\n[Distant line](big.txt:15000)'
 message += '\n\n[Website in new window](site/index.html)'
+message += '\n\n[PDF](示例.pdf)'
 if fixture.get('media'):
     message += '\n\n[Audio](sample.wav)\n\n[Video](sample.webm)'
 records = [
@@ -62,10 +82,11 @@ owned = set()
 try:
     own = run('open', fixture['base'])['active']; owned.add(own)
     # A disposable test account; no production cookies or credentials are read.
-    wait("Boolean(document.querySelector(\"#loginView\"))")
+    wait("document.querySelector('#loginView:not(.hidden), #dashboardView:not(.hidden)') !== null")
     if evaluate("!document.querySelector('#loginView').classList.contains('hidden')"):
         run('fill', '#password', os.environ.get('MIRA_TEST_ADMIN_PASSWORD','mira-local-admin-password'))
         run('click', '#loginForm button[type=submit]')
+        wait("!document.querySelector('#dashboardView').classList.contains('hidden')")
     imported = evaluate("""async () => {
       const auth=await fetch('/v1/admin/session').then(r=>r.json());
       const r=await fetch(%s,{method:'POST',headers:{'Content-Type':'application/json','x-mira-csrf':auth.csrfToken},body:JSON.stringify({path:%s,storeId:'personal'})});
@@ -97,6 +118,29 @@ try:
         activate(selector)
         if evaluate("document.querySelector('#nodeFileReader')?.textContent.includes('请选择') || document.querySelector('#nodeFileReader')?.textContent.includes('请选')"):
             activate('#nodeFileReader button')
+
+    open_reference('a[data-node-file-path$="示例.pdf"]')
+    wait("document.querySelector('#nodeFileReader iframe.file-pdf') !== null")
+    assert evaluate("!document.querySelector('#nodeFileReader iframe.file-pdf').hasAttribute('sandbox')"), \
+        'Chromium blocks its native PDF viewer in sandboxed frames'
+    assert evaluate("""async () => {
+      const frame = document.querySelector('#nodeFileReader iframe.file-pdf');
+      const download = document.querySelector('#nodeFileActions [data-file-action="download"]');
+      const response = await fetch(frame.src, {headers: {Range: 'bytes=0-4'}});
+      return frame.title === '示例.pdf' &&
+        new URL(frame.src).pathname === '/v1/files/content' &&
+        new URL(download.href).searchParams.get('download') === 'true' &&
+        response.status === 206 && response.headers.get('Content-Type') === 'application/pdf' &&
+        response.headers.get('Content-Security-Policy').includes('sandbox') &&
+        await response.text() === '%PDF-';
+    }"""), 'PDF preview must keep the protected stream and the separate download action'
+    evaluate('mw:Object.defineProperty(navigator, "pdfViewerEnabled", {value:false, configurable:true}).pdfViewerEnabled')
+    evaluate("[...document.querySelectorAll('#nodeFileReader button')].find(b=>b.textContent==='刷新').click()")
+    wait("document.querySelector('#nodeFileReader .file-reader-body')?.textContent.includes('请下载后查看')")
+    assert evaluate("!document.querySelector('#nodeFileReader iframe') && !!document.querySelector('#nodeFileActions a[download]')")
+    evaluate('mw:delete navigator.pdfViewerEnabled')
+    activate('#nodeFileClose')
+    print('Agent PDF → native viewer frame, protected Range stream and download: passed')
 
     open_reference('a[data-node-file-path$="big.txt"]:not([data-node-file-line])')
     wait("document.querySelector('#nodeFileReader .file-source-line') !== null")
@@ -133,6 +177,10 @@ try:
 
     before = {row['index'] for row in run('tabs')['tabs']}
     open_reference('a[data-node-file-path$="site/index.html"]')
+    # Imported history can lack a producing Node. Choosing one opens the reader
+    # where the user launches the site explicitly.
+    if evaluate("document.querySelector('#nodeFileDialog').open"):
+        activate('#nodeFileActions [data-file-action="site"]')
     popup = None
     for _ in range(60):
         added = [row for row in run('tabs')['tabs'] if row['index'] not in before]

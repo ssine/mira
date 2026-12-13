@@ -291,7 +291,19 @@ export class FileReader {
         const media = el(videos.includes(ext) ? 'video' : 'audio', 'file-media'); media.controls = true; media.preload = 'metadata'; media.src = url; this.body.append(media);
         const speed = el('select'); speed.setAttribute('aria-label','播放速度'); for (const value of [.5,1,1.25,1.5,2]) { const o = el('option', '', `${value}×`); o.value = value; o.selected = value === 1; speed.append(o); } speed.onchange = () => { media.playbackRate = Number(speed.value); }; toolbar.append(speed); media.onerror = () => this.showError(new Error('媒体读取失败或客户端不支持此编码；可以下载查看')); return;
       }
-      if (ext === 'pdf') { const frame = el('iframe','file-pdf'); frame.title = name; frame.setAttribute('sandbox',''); frame.src = url; this.body.append(frame); return; }
+      if (ext === 'pdf') {
+        if (navigator.pdfViewerEnabled === false) {
+          this.body.append(el('p', '', '当前浏览器未启用 PDF 预览，请下载后查看。'));
+          return;
+        }
+        // Chromium blocks its native PDF viewer in sandboxed iframes. Keep
+        // the authenticated stream URL and its server-enforced CSP and nosniff.
+        const frame = el('iframe', 'file-pdf');
+        frame.title = name;
+        frame.src = url;
+        this.body.append(frame);
+        return;
+      }
       if (['html','htm'].includes(ext) && this.website) { const site = el('a', 'ghost', '作为网站打开'); site.href = workspaceURL(ref, { site: true }); site.target = '_blank'; site.rel = 'noopener'; toolbar.insertBefore(site, download); }
       this.markdown = ['md','markdown','mdown'].includes(ext);
       const saved=this.states.get(this.stateKey(ref));

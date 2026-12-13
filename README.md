@@ -6,6 +6,8 @@ Mira 把 Windows、WSL、Linux、NAS 和 Android 组织成一个由用户批准�
 顺序和热历史；可选的对象存储只保存不可变、按哈希校验的冷历史正文（见
 [冷历史](docs/cold-history.md)）。
 
+1.0.179 修复 Edge 和 Chrome 在对话侧栏与文件工作区中无法显示 PDF 的问题。浏览器关闭内置 PDF 阅读器时，页面会提示下载。升级 Server 后重新打开控制台即可生效，无需升级执行节点或迁移数据库。
+
 1.0.178 修复多 Agent 同批并排对比与侧边栏分组的四处前端展示问题：并排模式下隐藏共享底部 `#conversationSteps` 并将各 Agent 步骤/Todo 列表固定渲染在各自列内；原生引擎自动补拉更早分页且 Codex 改用 `outline=1` 与增量去重合并，避免长会话截断初始 prompt 或重复成对消息；将工具流内截图归入对应折叠工具组、补齐 `functions.exec` 统计与按需懒加载详情；侧边栏同批成员按组内最新活跃时间强绑定聚合、内部保持固定槽位顺序且不再被穿插对话或折叠阈值拆散。升级 Server 并刷新页面生效（无数据库迁移）。
 
 1.0.177 为 Web 控制台和 PWA 增加[双入口选路](docs/web-console-design.md#optional-dual-https-ingress)。启用后，普通线路与直连线路共享登录，页面地址保持不变。完成首次缓存后，即使原入口不可用，也能通过另一条线路打开应用。默认仍使用单入口，首次切换到共享 Cookie 时需重新登录。静态网站预览允许同一预览站点内的页面通过 iframe 嵌入作品。
@@ -327,13 +329,13 @@ Supervisor 和 Web 已合并进同一个原生 Mira 镜像，运行时不需要 
 Linux（也适用于 WSL，支持 amd64/arm64）：
 
 ```sh
-curl -fsSL https://raw.githubusercontent.com/ssine/mira/main/scripts/install.sh | sh -s -- --role node --server https://mira.example.com --version 1.0.178
+curl -fsSL https://raw.githubusercontent.com/ssine/mira/main/scripts/install.sh | sh -s -- --role node --server https://mira.example.com --version 1.0.179
 ```
 
 Windows x64（在管理员 PowerShell 中运行）：
 
 ```powershell
-powershell.exe -NoProfile -ExecutionPolicy Bypass -Command "& ([scriptblock]::Create((irm 'https://raw.githubusercontent.com/ssine/mira/main/scripts/install.ps1'))) -Role node -Server 'https://mira.example.com' -Version '1.0.178'"
+powershell.exe -NoProfile -ExecutionPolicy Bypass -Command "& ([scriptblock]::Create((irm 'https://raw.githubusercontent.com/ssine/mira/main/scripts/install.ps1'))) -Role node -Server 'https://mira.example.com' -Version '1.0.179'"
 ```
 
 命令会下载并校验指定 Release、安装并启动 Node，然后向 Server 提交注册申请。显式版本可以避免查询
