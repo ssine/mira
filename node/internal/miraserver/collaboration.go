@@ -161,7 +161,7 @@ func (s *Server) routeCollaboration(ctx context.Context, w http.ResponseWriter, 
 	op := strings.TrimPrefix(r.URL.Path, collabPrefix)
 	scope := "node"
 	switch op {
-	case "templates", "configure", "overview", "control", "render", "parents":
+	case "templates", "configure", "overview", "control", "render", "parents", "activity":
 		scope = "admin"
 	}
 	p, err := s.authorize(ctx, w, r, scope, authOptions{ClientType: "cli", CSRF: true})

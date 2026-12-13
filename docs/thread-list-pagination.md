@@ -65,6 +65,13 @@ head discovery every 10 seconds and at most two expanded child-head checks per
 poll. It does not repeatedly reload all previously visited pages. Structural
 renders retain disclosure state, focus and sidebar scroll position.
 
+The sidebar polls the administrator-only `GET /v1/collaboration/activity` once
+per activity refresh. Its `waiting` array lists the IDs of delegating conversations,
+their creation ancestors in the same run and the host. The server derives this
+set from pending requests and completion notifications, including those outside
+the loaded pages. Only idle rows use the lighter blue background. The snapshot
+does not change turn state, read positions or composer controls.
+
 Opening a conversation reads its transcript independently of root and ancestor
 lists. A failed or unfinished first page retries the paged endpoint; only a
 successful non-paged response enables the legacy list fallback. Late ancestor

@@ -455,6 +455,7 @@ const collaboration = new Collaboration({
   getNode: () => dashboardNodes.get($("#agentRuntimeNode").value),
   openThread: id => resumeAgentThread(id),
   rerender: () => renderAgentThreads(),
+  activityChanged: () => renderThreadStates(),
   syncComposer: () => syncConversationSendUi(),
   onStop: id => agent.loadedThreadIds.delete(id),
 });
@@ -1372,13 +1373,15 @@ function renderThreadStates() {
     const read = agent.readStates.get(id);
     const unread = Boolean(read && read.latestItemSeq > read.readItemCount);
     const row = label.closest(".agent-thread-row");
+    const waiting = activity.state === "idle" && collaboration.waiting.has(id);
     row.dataset.state = activity.state;
+    row.dataset.collaborating = String(waiting);
     row.dataset.unread = String(unread);
     const stateLabel = activity.state === "running" ? `进行中${unread ? " · 有新内容" : ""}`
       : activity.state === "failed" ? `执行失败${unread ? " · 未读" : ""}`
       : activity.state === "interrupted" ? `已中断${unread ? " · 未读" : ""}`
       : activity.state === "unknown" ? `状态待确认${unread ? " · 未读" : ""}`
-      : unread ? `${activity.turnId ? "已完成" : "有更新"} · 未读` : "";
+      : unread ? `${activity.turnId && !waiting ? "已完成" : "有更新"} · 未读` : "";
     const thread = threadsById.get(id);
     if (thread?.engine === "antigravity") {
       // Transcript polling may have merged the new title before the next list refresh.
@@ -1392,7 +1395,7 @@ function renderThreadStates() {
     if (label.dataset.updatedAt) label.dataset.recency = threadTitleStatus(thread) || `${label.dataset.subagent === "true" ? "子对话 · " : ""}${threadTimestamp(label.dataset.updatedAt)}`;
     label.textContent = stateLabel || label.dataset.recency || "";
     label.dataset.state = activity.state;
-    label.title = stateLabel ? activity.state === "idle" ? stateLabel : activityLabel(activity, id) : label.dataset.recency || "";
+    label.title = waiting ? "协作仍在进行" : activity.state === "idle" ? label.textContent : activityLabel(activity, id);
     const { usage, summary } = threadTokenDisplay(id, threadsById.get(id));
     const usageLabel = row.querySelector("[data-thread-token-usage]");
     if (usageLabel) {
@@ -1539,6 +1542,7 @@ function scheduleThreadActivity(delay = threadActivity(agent.threadId).state ===
 
 async function refreshThreadActivity() {
   void collaboration.refresh().catch(() => {});
+  void collaboration.refreshActivity();
   void refreshConversationResidency();
   if (agent.activityRequest) return agent.activityRequest;
   const checkedAt = Date.now();
@@ -7316,6 +7320,7 @@ async function restoreClientSnapshots() {
 
 async function loadAgentThreads() {
   ++agent.threadListRequest;
+  void collaboration.refreshActivity();
   const pager = threadPager();
   if (pager.archived !== agent.showArchived) {
     pager.reset(agent.showArchived);

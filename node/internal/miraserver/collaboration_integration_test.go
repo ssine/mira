@@ -104,6 +104,64 @@ func TestCollaborationTitleUTF8Boundaries(t *testing.T) {
 	}
 }
 
+func TestCollaborationActivity(t *testing.T) {
+	f := newClaudeFixture(t)
+	f.collabCLI("activity", nil, 403)
+	exec := func(q string, args ...any) {
+		t.Helper()
+		if _, err := f.server.pool.Exec(context.Background(), q, args...); err != nil {
+			t.Fatal(err)
+		}
+	}
+	check := func(want ...string) {
+		t.Helper()
+		got, ok := f.call("GET", collabPrefix+"activity", nil)["waiting"].([]any)
+		if !ok || len(got) != len(want) {
+			t.Fatalf("waiting = %v, want %v", got, want)
+		}
+		seen := map[any]bool{}
+		for _, id := range got {
+			seen[id] = true
+		}
+		for _, id := range want {
+			if !seen[id] {
+				t.Fatalf("missing %s in %v", id, got)
+			}
+		}
+	}
+	host, child, middle, leaf := uuidClaude(), uuidClaude(), uuidClaude(), uuidClaude()
+	exec("INSERT INTO mira_collaboration_runs(root_id) VALUES($1)", host)
+	add := func(source, target any, kind, status string, notify bool) string {
+		t.Helper()
+		id := uuidClaude()
+		exec(`INSERT INTO mira_collaboration_requests(id,root_id,source_id,target_id,kind,engine,status,notify,digest)
+ VALUES($1,$2,$3,$4,$5,'claude',$6,$7,'x')`, id, host, source, target, kind, status, notify)
+		return id
+	}
+	add(host, child, "create", "completed", false)
+	add(child, middle, "create", "completed", false)
+	check() // A configured run and creation history do not imply activity.
+	request := add(middle, nil, "create", "queued", true)
+	check(host, child, middle)
+	exec("UPDATE mira_collaboration_requests SET status='running',target_id=$2 WHERE id=$1", request, leaf)
+	check(host, child, middle)
+	exec("UPDATE mira_collaboration_requests SET status='completed' WHERE id=$1", request)
+	check(host, child, middle) // The subscription has not been consumed yet.
+	exec("UPDATE mira_collaboration_requests SET notify=false WHERE id=$1", request)
+	callback := add(leaf, middle, "completion", "dispatching", false)
+	check(host, child, middle)
+	exec("UPDATE mira_collaboration_requests SET status='completed' WHERE id=$1", callback)
+	check()
+	add(nil, uuidClaude(), "create", "running", false)
+	check() // A standalone CLI launch has no waiting conversation.
+	add(child, leaf, "send", "running", false)
+	add(host, leaf, "send", "queued", false)
+	exec("UPDATE mira_collaboration_runs SET state='paused' WHERE root_id=$1", host)
+	check(host, child)
+	exec("UPDATE mira_collaboration_runs SET state='stopped' WHERE root_id=$1", host)
+	check()
+}
+
 func TestCollaborationRoundTrip(t *testing.T) {
 	f := newClaudeFixture(t)
 	ctx := context.Background()

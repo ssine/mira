@@ -71,6 +71,7 @@ export function sidebarTree(threads, parents, projects, edges, projectForThread)
 
 export class Collaboration {
   parents = new Map();
+  waiting = new Set();
   sources = new Map();
   pending = null;
   overview = null;
@@ -225,6 +226,27 @@ export class Collaboration {
       }
     }
   }
+  // One snapshot for the whole sidebar, including collapsed and off-page
+  // branches. Keep it separate from the selected conversation's overview.
+  async refreshActivity() {
+    if (this.checkingActivity) return;
+    this.checkingActivity = true;
+    let waiting;
+    try {
+      const data = await this.api(base + "activity", { signal: AbortSignal.timeout(5000) });
+      waiting = data.waiting;
+      this.activityChecked = Date.now();
+    } catch {
+      if (Date.now() - this.activityChecked < 20_000) return;
+      waiting = [];
+    } finally {
+      this.checkingActivity = false;
+    }
+    const next = new Set(waiting);
+    if (next.size === this.waiting.size && [...next].every(id => this.waiting.has(id))) return;
+    this.waiting = next;
+    this.activityChanged();
+  }
   async refresh(force = false) {
     const id = this.threadId;
     if (!id || this.getThreadId() !== id) return;
@@ -310,6 +332,7 @@ export class Collaboration {
     if (action === "stopped" && !confirm(this.overview.collaborative ? "停止主持对话的当前回合和仍在执行的委派任务？" : "下次继续对话时停用模板？")) return;
     await this.post("control", { threadId: this.overview.rootId, action });
     if (action === "stopped") this.onStop(this.overview.rootId);
+    void this.refreshActivity();
     await this.refresh(true);
   }
   async compare(updateRoute = true) {

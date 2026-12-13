@@ -80,8 +80,11 @@ async function startCollaborationFixture() {
   const nowMs = Date.now();
   const iso = offsetMs => new Date(nowMs + offsetMs).toISOString();
   const tinyPng = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=";
+  let waiting = true;
   codexThreads.set(prodHostId, {
     ...codexThreads.get(soloId), threadId: prodHostId, title: "主持调研", updatedAt: iso(-40_000),
+    activity: { state: "idle", turnId: "host-turn" },
+    readState: { generation: 1, latestItemSeq: 2, readItemCount: 0 },
   });
   codexThreads.set(soloInterleavedId, {
     engine: "codex",
@@ -212,6 +215,13 @@ async function startCollaborationFixture() {
     const parsed = body ? (() => { try { return JSON.parse(body); } catch { return {}; } })() : {};
 
     if (path === "/__test/state") return json({ starts, activation, presets: [...presets.values()] });
+    if (path === "/__test/host") {
+      waiting = parsed.waiting;
+      const host = codexThreads.get(prodHostId);
+      host.activity.state = parsed.state;
+      if (parsed.read) host.readState.readItemCount = host.readState.latestItemSeq;
+      return json({});
+    }
     if (path === "/healthz") return json({ status: "ok", adminConfigured: true, version: "test" });
     if (path === "/v1/auth/config") return json({ adminConfigured: true });
     if (path === "/v1/admin/session") return json({ user: { username: "admin" }, csrfToken: "csrf-test" });
@@ -221,6 +231,7 @@ async function startCollaborationFixture() {
     if (path === "/v1/push/config") return json({ supported: false });
     if (path === "/v1/codex/accounts/status") return json({ data: [] });
 
+    if (path === "/v1/collaboration/activity") return json({ waiting: waiting ? [prodHostId] : [] });
     if (path === "/v1/collaboration/templates") return json({ data: [{ id: "auto", name: "自动协作", prompt: "主持人 {{selected_agents}}", revision: 1 }] });
     if (path === "/v1/collaboration/render") return json({ instructions: "TEMPLATE FIXTURE --original " + parsed.topicId });
     if (path === "/v1/collaboration/configure") {
@@ -514,6 +525,34 @@ try {
   await page.goto(`${fixture.origin}/?thread=${soloId}`);
   await page.locator(".trace-card.assistant").waitFor();
   assert.equal(await page.locator("#conversationBatchBar").isHidden(), true, "solo conversation must not show batch bar");
+
+  // The host is unselected and its off-page participant has never been expanded.
+  const host = page.locator(`#agentThreadList [data-thread-row="${prodHostId}"]`);
+  const hostColor = () => host.evaluate(row => getComputedStyle(row).backgroundColor);
+  const updateHost = async (state, waiting, read = false) => {
+    await page.request.post(`${fixture.origin}/__test/host`, { data: { state, waiting, read } });
+    await page.evaluate(() => document.dispatchEvent(new Event("visibilitychange")));
+    const collaborating = state === "idle" && waiting;
+    await page.locator(`[data-thread-row="${prodHostId}"][data-state="${state}"][data-collaborating="${collaborating}"][data-unread="${!read}"]`).waitFor();
+  };
+  await host.locator('[data-thread-activity][title="协作仍在进行"]').waitFor();
+  assert.equal(await host.getAttribute("data-state"), "idle");
+  assert.equal(await host.getAttribute("data-unread"), "true");
+  assert.doesNotMatch(await host.textContent(), /已完成/);
+  const waitingColor = await hostColor();
+  await updateHost("running", true);
+  const runningColor = await hostColor();
+  await updateHost("idle", true);
+  assert.equal(await hostColor(), waitingColor);
+  await updateHost("idle", false);
+  const unreadColor = await hostColor();
+  assert.match(await host.textContent(), /已完成 · 未读/);
+  await updateHost("idle", true, true);
+  assert.equal(await hostColor(), waitingColor);
+  await updateHost("idle", false, true);
+  const normalColor = await hostColor();
+  assert.equal(normalColor, await page.locator(`[data-thread-row="${soloId}"]`).evaluate(row => getComputedStyle(row).backgroundColor));
+  assert.equal(new Set([normalColor, waitingColor, runningColor, unreadColor]).size, 4);
 
   // The same-directory participant and two isolated workspaces all belong to the host.
   const branch = page.locator(`#agentThreadList details[data-subagent-parent="${prodHostId}"]`);

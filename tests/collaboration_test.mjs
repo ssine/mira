@@ -140,6 +140,32 @@ test("parent lookup is paged and only fetches newly visible IDs", async () => {
   assert.equal(view.parents.get(threads[100].threadId), "host");
 });
 
+test("sidebar activity is shared across selections and expires on a prolonged outage", async () => {
+  let calls = 0, changes = 0;
+  const view = Object.assign(Object.create(Collaboration.prototype), {
+    waiting: new Set(),
+    async api(path) {
+      calls++;
+      assert.equal(path, "/v1/collaboration/activity");
+      return { waiting: calls === 1 ? ["host", "inner"] : ["inner", "host"] };
+    },
+    activityChanged() { changes++; },
+  });
+  await Promise.all([view.refreshActivity(), view.refreshActivity()]);
+  assert.equal(calls, 1);
+  assert.deepEqual(view.waiting, new Set(["host", "inner"]));
+  view.threadId = "unrelated";
+  await view.refreshActivity();
+  assert.equal(changes, 1);
+  view.api = async () => { throw new Error("offline"); };
+  await view.refreshActivity();
+  assert.equal(view.waiting.size, 2);
+  view.activityChecked -= 21_000;
+  await view.refreshActivity();
+  assert.equal(view.waiting.size, 0);
+  assert.equal(changes, 2);
+});
+
 test("a human follow-up in an Agent turn keeps its ordinary user label", async () => {
   const cards = ["first", "steer", "other"].map((key, i) => ({
     key, dataset: { turnId: i < 2 ? "delegated" : "manual" },

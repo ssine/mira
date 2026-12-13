@@ -70,6 +70,8 @@ func (s *Server) withPrompt(ctx context.Context, id, base string) (string, error
 func (s *Server) collaborationAdmin(ctx context.Context, w http.ResponseWriter, r *http.Request, op string) error {
 	if r.Method == "GET" {
 		switch op {
+		case "activity":
+			return s.collaborationActivity(ctx, w)
 		case "parents":
 			return s.collaborationDirectory(ctx, w, r)
 		case "templates":
@@ -279,6 +281,32 @@ func (s *Server) configureCollaboration(ctx context.Context, c promptConfigurati
 		return err
 	}
 	return tx.Commit(ctx)
+}
+
+// Read the pending queue independently of the sidebar's loaded pages. A
+// completion reverses the endpoints, so its recipient is the waiting party.
+// Follow creation edges only within this run: a send may borrow a conversation
+// from another tree without delegating work on behalf of that tree.
+func (s *Server) collaborationActivity(ctx context.Context, w http.ResponseWriter) error {
+	rows, err := s.pool.Query(ctx, `WITH RECURSIVE waiting(root_id,thread_id) AS (
+ SELECT q.root_id,CASE WHEN q.kind='completion' THEN q.target_id ELSE q.source_id END
+ FROM mira_collaboration_requests q JOIN mira_collaboration_runs r USING(root_id)
+ WHERE r.state<>'stopped' AND (q.status IN ('queued','dispatching','running') OR q.notify)
+ UNION
+ SELECT w.root_id,c.source_id FROM waiting w JOIN mira_collaboration_requests c
+ ON c.root_id=w.root_id AND c.target_id=w.thread_id AND c.kind='create'
+ WHERE w.thread_id<>w.root_id AND c.source_id IS NOT NULL
+)
+SELECT thread_id::text FROM waiting WHERE thread_id IS NOT NULL
+UNION SELECT root_id::text FROM waiting WHERE thread_id IS NOT NULL`)
+	if err != nil {
+		return err
+	}
+	ids, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		return err
+	}
+	return writeJSON(w, 200, map[string]any{"waiting": ids})
 }
 
 func (s *Server) collaborationOverview(ctx context.Context, w http.ResponseWriter, id string) error {
