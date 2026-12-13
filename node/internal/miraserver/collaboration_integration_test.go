@@ -83,6 +83,27 @@ func (f *claudeFixture) collabNode() <-chan map[string]any {
 	}()
 	return turns
 }
+func TestCollaborationTitleUTF8Boundaries(t *testing.T) {
+	for _, tc := range []struct {
+		text  string
+		limit int
+		want  string
+	}{
+		{"abc", 2, "ab"},
+		{"中", 0, ""},
+		{"a中", 2, "a"},
+		{"a中", 3, "a"},
+		{"a中b", 4, "a中"},
+		{"ab🙂c", 5, "ab"},
+		{"aé", 2, "a"},
+		{"中🙂", 7, "中🙂"},
+	} {
+		if got := truncate(tc.text, tc.limit); got != tc.want {
+			t.Errorf("truncate(%q, %d) = %q, want %q", tc.text, tc.limit, got, tc.want)
+		}
+	}
+}
+
 func TestCollaborationRoundTrip(t *testing.T) {
 	f := newClaudeFixture(t)
 	ctx := context.Background()
@@ -101,7 +122,10 @@ func TestCollaborationRoundTrip(t *testing.T) {
 		t.Fatal("missing agents")
 	}
 	f.collabCLI("templates", nil, 403)
-	config := promptConfiguration{ThreadID: host, Name: "Auto", Prompt: collaborationPrompt, TopicID: uuidClaude(), Topic: &originalTask{Text: "  原文\n不要改代码。\n"}, Targets: []agentPresetTarget{{Engine: "antigravity", NodeID: f.nodeID, NodeAccountID: account}, {Engine: "claude", NodeID: f.nodeID}}}
+	// Byte 100 is only the first byte of 一. PostgreSQL must get a valid
+	// title while the participant receives the entire original task.
+	title := strings.Repeat("中", 33)
+	config := promptConfiguration{ThreadID: host, Name: "Auto", Prompt: collaborationPrompt, TopicID: uuidClaude(), Topic: &originalTask{Text: "  " + title + "一起研究\n不要改代码。\n"}, Targets: []agentPresetTarget{{Engine: "antigravity", NodeID: f.nodeID, NodeAccountID: account}, {Engine: "claude", NodeID: f.nodeID}}}
 	f.call("POST", collabPrefix+"configure", config)
 	turns := f.collabNode()
 	stop := f.server.startCollaboration(ctx)
@@ -130,6 +154,10 @@ func TestCollaborationRoundTrip(t *testing.T) {
 	overview := f.call("GET", collabPrefix+"overview?threadId="+id, nil)
 	if overview["rootId"] != host || overview["collaborative"] != true || strings.Contains(fmt.Sprint(overview), "remainingCreates") {
 		t.Fatal(overview)
+	}
+	var savedTitle string
+	if err := f.server.pool.QueryRow(ctx, "SELECT title FROM mira_agy_sessions WHERE id=$1", id).Scan(&savedTitle); err != nil || savedTitle != title {
+		t.Fatalf("unexpected participant title %q, err %v", savedTitle, err)
 	}
 	first := receive()
 	if first["text"] != config.Topic.Text || first["session"] != id || strings.Contains(fmt.Sprint(first["instructions"]), "仅供主持人") {
@@ -394,7 +422,8 @@ func TestCollaborationOriginalPerSlot(t *testing.T) {
 	}
 	host, _, _ := f.reserved()
 	a := agentPresetTarget{Engine: "claude", NodeID: f.nodeID}
-	original := &originalTask{Text: "  原始课题\n\n保留所有标点。\t\n", Attachments: []originalAttachment{{Path: "/work/原件.txt", Name: "原件.txt", MIME: "text/plain"}}}
+	// Exercise Claude with a four-byte character straddling the title limit.
+	original := &originalTask{Text: "  " + strings.Repeat("文", 33) + "🙂原始课题\n\n保留所有标点。\t\n", Attachments: []originalAttachment{{Path: "/work/原件.txt", Name: "原件.txt", MIME: "text/plain"}}}
 	config := promptConfiguration{ThreadID: host, Name: "自动协作", Prompt: collaborationPrompt, Targets: []agentPresetTarget{a, a}, TopicID: uuidClaude(), Topic: original}
 	instructions := f.call("POST", collabPrefix+"configure", config)["instructions"].(string)
 	for _, needle := range []string{"a1", "a2", "--original " + config.TopicID, "每个 Agent", "独立", "工作目录", "整合"} {

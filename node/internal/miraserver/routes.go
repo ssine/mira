@@ -7,6 +7,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/ssine/mira/node/internal/miraserver/foundation"
 )
@@ -326,6 +327,10 @@ func (server *Server) route(ctx context.Context, response http.ResponseWriter, r
 func truncate(value string, maximum int) string {
 	if len(value) <= maximum {
 		return value
+	}
+	// Keep the byte budget without splitting a UTF-8 character in a text column.
+	for maximum > 0 && !utf8.RuneStart(value[maximum]) {
+		maximum--
 	}
 	return value[:maximum]
 }
