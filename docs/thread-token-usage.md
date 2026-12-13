@@ -107,6 +107,12 @@ in output. Long-context multipliers use the individual request's input length, n
 input. Integer nanodollars avoid per-request rounding loss. Missing history, unknown model prices and
 metadata ahead of history produce partial/unavailable estimates, not invented zero costs.
 
+The 2026-12-13 table adds [GPT-6.3 Astra](https://developers.openai.com/api/docs/models/gpt-6.3-astra).
+Standard input, cache read, 30-minute cache write and output cost $8/$0.40/$10/$40
+per million tokens. Above 272,000 input tokens, the entire request uses
+$16/$0.80/$20/$60 per million tokens. Codex reports a single cache-write count,
+so the estimate uses the 30-minute rate.
+
 The 2026-12-10 table adds GPT-6.2 Astra and Sol. Per million tokens, Standard
 input, cache read, 30-minute cache write and output cost $8/$0.40/$10/$40 for
 [Astra](https://developers.openai.com/api/docs/models/gpt-6.2-astra) and

@@ -33,6 +33,20 @@ func TestCostCacheEvictionAndStaleWriters(t *testing.T) {
 }
 
 func TestPostgresPricingUpdateRebuildsUnknownModelCosts(t *testing.T) {
+	for _, fixture := range []struct {
+		model  string
+		amount float64
+	}{
+		{"gpt-6.1-sol", .0605},
+		{"gpt-6.3-astra", .242},
+	} {
+		t.Run(fixture.model, func(t *testing.T) {
+			testRepriceUnknownModel(t, fixture.model, fixture.amount)
+		})
+	}
+}
+
+func testRepriceUnknownModel(t *testing.T, model string, want float64) {
 	endpoint := os.Getenv("MIRA_VIEWS_TEST_DATABASE_URL")
 	if endpoint == "" {
 		t.Skip("set MIRA_VIEWS_TEST_DATABASE_URL")
@@ -66,7 +80,7 @@ func TestPostgresPricingUpdateRebuildsUnknownModelCosts(t *testing.T) {
  VALUES($1,'thread',1,2,'{}',1)`, store)
 	request := usageRecord(usage(100000, 80000, 1000, 5000), usage(100000, 80000, 1000, 5000), "turn")
 	request["timestamp"] = "2026-10-04T00:00:00Z"
-	for index, item := range []map[string]any{contextRecord("gpt-6.1-sol", "turn"), request} {
+	for index, item := range []map[string]any{contextRecord(model, "turn"), request} {
 		raw, err := json.Marshal(item)
 		if err != nil {
 			t.Fatal(err)
@@ -77,14 +91,14 @@ func TestPostgresPricingUpdateRebuildsUnknownModelCosts(t *testing.T) {
 	// The old Server already consumed this unchanged canonical history, but
 	// neither its checkpoint nor its account ledger could price the model.
 	legacy := NewCostProjection(false, []string{})
-	legacy.model, legacy.turnID, legacy.last = "gpt-6.1-sol", "turn", [4]int64{100000, 80000, 5000, 1000}
+	legacy.model, legacy.turnID, legacy.last = model, "turn", [4]int64{100000, 80000, 5000, 1000}
 	legacy.costTotals = costTotals{observed: true, unpriced: 1, reasons: []string{"unknown_model"}}
 	saved, err := json.Marshal(checkpointCost(legacy, ""))
 	if err != nil {
 		t.Fatal(err)
 	}
 	exec(`INSERT INTO mira_account_cost_checkpoints(store_id,thread_id,generation,revision,source_key,item_seq,checkpoint)
- VALUES($1,'thread',1,'pricing-before-gpt-6.1-sol','["", null]',2,$2::jsonb)`, store, string(saved))
+ VALUES($1,'thread',1,'pricing-before-model-added','["", null]',2,$2::jsonb)`, store, string(saved))
 	exec(`INSERT INTO mira_account_cost_entries(store_id,thread_id,item_seq,happened_at,turn_id,provider,observed,priced,unpriced,long_requests,input,cached,write,output,models,reasons)
  VALUES($1,'thread',2,'2026-10-04T00:00:00Z','turn','',true,0,1,0,0,0,0,0,'{}','{unknown_model}')`, store)
 
@@ -100,16 +114,16 @@ func TestPostgresPricingUpdateRebuildsUnknownModelCosts(t *testing.T) {
  WHERE c.store_id=$1 AND e.item_seq=2`, store).Scan(&revision, &priced, &unpriced, &amount); err != nil {
 		t.Fatal(err)
 	}
-	if revision != accountCostRevision || priced != 1 || unpriced != 0 || !closeFloat(amount, .0605) {
+	if revision != accountCostRevision || priced != 1 || unpriced != 0 || !closeFloat(amount, want) {
 		t.Fatalf("account ledger retained old pricing: revision=%s priced=%d unpriced=%d amount=%v", revision, priced, unpriced, amount)
 	}
 	thread := Thread{ThreadID: "thread", Generation: 1, ItemCount: 2}
 	estimate, err := service.GetThreadCost(ctx, store, thread)
-	if err != nil || estimate["status"] != "complete" || estimate["amount"] != .0605 {
+	if err != nil || estimate["status"] != "complete" || estimate["amount"] != want {
 		t.Fatalf("rebuilt conversation cost: %#v %v", estimate, err)
 	}
 	turns, err := service.GetTurnCosts(ctx, store, thread, []string{"turn"})
-	if err != nil || turns["turn"]["status"] != "complete" || turns["turn"]["amount"] != .0605 {
+	if err != nil || turns["turn"]["status"] != "complete" || turns["turn"]["amount"] != want {
 		t.Fatalf("historical turn cost: %#v %v", turns, err)
 	}
 }

@@ -7,7 +7,7 @@ import (
 )
 
 const (
-	PricingDate           = "2026-12-10"
+	PricingDate           = "2026-12-13"
 	PricingSource         = "https://developers.openai.com/api/docs/pricing"
 	DeepSeekPricingSource = "https://api-docs.deepseek.com/quick_start/pricing/"
 	costPredicate         = `payload::text ~ '"type"[[:space:]]*:[[:space:]]*"(turn_context|thread_settings_applied|token_count)"'`
@@ -27,6 +27,7 @@ var modelPrices = map[string]modelPrice{
 	"DeepSeek-V4.1-Flash":     deepSeekFlashPrice,
 	"deepseek-flash":          deepSeekFlashPrice,
 	"DeepSeek-V4.1-Flash-Alt": deepSeekFlashPrice,
+	"gpt-6.3-astra":           {input: 8_000, cached: 400, write: 10_000, output: 40_000, hasWrite: true, longContext: 272_000},
 	"gpt-6.2-astra":           {input: 8_000, cached: 400, write: 10_000, output: 40_000, hasWrite: true, longContext: 272_000},
 	"gpt-6.2-sol":             {input: 2_000, cached: 100, write: 2_500, output: 10_000, hasWrite: true, longContext: 272_000},
 	"gpt-6.1-sol":             {input: 2_000, cached: 100, write: 2_500, output: 10_000, hasWrite: true, longContext: 272_000},

@@ -103,6 +103,7 @@ func TestCostProjectionPricesStandardAndLongContextRequests(t *testing.T) {
 		model   string
 		amounts [4]float64
 	}{
+		{"gpt-6.3-astra", [4]float64{.232, .242, .706, 1.392016}},
 		{"gpt-6.2-astra", [4]float64{.232, .242, .706, 1.392016}},
 		{"gpt-6.2-sol", [4]float64{.058, .0605, .1765, .348004}},
 		{"gpt-6.1-sol", [4]float64{.058, .0605, .1765, .348004}},
