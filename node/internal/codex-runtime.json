@@ -1,6 +1,6 @@
 {
   "schemaVersion": 1,
-  "version": "0.177.3-mira.1",
-  "upstreamVersion": "0.177.3",
-  "patchSHA256": "bb7bf7e4420b431943b22d44bfdea9c1af7d96bc5f589638d8c92aab3ce54041"
+  "version": "0.177.4-mira.1",
+  "upstreamVersion": "0.177.4",
+  "patchSHA256": "ea3022720b827044d3a5cb73db1fe588a71b56644ff4c69a0f3fdac8e4557bd7"
 }

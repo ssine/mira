@@ -4,14 +4,14 @@ Mira currently needs a small patch on top of the official Codex source tree so t
 App Server processes can use the remote PostgreSQL-backed ThreadStore adapter.
 
 - Upstream: <https://github.com/openai/codex>
-- Base tag: `rust-v0.177.3` (pinned in repository-root `CODEX_VERSION`)
-- Base commit: `58a34cdec079` (annotated tag object: `2fa942ab837a`)
-- Patch source commit: `7c63d7d92e29`
+- Base tag: `rust-v0.177.4` (pinned in repository-root `CODEX_VERSION`)
+- Base commit: `50c90d2e9294` (annotated tag object: `14cc20e95e9a`)
+- Patch source commit: `80d868da1284`
 
 Apply it to a clean checkout:
 
 ```bash
-git clone --branch rust-v0.177.3 https://github.com/openai/codex.git codex
+git clone --branch rust-v0.177.4 https://github.com/openai/codex.git codex
 git -C codex am ../patches/codex/0001-feat-thread-store-add-remote-PostgreSQL-adapter.patch
 ```
 
@@ -24,6 +24,11 @@ Linux amd64 and Windows amd64. The resulting `mira-codex-package` includes the e
 as an independent Codex runtime, downloaded by the Node on demand. The Node probes the remote ThreadStore configuration before advertising a build
 as compatible. Updating `CODEX_VERSION` therefore requires rebasing this patch and passing both
 release matrix builds, not just changing the version file.
+
+Runtime `0.177.4-mira.1` keeps a bounded ordinal cursor for each acknowledged thread prefix.
+It negotiates per-history media dictionaries and checkpoint references with Mira Server.
+An older Server receives ordinary records. Restores verify object and canonical row hashes
+before passing the original items to Codex.
 
 Runtime `0.177.3-mira.1` rebases the adapter onto upstream Codex 0.177.3.
 Its bundled catalog defaults to `gpt-6.3-astra`. Remote stores persist
