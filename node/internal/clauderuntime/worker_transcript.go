@@ -37,11 +37,7 @@ func (s *workerStorage) Mirror(configDir string, raw json.RawMessage) error {
 		// Claude can report the physical path for a symlinked account or
 		// projects directory. Resolve only the trusted root; the reported
 		// filename is a label and never authorizes a filesystem read.
-		physical, resolveErr := filepath.EvalSymlinks(projects)
-		if resolveErr != nil {
-			return errors.New("Claude mirror path is outside account projects")
-		}
-		rel, err = filepath.Rel(physical, frame.FilePath)
+		rel, err = physicalMirrorRel(projects, frame.FilePath)
 		if err != nil || !filepath.IsLocal(rel) {
 			return errors.New("Claude mirror path is outside account projects")
 		}
