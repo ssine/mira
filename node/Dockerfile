@@ -15,7 +15,7 @@ RUN test "$(cat VERSION)" = "$MIRA_VERSION" \
 FROM debian:bookworm-slim
 
 RUN apt-get update \
-  && apt-get install --yes --no-install-recommends ca-certificates curl procps util-linux \
+  && apt-get install --yes --no-install-recommends ca-certificates curl \
   && groupadd --gid 1000 node \
   && useradd --uid 1000 --gid node --create-home --shell /bin/sh node \
   && rm -rf /var/lib/apt/lists/*

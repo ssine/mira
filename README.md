@@ -7,6 +7,8 @@ Mira 把 Windows、WSL、Linux、NAS 和 Android 组织成一个由用户批准�
 
 1.0.184 引入可选的图片和音频去重（schema 66）。Server 按内容存储 Codex、Claude、Antigravity 的媒体，校验远端副本后释放数据库中的二进制正文。Claude 网页按需获取图片。托管 Codex 升级到 `0.177.4-mira.1`，减少压缩历史时的重复读取和传输。首次开启写入前请阅读[回滚限制](docs/media-storage.md)。
 
+同一版本还将[托管 Claude](docs/claude-code-integration.md) 改为由 Go 直接启动 Claude Code `2.1.341`。本机 CLI 和托管会话共享经过校验的原生程序，无需安装 Node.js 或 npm。Mira 内置账号 HTTP 和 SOCKS 代理，保留显式指定外部 sing-box 的选项。Linux 和 WSL 直接管理 PTY，通过 `/proc` 读取进程列表。
+
 1.0.183 为 [Antigravity 托管会话](protocol/antigravity-sessions-v1.md)补齐可重建的数据库用量与费用读投影（schema 65），使侧边栏列表（含根对话与展开的子 Agent）直接返回并显示 token 用量及估算费用，无需逐行补拉，与 Claude 保持一致。从 1.0.182 升级时 Server 自动执行纯增量迁移 65（历史会话按需自愈缓存），刷新网页即生效，无需更新执行节点。
 
 1.0.182 修复[自动协作](docs/agent-collaboration.md)截断中文标题时可能导致 Claude 和 Antigravity 子对话创建失败的问题。标题只在完整字符处截断，参与者收到的原文保持不变。侧边栏不再为协作子对话单列 Workspace 或重复计数。参与者沿用自己的工作目录，在主持对话下展开查看。同目录的普通对话仍然可见。从 1.0.180 升级只需更新 Server 并刷新网页，无需迁移数据库或更新执行节点。

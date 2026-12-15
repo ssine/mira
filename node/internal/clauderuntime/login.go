@@ -119,13 +119,7 @@ func (p *loginProcess) cancel() {
 }
 
 func (m *Manager) claudeBinary() (string, error) {
-	if binary := os.Getenv("MIRA_NODE_CLAUDE_BINARY"); binary != "" {
-		return binary, nil
-	}
-	if path := sdkExecutable(m.dir); path != "" {
-		return path, nil
-	}
-	return "", errors.New("Claude Code executable is unavailable; prepare the runtime first")
+	return preparedBinary(m.dir)
 }
 
 func (m *Manager) loginCall(params map[string]any) (any, error) {

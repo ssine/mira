@@ -35,10 +35,9 @@ mira codex --account <selector> --offline exec "..."
 | 默认参数 | `never`、`danger-full-access`；非官方 API 服务商或开启明文兼容时额外附加 `features.mira_plaintext_context=true` 与 `agents.max_threads=1000` | 账号 model、effort |
 | 代理 | 账号 egress | 账号 egress |
 
-三种引擎的 CLI 与托管会话均使用账号的独立代理。本机 Node 在线时，CLI 通过 Unix 套接字或 Windows 命名管道租用同一账号入口。每组完全相同的上游和凭据共享一个 sing-box，各账号分别记账。最后一次使用结束后，Node 短暂保温再回收。远端 Server 离线不会影响本机租用；本机 Node 未运行时，CLI 启动私有网关并在退出时回收。
+三种引擎的 CLI 与托管会话均使用账号的独立代理。本机 Node 在线时，CLI 通过 Unix 套接字或 Windows 命名管道租用同一账号入口。Mira 内建 HTTP 和 SOCKS 入口，按配置连接 HTTP 或 SOCKS5 上游。相同的上游和凭据共享转发后端，各账号分别记账。显式配置 `MIRA_NODE_SING_BOX` 可继续使用指定的外部 sing-box。最后一次使用结束后，Node 短暂保温再回收。远端 Server 离线不会影响本机租用；本机 Node 未运行时，CLI 启动私有网关并在退出时回收。
 
-Claude Code 可执行文件依次取 `MIRA_NODE_CLAUDE_BINARY`、Node 为当前版本准备的 SDK、其他已准备的
-SDK（最新优先），最后是 `PATH` 中的 `claude`。启动器不会下载或安装 Claude Code。
+Claude 启动器与托管会话共享固定版本的原生 CLI 缓存。首次启动会按操作系统、架构和 Linux libc 下载官方平台包，校验 SHA-512 和 CLI 版本后原子写入缓存。已有安装可以使用显式的 `MIRA_NODE_CLAUDE_BINARY`、已准备的本地原生包、旧 SDK 中的 CLI 或 `PATH` 上的 `claude`。缓存可离线复用。
 
 启动器与 Web 托管会话共享同一个账号目录，不复制凭据：OAuth refresh token 轮换后，复制出来的
 另一份凭据会失效。不要在启动的会话里 `/logout` 或重新登录，凭据变更应在 Mira 账号页完成。

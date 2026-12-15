@@ -61,7 +61,7 @@ func TestCLIInstallationResolution(t *testing.T) {
 func TestInstallationSettingsAreAllowlisted(t *testing.T) {
 	state := t.TempDir()
 	content := "# service environment\nCODEX_BINARY=/opt/codex/bin/codex\nexport MIRA_NODE_SING_BOX=\"/opt/sing-box\"\n" +
-		"MIRA_NODE_CODEX_CACHE='/data/cache'\nDATABASE_URL=postgresql://secret\nPATH=/evil\nMIRA_NODE_TOKEN=secret\nMIRA_NODE_CLAUDE_NODE=/from/file\n"
+		"MIRA_NODE_CODEX_CACHE='/data/cache'\nDATABASE_URL=postgresql://secret\nPATH=/evil\nMIRA_NODE_TOKEN=secret\nMIRA_NODE_CLAUDE_BINARY=/from/file\n"
 	if err := os.WriteFile(filepath.Join(state, "mira.env"), []byte(content), 0600); err != nil {
 		t.Fatal(err)
 	}
@@ -69,11 +69,11 @@ func TestInstallationSettingsAreAllowlisted(t *testing.T) {
 	for _, key := range []string{"CODEX_BINARY", "MIRA_NODE_SING_BOX", "MIRA_NODE_CODEX_CACHE", "DATABASE_URL", "MIRA_NODE_TOKEN"} {
 		t.Setenv(key, "")
 	}
-	t.Setenv("MIRA_NODE_CLAUDE_NODE", "/explicit")
+	t.Setenv("MIRA_NODE_CLAUDE_BINARY", "/explicit")
 	applyInstallationSettings(state)
 	for key, expected := range map[string]string{
 		"CODEX_BINARY": "/opt/codex/bin/codex", "MIRA_NODE_SING_BOX": "/opt/sing-box", "MIRA_NODE_CODEX_CACHE": "/data/cache",
-		"DATABASE_URL": "", "MIRA_NODE_TOKEN": "", "MIRA_NODE_CLAUDE_NODE": "/explicit", "PATH": path,
+		"DATABASE_URL": "", "MIRA_NODE_TOKEN": "", "MIRA_NODE_CLAUDE_BINARY": "/explicit", "PATH": path,
 	} {
 		if os.Getenv(key) != expected {
 			t.Fatalf("%s=%q, want %q", key, os.Getenv(key), expected)

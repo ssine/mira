@@ -4,7 +4,6 @@ import (
 	"fmt"
 	"io"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -85,18 +84,13 @@ func TestExecutionEvidenceBoundsRemainConservative(t *testing.T) {
 }
 
 func TestExecutionShutdownReapsUnresponsiveWorker(t *testing.T) {
-	if _, err := exec.LookPath(nodeBinary()); err != nil {
-		t.Skip("Node.js unavailable")
-	}
 	dir := t.TempDir()
 	m := New(dir)
 	m.dir = t.TempDir()
 	m.state = "ready"
-	// A worker that reads input but never honors interruption must be killed and
-	// reaped before a new manager can use its stopped-runtime receipt.
-	if err := os.WriteFile(filepath.Join(m.dir, "worker.mjs"), []byte("process.stdin.resume(); setInterval(()=>{},1000);"), 0600); err != nil {
-		t.Fatal(err)
-	}
+	// TestMain provides a child which ignores the manager's interrupt.
+	t.Setenv("MIRA_TEST_UNRESPONSIVE_CLAUDE_WORKER", "1")
+	t.Setenv("MIRA_NODE_CLAUDE_BINARY", os.Args[0])
 	_, err := m.Call(map[string]any{"action": "start", "runtimeId": m.runtimeID, "turnId": executionTestTurn, "sessionId": executionTestTurn, "endpoint": "https://mira.example.test", "credential": "fixture", "revision": 1})
 	if err != nil {
 		t.Fatal(err)

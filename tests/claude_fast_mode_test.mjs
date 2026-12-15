@@ -1,11 +1,7 @@
 // Claude Fast Mode is allowed per account and chosen per conversation: the
-// composer toggle decides what each turn sends, and the worker passes that
-// turn's choice to the Agent SDK only when the account allows Fast Mode.
+// composer toggle decides what each turn sends.
 import assert from "node:assert/strict";
-import { spawn } from "node:child_process";
 import fs from "node:fs";
-import fsp from "node:fs/promises";
-import os from "node:os";
 import path from "node:path";
 import test from "node:test";
 import vm from "node:vm";
@@ -13,7 +9,6 @@ import { fileURLToPath } from "node:url";
 import { isNativeEngine } from "../server/public/engines.js";
 
 const root = path.join(path.dirname(fileURLToPath(import.meta.url)), "..");
-const assets = path.join(root, "node/internal/clauderuntime/assets");
 const app = fs.readFileSync(path.join(root, "server/public/app.js"), "utf8");
 
 function source(name) {
@@ -116,65 +111,4 @@ test("a new conversation preserves the inherited Fast Mode off choice across ses
   assert.equal(context.conversationIsFast(), false);
   await context.sendClaudeMessage("hi", [], null);
   assert.equal(sent.fastMode, false, "creating the session must not flip inherited Fast Mode back to the account default");
-});
-
-const fakeSdk = `
-import { appendFileSync } from "node:fs";
-export function query({ prompt, options }) {
-  appendFileSync(process.env.FAKE_LOG, JSON.stringify({ settings: options.settings ?? null }) + "\\n");
-  const input = prompt[Symbol.asyncIterator]();
-  async function* run() {
-    await input.next();
-    yield { type: "system", subtype: "session_state_changed", state: "running" };
-    yield { type: "result", is_error: false };
-    yield { type: "system", subtype: "session_state_changed", state: "idle" };
-    await input.next(); // The CLI exits once its input ends.
-  }
-  return Object.assign(run(), { interrupt: async () => {}, close() {}, [Symbol.asyncDispose]: async () => {} });
-}
-`;
-const fakeStore = `
-export function serverClient() {
-  return { store: {}, event: async () => {}, emit: async () => {}, backlog: () => 0, failure: () => null, close() {} };
-}
-`;
-
-async function workerSettings({ allowed, fastMode }) {
-  const dir = await fsp.mkdtemp(path.join(os.tmpdir(), "mira-claude-fast-"));
-  try {
-    for (const file of ["worker.mjs", "turn-lifecycle.mjs", "question-credentials.mjs", "credential-mirror.mjs"])
-      await fsp.copyFile(path.join(assets, file), path.join(dir, file));
-    await fsp.writeFile(path.join(dir, "store.mjs"), fakeStore);
-    const sdk = path.join(dir, "node_modules/@anthropic-ai/claude-agent-sdk");
-    await fsp.mkdir(sdk, { recursive: true });
-    await fsp.writeFile(path.join(sdk, "package.json"), JSON.stringify({ name: "@anthropic-ai/claude-agent-sdk", type: "module", exports: "./index.mjs" }));
-    await fsp.writeFile(path.join(sdk, "index.mjs"), fakeSdk);
-    const home = path.join(dir, "account");
-    await fsp.mkdir(home);
-    const logPath = path.join(dir, "log.jsonl");
-    await fsp.writeFile(logPath, "");
-    const env = { ...process.env, FAKE_LOG: logPath, MIRA_NODE_CLAUDE_CONFIG_DIR: home };
-    delete env.MIRA_NODE_CLAUDE_FAST_MODE;
-    if (allowed) env.MIRA_NODE_CLAUDE_FAST_MODE = "1";
-    const child = spawn(process.execPath, [path.join(dir, "worker.mjs")], { cwd: dir, env, stdio: ["pipe", "ignore", "inherit"] });
-    const exited = new Promise(resolve => child.on("exit", resolve));
-    child.stdin.write(JSON.stringify({ action: "start", sessionId: "00000000-0000-4000-8000-0000000000fa", cwd: dir, text: "hi", credential: "secret",
-      ...(fastMode === undefined ? {} : { fastMode }) }) + "\n");
-    let timer;
-    const code = await Promise.race([exited, new Promise((_, reject) => { timer = setTimeout(() => reject(new Error("worker did not exit")), 10_000); })])
-      .finally(() => { clearTimeout(timer); child.kill(); });
-    assert.equal(code, 0);
-    const queries = (await fsp.readFile(logPath, "utf8")).split("\n").filter(Boolean).map(line => JSON.parse(line));
-    assert.equal(queries.length, 1);
-    return queries[0].settings;
-  } finally {
-    await fsp.rm(dir, { recursive: true, force: true });
-  }
-}
-
-test("the worker applies each turn's choice only when the account allows Fast Mode", async () => {
-  assert.deepEqual(await workerSettings({ allowed: true, fastMode: true }), { fastMode: true });
-  assert.deepEqual(await workerSettings({ allowed: true, fastMode: false }), { fastMode: false }, "a conversation switched off must not run fast");
-  assert.deepEqual(await workerSettings({ allowed: true }), { fastMode: true }, "an older Server sends no choice and keeps the account setting");
-  assert.equal(await workerSettings({ allowed: false, fastMode: true }), null, "an account without Fast Mode never requests it");
 });

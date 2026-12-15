@@ -2,13 +2,16 @@ package clauderuntime
 
 import (
 	"bytes"
+	"compress/gzip"
+	"context"
 	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"os/exec"
-	"path/filepath"
+
 	"strings"
 	"testing"
 	"time"
@@ -16,12 +19,15 @@ import (
 	"github.com/ssine/mira/node/internal/procgroup"
 )
 
-// Exercise the same inherited stream types as a real Node.js turn, including
+// Exercise the same inherited stream types as a native Claude worker, including
 // concurrent reads and writes larger than an HTTP/2 flow-control window.
 func TestNodeTurnStoreOverPipes(t *testing.T) {
-	node, err := exec.LookPath("node")
-	if err != nil {
-		t.Skip("requires Node.js")
+	if os.Getenv("MIRA_TEST_WORKER_CONTROL") == "1" {
+		if err := runTurnStoreFixture(); err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(1)
+		}
+		os.Exit(0)
 	}
 	session := "12345678-1234-4123-a234-abcdef012345"
 	turn := "32345678-1234-4123-a234-abcdef012345"
@@ -38,7 +44,14 @@ func TestNodeTurnStoreOverPipes(t *testing.T) {
 				t.Error("incorrect transcript request")
 			}
 			w.Header().Set("X-Mira-Claude-Cache-Version", "1")
-			io.WriteString(w, large)
+			w.Header().Set("Content-Encoding", "gzip")
+			z := gzip.NewWriter(w)
+			if _, err := io.WriteString(z, large); err != nil {
+				t.Error(err)
+			}
+			if err := z.Close(); err != nil {
+				t.Error(err)
+			}
 		case "/v1/claude/sessions/" + session + "/subkeys":
 			io.WriteString(w, `{"subkeys":[]}`)
 		case "/v1/claude/sessions/" + session + "/events":
@@ -53,41 +66,12 @@ func TestNodeTurnStoreOverPipes(t *testing.T) {
 		}
 	}))
 	defer server.Close()
-	dir := t.TempDir()
-	asset, _ := assets.ReadFile("assets/node-store.mjs")
-	if err = os.WriteFile(filepath.Join(dir, "node-store.mjs"), asset, 0600); err != nil {
+	exe, err := os.Executable()
+	if err != nil {
 		t.Fatal(err)
 	}
-	const script = `import {openNodeStore} from "./node-store.mjs";
-import {createInterface} from "node:readline";
-const pipe=openNodeStore();
-const lines=createInterface({input:pipe.control});
-let spec;
-for await(const line of lines) {
-  const value=JSON.parse(line);
-  if(!spec){
-    spec=value;
-    if("credential" in spec)throw Error("credential exposed");
-    const body="one line\n".repeat(160000);
-    const [events,entries,blocked]=await Promise.all([
-      pipe.request("/events",{method:"POST",body}),
-      pipe.request("/entries?cache=1",{method:"GET"}),
-      pipe.request("/control-plane",{method:"GET"}),
-    ]);
-    await events.body?.cancel();
-    const subkeys=await (await pipe.request("/subkeys",{method:"GET"})).json();
-    if(subkeys.subkeys.length!==0)throw Error("invalid subkeys");
-    if(events.status!==200||entries.headers.get("X-Mira-Claude-Cache-Version")!=="1"||await entries.text()!==body||blocked.status!==404)throw Error("invalid response");
-    pipe.control.write(JSON.stringify({steerId:"ready",accepted:true})+"\n");
-  }else if(value.action==="interrupt"){
-    break;
-  }
-}
-pipe.close();`
-	if err = os.WriteFile(filepath.Join(dir, "test.mjs"), []byte(script), 0600); err != nil {
-		t.Fatal(err)
-	}
-	cmd := exec.Command(node, filepath.Join(dir, "test.mjs"))
+	cmd := exec.Command(exe, "-test.run=^TestNodeTurnStoreOverPipes$")
+	cmd.Env = append(os.Environ(), "MIRA_TEST_WORKER_CONTROL=1")
 	var stderr bytes.Buffer
 	cmd.Stderr = &stderr
 	procgroup.Configure(cmd)
@@ -124,4 +108,62 @@ pipe.close();`
 		t.Fatal("control shutdown timed out")
 	}
 	p.stop()
+}
+
+func runTurnStoreFixture() error {
+	ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
+	defer cancel()
+	channel, err := openWorkerChannel(ctx, os.Stdin, os.Stdout)
+	if err != nil {
+		return err
+	}
+	defer channel.Close()
+	commands := json.NewDecoder(channel.Commands)
+	var spec map[string]any
+	if err = commands.Decode(&spec); err != nil {
+		return err
+	}
+	if _, ok := spec["credential"]; ok {
+		return fmt.Errorf("credential exposed")
+	}
+	store := newWorkerStorage(ctx, channel, spec)
+	defer store.Close()
+	large := strings.Repeat("one line\n", 160000)
+	done := make(chan error, 1)
+	go func() { done <- store.post("/events", []byte(large)) }()
+	resp, err := store.get("/entries?cache=1")
+	if err != nil {
+		return err
+	}
+	body, err := io.ReadAll(resp.Body)
+	resp.Body.Close()
+	if err != nil || string(body) != large || resp.Header.Get("X-Mira-Claude-Cache-Version") != "1" {
+		return fmt.Errorf("bad streamed response: %v", err)
+	}
+	if err = <-done; err != nil {
+		return err
+	}
+	if _, err = store.get("/control-plane"); err == nil {
+		return fmt.Errorf("restricted endpoint allowed")
+	}
+	resp, err = store.get("/subkeys")
+	if err != nil {
+		return err
+	}
+	body, err = io.ReadAll(resp.Body)
+	resp.Body.Close()
+	if err != nil || string(body) != `{"subkeys":[]}` {
+		return fmt.Errorf("invalid subkeys")
+	}
+	if err = json.NewEncoder(channel.Ack).Encode(map[string]any{"steerId": "ready", "accepted": true}); err != nil {
+		return err
+	}
+	var cmd struct{ Action string }
+	if err = commands.Decode(&cmd); err != nil {
+		return err
+	}
+	if cmd.Action != "interrupt" {
+		return fmt.Errorf("lost interrupt")
+	}
+	return nil
 }

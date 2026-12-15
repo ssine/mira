@@ -296,6 +296,7 @@ func (m *Manager) accountEnvironmentAcquired(id string, allowUnloggedSubscriptio
 		}
 		env[key] = value
 	}
+	env["DISABLE_AUTOUPDATER"] = "1"
 	env["CLAUDE_CONFIG_DIR"] = home
 	env["MIRA_NODE_CLAUDE_CONFIG_DIR"] = home
 	env["ANTHROPIC_MODEL"] = account.Provider.Model
@@ -312,7 +313,6 @@ func (m *Manager) accountEnvironmentAcquired(id string, allowUnloggedSubscriptio
 		delete(env, "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC")
 		delete(env, "CLAUDE_CODE_DISABLE_FEATURE_FLAGS")
 		env["MIRA_NODE_CLAUDE_FAST_MODE"] = "1"
-		env["DISABLE_AUTOUPDATER"] = "1"
 	} else {
 		env["CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC"] = "1"
 		env["CLAUDE_CODE_DISABLE_FEATURE_FLAGS"] = "1"

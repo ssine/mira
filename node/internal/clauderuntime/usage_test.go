@@ -4,7 +4,6 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
-	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -100,28 +99,21 @@ func TestReadProfile(t *testing.T) {
 func TestUsageStartsTheStoppedRuntime(t *testing.T) {
 	m := New(t.TempDir())
 	defer m.Close()
-	dir := filepath.Join(m.root, assetDigest())
+	dir := nativeCacheDir(m.root)
 	if err := os.MkdirAll(dir, 0700); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(dir, "ready"), []byte("1\n"), 0600); err != nil {
+	if err := os.WriteFile(filepath.Join(dir, cliName()), []byte("1\n"), 0600); err != nil {
 		t.Fatal(err)
 	}
-	// A prepared SDK needs no download, only the Node.js version check.
-	fake := filepath.Join(t.TempDir(), "node")
-	if err := os.WriteFile(fake, []byte("#!/bin/sh\nexit 0\n"), 0700); err != nil {
-		t.Fatal(err)
-	}
-	if runtime.GOOS != "windows" {
-		t.Setenv("MIRA_NODE_CLAUDE_NODE", fake)
-	}
+	// A committed platform package is reusable offline.
 	if got, err := m.usageRuntime(10 * time.Second); err != nil || got != dir {
 		t.Fatalf("stopped runtime: %q %v", got, err)
 	}
 	m.mu.Lock()
-	m.state, m.lastError, m.prepareAt = "error", "npm failed", time.Now()
+	m.state, m.lastError, m.prepareAt = "error", "download failed", time.Now()
 	m.mu.Unlock()
-	if _, err := m.usageRuntime(time.Second); err == nil || !strings.Contains(err.Error(), "npm failed") {
+	if _, err := m.usageRuntime(time.Second); err == nil || !strings.Contains(err.Error(), "download failed") {
 		t.Fatalf("recent failure must not retry: %v", err)
 	}
 	m.mu.Lock()

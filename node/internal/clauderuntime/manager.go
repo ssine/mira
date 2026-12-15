@@ -1,21 +1,15 @@
-// Package clauderuntime owns optional, Node-local Claude SDK processes.
+// Package clauderuntime owns optional, Node-local Claude Code processes.
 package clauderuntime
 
 import (
 	"bytes"
 	"context"
 	"crypto/rand"
-	"crypto/sha256"
-	"embed"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"io"
-	"os"
 	"os/exec"
 	"path/filepath"
-	"runtime"
 	"strings"
 	"sync"
 	"time"
@@ -23,9 +17,6 @@ import (
 	"github.com/ssine/mira/node/internal/accountegress"
 	"github.com/ssine/mira/node/internal/procgroup"
 )
-
-//go:embed assets/*.mjs assets/package*.json
-var assets embed.FS
 
 type process struct {
 	accountID string
@@ -82,12 +73,6 @@ func NewWithEgress(identityDir string, egress *accountegress.Manager) *Manager {
 	m.cachePaths(identityDir)
 	return m
 }
-func nodeBinary() string {
-	if s := os.Getenv("MIRA_NODE_CLAUDE_NODE"); s != "" {
-		return s
-	}
-	return "node"
-}
 func (m *Manager) prepare() {
 	if m.preparing || m.state == "ready" || m.closed {
 		return
@@ -100,7 +85,7 @@ func (m *Manager) prepare() {
 	m.cancel = cancel
 	go func() {
 		defer cancel()
-		dir, err := m.install(ctx)
+		dir, err := preparePinned(ctx, m.root)
 		m.mu.Lock()
 		defer m.mu.Unlock()
 		m.preparing = false
@@ -117,79 +102,6 @@ func (m *Manager) prepare() {
 	}()
 }
 
-// assetDigest names the prepared SDK directory for this build's pinned assets.
-func assetDigest() string {
-	names, _ := assets.ReadDir("assets")
-	hash := sha256.New()
-	for _, name := range names {
-		data, _ := assets.ReadFile("assets/" + name.Name())
-		hash.Write([]byte(name.Name()))
-		hash.Write(data)
-	}
-	return hex.EncodeToString(hash.Sum(nil))[:24]
-}
-
-func (m *Manager) install(ctx context.Context) (string, error) {
-	if runtime.GOOS == "android" {
-		return "", errors.New("Claude runtime is unavailable on Android")
-	}
-	cmd := exec.CommandContext(ctx, nodeBinary(), "-e", "if(Number(process.versions.node.split('.')[0])<22)process.exit(1)")
-	procgroup.Configure(cmd)
-	if err := cmd.Run(); err != nil {
-		return "", errors.New("Claude requires Node.js 22 or newer on this execution Node (MIRA_NODE_CLAUDE_NODE may select it)")
-	}
-	names, _ := assets.ReadDir("assets")
-	dir := filepath.Join(m.root, assetDigest())
-	if _, err := os.Stat(filepath.Join(dir, "ready")); err == nil {
-		return dir, nil
-	}
-	if err := os.MkdirAll(m.root, 0700); err != nil {
-		return "", err
-	}
-	stage, err := os.MkdirTemp(m.root, ".prepare-")
-	if err != nil {
-		return "", err
-	}
-	defer os.RemoveAll(stage)
-	for _, name := range names {
-		data, _ := assets.ReadFile("assets/" + name.Name())
-		if err := os.WriteFile(filepath.Join(stage, name.Name()), data, 0600); err != nil {
-			return "", err
-		}
-	}
-	npmName := "npm"
-	if runtime.GOOS == "windows" {
-		npmName = "npm.cmd"
-	}
-	npmPath, err := exec.LookPath(npmName)
-	if err != nil {
-		return "", errors.New("Claude SDK preparation requires npm on this Node")
-	}
-	npmScript, err := filepath.EvalSymlinks(npmPath)
-	if err != nil {
-		return "", err
-	}
-	if runtime.GOOS == "windows" {
-		npmScript = filepath.Join(filepath.Dir(npmPath), "node_modules", "npm", "bin", "npm-cli.js")
-	}
-	cmd = exec.CommandContext(ctx, nodeBinary(), npmScript, "ci", "--ignore-scripts", "--no-audit", "--no-fund")
-	procgroup.Configure(cmd)
-	cmd.Cancel = func() error { procgroup.Kill(cmd); return nil }
-	cmd.WaitDelay = 5 * time.Second
-
-	cmd.Dir = stage
-	// No provider config or Node credential is passed to package-manager arguments.
-	if err := cmd.Run(); err != nil {
-		return "", fmt.Errorf("prepare pinned Claude SDK with npm ci: %w", err)
-	}
-	if err := os.WriteFile(filepath.Join(stage, "ready"), []byte("1\n"), 0600); err != nil {
-		return "", err
-	}
-	if err := os.Rename(stage, dir); err != nil {
-		return "", err
-	}
-	return dir, nil
-}
 func (m *Manager) Call(params map[string]any) (any, error) {
 	if action, _ := params["action"].(string); strings.HasPrefix(action, "account/login/") || action == "account/logout" {
 		return m.loginCall(params)
@@ -280,10 +192,7 @@ func (m *Manager) describe(accountID string) (any, error) {
 	defer release()
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
-	cmd := exec.CommandContext(ctx, nodeBinary(), filepath.Join(dir, "worker.mjs"))
-	cmd.Env = env
-	cmd.Dir = dir
-	procgroup.Configure(cmd)
+	cmd := workerCommandFor(ctx, dir, env)
 	cmd.Stdin = bytes.NewReader([]byte("{\"action\":\"describe\"}\n"))
 	cmd.Cancel = func() error { procgroup.Kill(cmd); return nil }
 	cmd.WaitDelay = 5 * time.Second
@@ -302,7 +211,7 @@ func (m *Manager) describe(accountID string) (any, error) {
 	return value, err
 }
 
-// bindWorker covers both the SDK host and the native Claude executable it starts.
+// bindWorker covers both the Mira worker and the native Claude executable it starts.
 func (m *Manager) bindWorker(accountID string, cmd *exec.Cmd) (func(), error) {
 	binary, _ := m.claudeBinary()
 	return m.egress.BindCommand(accountID, cmd, nil, binary)
@@ -348,7 +257,7 @@ func (m *Manager) start(params map[string]any) (any, error) {
 	m.starting[accountID]++
 	m.mu.Unlock()
 	// Cache failures never prevent native execution. Maintenance repairs locks
-	// left by a crashed SDK worker before the next turn starts.
+	// left by a crashed Claude worker before the next turn starts.
 	_, _ = m.cacheCall("cache-status", nil)
 	env, release, err := m.accountEnvironmentAcquired(accountID, false)
 	m.mu.Lock()
@@ -364,10 +273,8 @@ func (m *Manager) start(params map[string]any) (any, error) {
 		return result, err
 	}
 	params["cache"] = map[string]string{"root": m.cacheRoot, "config": m.cacheConfig}
-	cmd := exec.Command(nodeBinary(), filepath.Join(m.dir, "worker.mjs"), "--node-store")
-	cmd.Env = append(env, m.debugLogEnv("turn", accountID, id)...)
-	cmd.Dir = m.dir
-	procgroup.Configure(cmd)
+	cmd := workerCommandFor(context.Background(), m.dir, env, "--node-store")
+	cmd.Env = append(cmd.Env, m.debugLogEnv("turn", accountID, id)...)
 	releaseGuard, err := m.bindWorker(accountID, cmd)
 	if err != nil {
 		release()
@@ -435,16 +342,13 @@ func (m *Manager) oneShot(params map[string]any) (any, error) {
 	defer cancel()
 	m.mu.Lock()
 	dir := m.dir
-	env, release, err := m.accountEnvironmentAcquired(accountID, false)
 	m.mu.Unlock()
+	env, release, err := m.accountEnvironmentAcquired(accountID, false)
 	if err != nil {
 		return nil, err
 	}
 	defer release()
-	cmd := exec.CommandContext(ctx, nodeBinary(), filepath.Join(dir, "worker.mjs"))
-	cmd.Env = env
-	cmd.Dir = dir
-	procgroup.Configure(cmd)
+	cmd := workerCommandFor(ctx, dir, env)
 	cmd.Stdin = bytes.NewReader(append(command, '\n'))
 	cmd.Cancel = func() error { procgroup.Kill(cmd); return nil }
 	cmd.WaitDelay = 5 * time.Second

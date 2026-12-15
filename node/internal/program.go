@@ -8,6 +8,7 @@ import (
 
 	"github.com/ssine/mira/node/internal/accountegress"
 	"github.com/ssine/mira/node/internal/antigravity"
+	"github.com/ssine/mira/node/internal/clauderuntime"
 )
 
 var ErrSupervisorHandoff = errors.New("Mira Supervisor handed off to the installed release")
@@ -44,6 +45,8 @@ func RunSystemRole(ctx context.Context, args []string, stdin io.Reader, stdout, 
 		err = ValidateSupervisorCandidate(args[1:])
 	case "ssh-worker", "--internal-ssh-worker":
 		err = RunSSHWorker(ctx)
+	case "claude-worker":
+		err = clauderuntime.RunNativeWorker(args[1:], stdin, stdout, stderr)
 	case "antigravity-worker":
 		err = antigravity.RunWorker(ctx, stdin, stdout)
 	}
@@ -58,7 +61,7 @@ func isSystemRole(args []string) bool {
 	if len(args) == 0 {
 		return false
 	}
-	if args[0] == "egress-guard-setup" || args[0] == "egress-guard-probe" || args[0] == "node-worker" || args[0] == "server-worker" || args[0] == "supervisor" || args[0] == "supervisor-check" || args[0] == "ssh-worker" || args[0] == "--internal-ssh-worker" || args[0] == "ssh-command-worker" || args[0] == "antigravity-worker" {
+	if args[0] == "egress-guard-setup" || args[0] == "egress-guard-probe" || args[0] == "node-worker" || args[0] == "server-worker" || args[0] == "supervisor" || args[0] == "supervisor-check" || args[0] == "ssh-worker" || args[0] == "--internal-ssh-worker" || args[0] == "ssh-command-worker" || args[0] == "antigravity-worker" || args[0] == "claude-worker" {
 		return true
 	}
 	return len(args) >= 2 && args[0] == "server" && args[1] == "admin"

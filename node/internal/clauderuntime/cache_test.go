@@ -2,19 +2,13 @@ package clauderuntime
 
 import (
 	"os"
-	"os/exec"
+
 	"path/filepath"
 	"strings"
 	"testing"
 )
 
 func TestCacheSettingsSurviveManagerRestart(t *testing.T) {
-	if _, err := exec.LookPath(nodeBinary()); err != nil {
-		t.Skip("Node.js unavailable")
-	}
-	// A hosted Windows runner's first Node.js start can exceed the 15 second
-	// call bound (seen 2026-11-20); the bound itself is not under test here.
-	_ = exec.Command(nodeBinary(), "--input-type=module", "-e", "await import('node:sqlite')").Run()
 	root := t.TempDir()
 	m := New(root)
 	value, err := m.Call(map[string]any{"action": "cache-status"})
@@ -35,22 +29,17 @@ func TestCacheSettingsSurviveManagerRestart(t *testing.T) {
 }
 
 func TestSessionCacheMatchesWorkerKey(t *testing.T) {
-	if _, err := exec.LookPath(nodeBinary()); err != nil {
-		t.Skip("Node.js unavailable")
-	}
 	m := New(t.TempDir())
 	defer m.Close()
 	session, subpath := "0b8f3f9e-4a5b-4c6d-8e7f-0123456789ab", "subagents/agent-a<b>&.jsonl"
-	for _, endpoint := range []string{"https://Mira.Example:443/base/", "http://[::1]:8080", "http://localhost:80"} {
-		// Same derivation as session-cache.mjs loadTranscript.
-		script := `const { createHash } = await import("node:crypto");
-const [endpoint, sessionId, subpath] = process.argv.slice(1);
-process.stdout.write(createHash("sha256").update(JSON.stringify([new URL(endpoint).origin, sessionId, subpath])).digest("hex"));`
-		out, err := exec.Command(nodeBinary(), "--input-type=module", "-e", script, endpoint, session, subpath).Output()
-		if err != nil {
-			t.Fatal(err)
-		}
-		name := filepath.Join(m.cacheRoot, string(out))
+	// Legacy Node worker keys, including HTML-sensitive characters and default ports.
+	for endpoint, key := range map[string]string{
+		"https://Mira.Example:443/base/": "1ea4768e9bdecaec4692522c1329a8a830e941e81506e6e89f5d4b8beb39a44b",
+		"http://[::1]:8080":              "de905898c03b22f0367837a2b0a03ab8c7b0d78d65bf53b669e2e46de18ec6f7",
+		"http://localhost:80":            "6b46c2aa1959efb59e6c2118eca7a82d3517701f110c9c6e8216f11c835610c1",
+	} {
+		name := filepath.Join(m.cacheRoot, key)
+		var err error
 		params := map[string]any{"endpoint": endpoint, "sessionId": session, "subpath": subpath}
 		if value, err := m.sessionCache(params); err != nil || value.(map[string]any)["state"] != "absent" {
 			t.Fatalf("empty cache: %v %v", value, err)

@@ -212,7 +212,7 @@ type entry struct {
 	cancel    context.CancelFunc
 }
 
-// Manager owns the local proxy process for every configured account.
+// Manager owns the local proxy gateways for every configured account.
 type Manager struct {
 	stores                         storeRelay
 	storeEndpoint, storeCredential string
@@ -236,9 +236,6 @@ type Manager struct {
 // New creates a manager rooted in one Node identity directory.
 func New(identityDir string) *Manager {
 	binary := os.Getenv("MIRA_NODE_SING_BOX")
-	if binary == "" {
-		binary = "sing-box"
-	}
 	return &Manager{preparePeer: prepareBrokerGuard, idleTimeout: time.Minute, changing: map[string]bool{}, root: filepath.Join(identityDir, "account-egress"), binary: binary, checkHealth: checkGatewayHealth, entries: map[string]*entry{}}
 }
 
@@ -706,7 +703,7 @@ func (manager *Manager) run(ctx context.Context, id string, value *entry, u *ups
 	case <-u.done:
 	}
 	manager.mu.Lock()
-	value.lastErr = "account upstream process exited"
+	value.lastErr = "account upstream stopped"
 	value.stopping = true
 	manager.mu.Unlock()
 }

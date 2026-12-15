@@ -650,9 +650,9 @@ func TestClaudeSteerRejectedExecutionState(t *testing.T) {
 	}
 }
 
-func TestClaudeManagedSDK(t *testing.T) {
-	if os.Getenv("MIRA_CLAUDE_SDK_TEST") != "1" {
-		t.Skip("set MIRA_CLAUDE_SDK_TEST=1 for real SDK/native subprocess validation")
+func TestClaudeManagedNativeCLI(t *testing.T) {
+	if os.Getenv("MIRA_CLAUDE_NATIVE_TEST") != "1" && os.Getenv("MIRA_CLAUDE_SDK_TEST") != "1" {
+		t.Skip("set MIRA_CLAUDE_NATIVE_TEST=1 for real native Claude subprocess validation")
 	}
 	f := newClaudeFixture(t)
 	ctx := context.Background()
@@ -664,6 +664,10 @@ func TestClaudeManagedSDK(t *testing.T) {
 	t.Setenv("CLAUDE_CODE_OAUTH_TOKEN", "")
 	t.Setenv("CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC", "1")
 	t.Setenv("ENABLE_TOOL_SEARCH", "false")
+	// The model listens on loopback. Inheriting a host proxy can hold its TCP
+	// request open even after the native CLI has acknowledged an interrupt.
+	t.Setenv("NO_PROXY", "localhost,127.0.0.1,::1")
+	t.Setenv("no_proxy", "localhost,127.0.0.1,::1")
 	var requests atomic.Int32
 	var modelAuth atomic.Value
 	var systemPrompt atomic.Value

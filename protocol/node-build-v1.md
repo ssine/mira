@@ -24,7 +24,7 @@ Old clients without build metadata remain accepted. This is additive compatibili
 negotiation or a guarantee that arbitrary future protocol versions work.
 
 PTY open/list/poll responses include `backend` and `resizeSupported`. Windows reports
-`windows-conpty` and `true`. Linux's current `util-linux-script` backend reports `false`.
+`windows-conpty` and `true`. Linux reports `unix-pty` and `true`; the Node opens and resizes the native terminal directly.
 Clients should check the reported flag before sending:
 
 ```json

@@ -138,7 +138,7 @@ func (s *storeRelay) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-// The fixed sing-box route can reach only this HTTP handler, regardless of
+// The reserved gateway route can reach only this HTTP handler, regardless of
 // the request path, Host supplied by the engine or upstream proxy status.
 func (s *storeRelay) listen(ctx context.Context) (int, error) {
 	ln, err := net.Listen("tcp4", "127.0.0.1:0")

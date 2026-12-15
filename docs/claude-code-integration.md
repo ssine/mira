@@ -11,8 +11,8 @@ popover. New conversations choose their engine through the selected account. Exi
 conversations offer accounts from the same engine only; native histories are not converted.
 The sidebar distinguishes same-name accounts by engine. Old Claude links resolve into
 this shared page. Choose an execution Node and an absolute workspace directory.
-The first send prepares the pinned SDK on that Node. Subsequent turns reuse its
-installed package and resume the native session from Mira's acknowledged history.
+The first send prepares the pinned native Claude Code executable on that Node. Subsequent turns reuse its
+verified package and resume the native session from Mira's acknowledged history.
 
 Implemented:
 
@@ -26,14 +26,14 @@ Implemented:
   records with inline images still render them. Uploads use bounded chunks and
   never buffer whole files in the browser.
 - Native `AskUserQuestion` prompts appear in the conversation and answers return
-  to the waiting SDK invocation. Ordinary tools use the same unrestricted OS-user
+  to the waiting native CLI invocation. Ordinary tools use the same unrestricted OS-user
   execution policy as Mira's default Codex configuration.
 - Mira device tools use the shared MCP adapter. The Node's Developer instructions
   file is shared with Codex: the same bounded reader loads it on every Claude turn and
   appends it to the system prompt together with the absolute Mira SSH/SCP/SFTP
   instructions. Native user/project/local Claude settings and `CLAUDE.md` still apply.
 - Claude accounts may set a default reasoning effort for their default model. The
-  model picker maps the account's full model ID to the SDK alias that resolves to it,
+  model picker maps the account's full model ID to the native model alias that resolves to it,
   so its effort levels remain selectable.
 - The transcript follows Codex's rhythm: tool calls and thinking collapse into one
   line per batch, and the text Claude writes between them stays visible as progress.
@@ -74,9 +74,8 @@ title, and the conversation menu regenerates it. Generation is a one-shot,
 tool-free native request on the conversation's Node and account (the small
 model alias first, then the conversation model).
 
-The Claude adapter does not yet implement conversation forking,
-permanent deletion or a `mira claude` CLI wrapper.
-Unsupported actions are omitted from its menu. Native child records are grouped beneath
+The Web console can fork a conversation. The local `mira claude` launcher
+starts the native CLI with the selected account. Native child records are grouped beneath
 the owning session for browsing, without asserting unknown nested parentage. Continue
 child work through its root session. Workspace files and attachment paths are not
 automatically copied between Nodes.
@@ -120,20 +119,24 @@ turn. Reads scan the small usage projection, never the raw conversation history.
 
 ## Installation and authentication
 
-The Go Server and normal Node install remain independent of Node.js and Claude.
-An execution Node needs **Node.js 22+ and npm** when Claude is selected. Mira runs
-`npm ci --ignore-scripts` against an embedded lockfile only on demand. SDK
-**0.3.341**, bundled Claude Code **2.1.341**, and MCP SDK **1.30.0** are pinned.
+Mira embeds the Go `claude-worker` in its native image. The worker launches
+Claude Code **2.1.341** over standard pipes with bidirectional `stream-json`.
+On first use, Mira downloads the matching Anthropic platform package
+(**0.3.341**), verifies its SHA-512 against the embedded
+[release manifest](../node/internal/clauderuntime/native-releases.json), extracts
+the executable and license, checks the CLI version and publishes the directory
+atomically. The managed worker and local launcher share this cache. Preparing
+and running Claude requires neither system Node.js nor npm.
 The account editor can allow Fast Mode for Anthropic accounts. Allowing it lets the
 account's processes run the native eligibility check and keeps telemetry and error
 reporting disabled. Each managed conversation then turns Fast Mode on or off with the
 composer's Fast toggle, as Codex conversations do: the account setting is the default,
 a conversation keeps its own choice, and a new conversation starts from the account's
-most recent one. The worker passes the turn's choice as the native SDK setting. The
+most recent one. The worker passes the turn's choice as the native CLI setting. The
 toggle needs a Node advertising `claudeFastModeV1`; older Nodes run every turn of an
 allowed account fast. Local launches pass the matching CLI setting unless the caller
 supplies `--settings`. Anthropic determines availability and billing.
-The cache lives under `<identity-directory>/runtimes/claude/<asset-hash>/`; a
+The cache lives under `<identity-directory>/runtimes/claude/<cli-version>-<package-version>-<platform>/`; a
 completed installation is reused offline. Partial installs are staged and removed.
 A Node runs at most eight active Claude turn processes. Preparation is asynchronous
 and does not stop heartbeats. Shutdown interrupts workers, then kills their process
@@ -218,19 +221,13 @@ is dropped spends the refresh token. When the keeper cannot renew (Node down,
 network failure, provider refusal), the CLI's own renewal remains the fallback
 and the Node log records the failure.
 
-Resumed turns need one more step. When a turn resumes through Mira's
-SessionStore, the Agent SDK materializes the transcript in a private
-`<tmpdir>/claude-resume-<id>/` directory, points the CLI's `CLAUDE_CONFIG_DIR`
-there and copies the account's `.credentials.json` into it once, with the
-refresh token removed. That CLI never reads the account directory again: it
-cannot see a renewal and cannot renew itself, so after the next renewal its
-next request fails with "OAuth token revoked" (production turn
-`1eb8e8dd`, 2026-11-16, and earlier incidents; reproduced exactly with the
-pinned SDK 0.3.325 against a rotating fake token service). The worker therefore
-mirrors every renewal of the account's login into the resume copies that still
-hold one of this account's earlier access tokens, still without the refresh
-token (`credential-mirror.mjs`). The CLI adopts the changed file before its next
-request, or retries with it after a 401 for a request that was in flight.
+For a resumed turn, the Go worker writes the acknowledged native transcript,
+child transcripts and metadata into a private temporary configuration directory.
+It supplies that directory to the CLI through `CLAUDE_CONFIG_DIR`. Subscription
+turns receive a copy of the account's access credential with its refresh token
+removed. The worker updates that copy when the owning account rotates its login
+and deletes it when the child exits. Pending questions track credential changes
+so a long wait can resume through a fresh CLI process.
 
 Turns and plan-usage reads also write a CLI debug log (the only place the CLI
 records its OAuth refresh and 401 recovery decisions) under
@@ -251,7 +248,7 @@ per-model weekly windows and local reset times. API-key and Bedrock accounts kee
 their SDK cost estimate instead.
 
 Nodes advertising `claudeUsageV1` accept the private `account/usage` action. It
-starts a short-lived pinned SDK worker with no prompt and calls the official
+starts a short-lived native worker with no prompt and sends the CLI’s
 experimental `get_usage` control request with `skipBehaviors`, so no local
 transcripts are scanned. The account environment normally sets
 `CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC`, which also disables Claude Code's
@@ -268,13 +265,12 @@ connected, capable Node in `mira_claude_account_usage_samples` (schema 47). Read
 failures are stored as gaps; offline periods have no rows. When no live read is
 available, the usage route returns the latest stored sample as stale. The account
 popover draws the weekly remaining percentage with the same step chart as Codex.
-This SDK API is marked experimental upstream: re-check it when changing the
-pinned SDK version.
+This control message is experimental upstream. Verify it when changing the pinned CLI.
 
 ### Account-scoped managed egress
 
 Claude and managed Codex accounts can attach one optional egress profile. Mira
-starts a loopback-only sing-box gateway before the runtime, checks the upstream
+starts its built-in loopback gateway before the runtime, checks the upstream
 through the gateway, and injects only local proxy variables into the account.
 Claude, OpenAI and Mafia profiles route their model/authentication destinations
 to the remote proxy and use `direct` for every other destination, so shell tools
@@ -287,8 +283,8 @@ runtime exits.
 Remote proxy credentials stay in
 `<identity-directory>/account-egress/<account-id>/config.json` with `0600`
 permissions. Server stores only server, port, username, profile and a
-password-present flag. The sing-box executable is selected by
-`MIRA_NODE_SING_BOX`, then by `sing-box` on `PATH`.
+password-present flag. The default gateway uses Go for HTTP and SOCKS forwarding.
+Set `MIRA_NODE_SING_BOX` to use an external sing-box executable.
 
 Claude account environments also disable telemetry, error reporting, feedback
 surveys, feature flags and official marketplace auto-install. SDK 2.1.317+
@@ -302,13 +298,12 @@ Claude login. These optional, local environment settings are supported:
 
 | Variable | Purpose |
 | --- | --- |
-| `MIRA_NODE_CLAUDE_NODE` | Select an installed Node.js executable. npm must also be available. |
 | `MIRA_NODE_CLAUDE_CONFIG_DIR` | Select the local Claude configuration/auth directory. |
-| `MIRA_NODE_CLAUDE_BINARY` | Explicit native Claude executable override for the pinned SDK. |
-| `MIRA_NODE_SING_BOX` | Explicit sing-box executable used by managed account egress. |
+| `MIRA_NODE_CLAUDE_BINARY` | Explicit native Claude Code executable. Managed sessions verify the pinned CLI version. |
+| `MIRA_NODE_SING_BOX` | Optional external sing-box executable for account egress. |
 
 An executable wrapper used with `MIRA_NODE_CLAUDE_BINARY` must preserve any
-existing `CLAUDE_CONFIG_DIR`: the SDK sets it to a temporary directory when
+existing `CLAUDE_CONFIG_DIR`: the Mira worker sets it to a temporary directory when
 restoring a remote session. Overriding that directory breaks native resume.
 Provider credentials may be supplied by the Node environment or such a wrapper;
 Messages-compatible gateways use native Anthropic settings, while AWS gateways
@@ -323,7 +318,7 @@ and settings follow Claude's own lifecycle. Mira does not remove user auth data.
 ## Persistence and failure behavior
 
 The user explicitly accepted Claude's weaker persistence mechanism on 2026-09-23:
-Claude writes local transcripts and then mirrors batches through `SessionStore`.
+Claude writes local transcripts and emits `transcript_mirror` frames with `--session-mirror`. The Go worker sends each batch to Mira Server.
 This **does not provide Codex's pre-sampling durability barrier**. A failed batch
 can emit `system/mirror_error` while model/tool execution continues.
 
@@ -353,10 +348,10 @@ JSON field extraction itself can reject escaped NUL anywhere in a raw object.
   Older explicit CLI overrides without state events retain the result/background
   snapshot fallback. Final status reflects the last response, so an API error
   recovered by a later response does not make the whole turn fail.
-  Ambient watchers do not keep a turn running. An unexpected SDK exit without
+  Ambient watchers do not keep a turn running. An unexpected CLI exit without
   final completion is reported as a failure, never successful completion.
 - Managed resume throws when its main transcript is absent remotely, instead of
-  letting the SDK fall back to arbitrary local history. It restores subagent keys
+  letting the CLI fall back to arbitrary local history. It restores subagent keys
   through `listSubkeys` and keeps the native session ID across compatible Nodes.
 - Ambiguous start/control failures keep the turn reserved. **Check runtime status**
   asks the owning Node whether that worker still exists. Only an explicit negative
@@ -364,10 +359,9 @@ JSON field extraction itself can reject escaped NUL anywhere in a raw object.
   failed/incomplete. An offline Node or a restarted manager with an empty process
   map cannot be presumed to have stopped an old turn. Such an unresolved turn
   remains reserved; operator investigation is needed if its worker never reports
-  completion. The worker closes its SDK query when the owning Node closes stdin.
-- The SDK materializes an entire transcript array on resume. Server reads/writes
-  stream native JSONL, but the SDK's resume memory requirement remains. A mirror
-  record is bounded to 64 MiB; there is no total transcript size ceiling.
+  completion. The worker closes its CLI input when the owning Node closes stdin.
+- The worker streams the verified transcript to disk on resume, including the
+  cached prefix and the remote suffix. Individual records are bounded to 64 MiB.
 - Streaming deltas (`stream_event`) and thinking-token counters are ephemeral
   since schema 45: workers relay them through the Server's in-memory live stream
   instead of storing them, and the browser receives them over Server-Sent Events.
@@ -403,25 +397,24 @@ ordinary model error does not. Historical `persistence=incomplete` stays intact 
 remains visible in conversation details, while an acknowledged gap stops occupying
 the composer. Older Servers without this projection retain the conservative prompt.
 
-For managed turns, the SDK host sends session storage operations over private
+For managed turns, the Mira worker sends session storage operations over private
 standard pipes to the Node. A multiplexed HTTP/2 connection carries control
 messages, event batches and streamed transcript reads independently. The Node
 pins each request to the current session, turn and revision and supplies its
-credential. Both the SDK host and Claude Code keep the account's network guard.
+credential. Both the Mira worker and Claude Code keep the account's network guard.
 
-Workers send SDK events through one ordered queue: many events per request, each
+Workers send native events through one ordered queue: many events per request, each
 batch frozen and retried byte-for-byte, with an empty heartbeat batch every five
 seconds while idle. A permanently failed batch stops the turn as a failed write
 did before. Writes from the owning turn refresh the execution observation, so an
 active, reachable worker no longer shows "状态待确认" between Server probes.
 
 Transient event/transcript write failures retry the identical serialized operation
-with capped backoff within one 45-second deadline, below the SDK's 60-second append
-timeout. Authentication, ownership and other permanent rejections fail immediately
+with capped backoff within one 45-second deadline. Authentication, ownership and other permanent rejections fail immediately
 at the adapter boundary. Interrupts stop native work without waiting for storage.
-Once the SDK acknowledges the interrupt and native execution reports idle, the
+Once the CLI acknowledges the interrupt and native execution reports idle, the
 worker closes the query even if cancellation happened during resume before the
-first result. It awaits SDK cleanup, including pending transcript mirrors, and
+first result. It drains pending transcript mirrors and
 already-started writes before the completion event, subject to the Node's existing
 shutdown deadline. This improves brief Server-restart recovery; it does
 not add Codex's pre-sampling durability barrier or recover previously missing data.
@@ -457,19 +450,18 @@ Wire endpoints and ownership rules are in
 The device workbench's overview includes **Claude Code / 本地会话缓存** on
 capable Nodes. The default budget is 4 GiB; the administrator can choose another
 nonnegative size or set 0 to disable it. Settings persist in
-`<identity-directory>/claude-cache.json`, independently of SDK versions and
+`<identity-directory>/claude-cache.json`, independently of CLI versions and
 Mira updates. Cache files live under `cache/claude-sessions` in that directory.
-Only execution Nodes populate this cache; configuration does not prepare the SDK.
+Only execution Nodes populate this cache; configuration does not prepare the CLI.
 
 Every resume validates a cached cursor/prefix against Server ownership and its
 immutable canonical records, then downloads the missing suffix. Cache keys separate
 Server origins, session UUIDs and native child subpaths. Local byte counts and full
 SHA-256 digests detect truncated or changed files; corrupt/missing caches are rebuilt
 from Server. Legacy Servers still return full history. No offline fallback is used.
-This reduces network transfer, not model prompt tokens or the SDK's full-history
-memory requirement. Provider prompt caching is independent of this disk budget.
+The worker streams history and uses the cache to reduce network transfer. Provider prompt caching is independent of this disk budget.
 
-One writer lock bounds total data/metadata across SDK workers. Writes append missing
+One writer lock bounds total data/metadata across native workers. Writes append missing
 records, sync data, and replace commit metadata. Reads accept only the committed byte
 range. The Node Manager repairs dead-worker locks before new turns or settings reads;
 busy cache writers are skipped without delaying native history loading. Least recently
@@ -488,15 +480,14 @@ v1/v2 storage, Web/Node capabilities, and native Codex CLI/App Server resume,
 active-turn steering, account handoff and persisted subagent scenarios.
 Both native engine test suites use loopback simulated model endpoints.
 
-`TestClaudeManagedSDK` runs the actual official SDK/native Claude subprocess
+`TestClaudeManagedNativeCLI` runs the actual pinned Claude Code executable and Go worker
 against a real Mira HTTP Server, PostgreSQL, two authenticated outbound Node
-channels, and a simulated Anthropic Messages endpoint. It verifies device MCP
-execution, exact-operation retry after a committed response is lost, restored
+channels, and a simulated Anthropic Messages endpoint. It verifies exact-operation retry after a committed response is lost, restored
 context after deleting local history, native questions/answers, native subagent
 transcripts, cross-Node ownership/resume, interruption, and permanent mirror
 failure reporting. It adds input to running turns both at a tool boundary and during
 the final answer, and verifies the model reads it once and a retry replays the
-verdict. Model discovery also uses the native SDK. An unknown turn from a previous runtime
+verdict. Model discovery also uses the native CLI. An unknown turn from a previous runtime
 instance remains reserved instead of being mistaken for a stopped process.
 The delayed-background regression holds a native child until the parent has
 emitted an interim result, then verifies that its completion wakes the parent
@@ -512,7 +503,7 @@ also passes against the native test Server.
 
 ```sh
 MIRA_HISTORY_UPLOAD_TEST_DATABASE_URL="$DISPOSABLE_POSTGRES_URL" \
-MIRA_CLAUDE_SDK_TEST=1 \
+MIRA_CLAUDE_NATIVE_TEST=1 \
   go -C node test ./internal/miraserver -run '^TestClaude' -count=1 -v
 ```
 

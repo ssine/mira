@@ -11,7 +11,6 @@ import (
 	"io"
 	"math"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"strings"
 	"time"
@@ -153,7 +152,7 @@ func cleanLabel(text string) bool {
 }
 
 // usage reads claude.ai plan rate limits for one subscription account through
-// the pinned SDK. Mira normally sets CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC,
+// the pinned native CLI. Mira normally sets CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC,
 // which also disables the CLI's usage endpoint; only this read-only worker
 // clears it. Telemetry, error reporting, feature flags and claude.ai MCP
 // connectors stay disabled, and traffic uses the account's managed egress.
@@ -192,10 +191,8 @@ func (m *Manager) usage(accountID string) (any, error) {
 	env = append(filtered, "ENABLE_CLAUDEAI_MCP_SERVERS=false", "DISABLE_AUTOUPDATER=1")
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
-	cmd := exec.CommandContext(ctx, nodeBinary(), filepath.Join(dir, "worker.mjs"))
-	cmd.Env = append(env, m.debugLogEnv("usage", accountID, rand.Text())...)
-	cmd.Dir = dir
-	procgroup.Configure(cmd)
+	cmd := workerCommandFor(ctx, dir, env)
+	cmd.Env = append(cmd.Env, m.debugLogEnv("usage", accountID, rand.Text())...)
 	cmd.Stdin = bytes.NewReader([]byte("{\"action\":\"usage\"}\n"))
 	cmd.Cancel = func() error { procgroup.Kill(cmd); return nil }
 	cmd.WaitDelay = 5 * time.Second

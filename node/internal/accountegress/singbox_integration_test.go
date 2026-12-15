@@ -15,16 +15,25 @@ import (
 	"time"
 )
 
+func TestNativeSameDestinationEngineAndTool(t *testing.T) {
+	t.Setenv("MIRA_NODE_SING_BOX", "")
+	checkEngineAndTool(t, "")
+}
+
 func TestSingBoxSameDestinationEngineAndTool(t *testing.T) {
 	binary, e := exec.LookPath("sing-box")
 	if e != nil {
 		t.Skip("native sing-box required")
 	}
+	checkEngineAndTool(t, binary)
+}
+
+func checkEngineAndTool(t *testing.T, binary string) {
 	var received, proxied atomic.Int32
 	origin := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { received.Add(1); io.WriteString(w, "fixture") }))
 	defer origin.Close()
 	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.Method != "CONNECT" || r.Host != origin.Listener.Addr().String() {
+		if r.Method != "CONNECT" || r.Host != origin.Listener.Addr().String() || r.Header.Get("Proxy-Authorization") != "Basic dXNlcjpwYXNz" {
 			http.Error(w, "fixture target required", 403)
 			return
 		}
@@ -45,13 +54,15 @@ func TestSingBoxSameDestinationEngineAndTool(t *testing.T) {
 	}))
 	defer upstream.Close()
 	m := New(t.TempDir())
-	m.binary = binary
+	if binary != "" {
+		m.binary = binary
+	}
 	defer m.Close()
 	m.checkHealth = func(ctx context.Context, c storedConfig) error {
 		return waitHealthy(ctx, c, &routeProfile{healthURL: origin.URL, expected: map[int]bool{200: true}})
 	}
 	id := "00000000-0000-4000-8000-000000000001"
-	_, e = m.Configure(id, Spec{Type: "http", Server: "127.0.0.1", Port: upstream.Listener.Addr().(*net.TCPAddr).Port, Profile: ProfileClaude})
+	_, e := m.Configure(id, Spec{Type: "http", Username: "user", Password: "pass", Server: "127.0.0.1", Port: upstream.Listener.Addr().(*net.TCPAddr).Port, Profile: ProfileClaude})
 	if e != nil {
 		t.Fatal(e)
 	}

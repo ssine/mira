@@ -10,17 +10,17 @@ import (
 	"time"
 )
 
-// slowNode replaces Node.js with a child that stays alive past the Server's
+// slowCLI replaces Claude Code with a child that stays alive past the Server's
 // three-second reconciliation budget, then fails.
-func slowNode(t *testing.T) chan struct{} {
+func slowCLI(t *testing.T) chan struct{} {
 	t.Helper()
 	dir := t.TempDir()
 	marker := filepath.Join(dir, "started")
-	script := filepath.Join(dir, "node")
+	script := filepath.Join(dir, "claude")
 	if err := os.WriteFile(script, []byte("#!/bin/sh\n: > '"+marker+"'\nsleep 4\nexit 1\n"), 0700); err != nil {
 		t.Fatal(err)
 	}
-	t.Setenv("MIRA_NODE_CLAUDE_NODE", script)
+	t.Setenv("MIRA_NODE_CLAUDE_BINARY", script)
 	started := make(chan struct{})
 	go func() {
 		for {
@@ -51,11 +51,15 @@ func probeWithin(t *testing.T, m *Manager, turn string, limit time.Duration) map
 }
 
 func TestReconcileDoesNotWaitForModelDescription(t *testing.T) {
-	started := slowNode(t)
+	started := slowCLI(t)
 	m := readyManager(t)
 	done := make(chan error, 1)
 	go func() { _, err := m.Call(map[string]any{"action": "describe"}); done <- err }()
-	<-started
+	select {
+	case <-started:
+	case <-time.After(10 * time.Second):
+		t.Fatal("worker did not invoke CLI")
+	}
 	probeWithin(t, m, executionTestTurn, time.Second)
 	if err := <-done; err == nil {
 		t.Fatal("failed description succeeded")
@@ -63,17 +67,31 @@ func TestReconcileDoesNotWaitForModelDescription(t *testing.T) {
 }
 
 func TestReconcileFencesAStartDuringItsPreparation(t *testing.T) {
-	started := slowNode(t)
 	m := readyManager(t)
+	m.cacheMu.Lock()
 	done := make(chan error, 1)
 	go func() {
 		_, err := m.Call(map[string]any{"action": "start", "runtimeId": m.runtimeID, "turnId": executionTestTurn})
 		done <- err
 	}()
-	<-started // cache maintenance runs before the worker exists
+	deadline := time.Now().Add(2 * time.Second)
+	for {
+		m.mu.Lock()
+		starting := m.starting[""] > 0
+		m.mu.Unlock()
+		if starting {
+			break
+		}
+		if time.Now().After(deadline) {
+			m.cacheMu.Unlock()
+			t.Fatal("turn did not start")
+		}
+		time.Sleep(time.Millisecond)
+	}
 	if state := probeWithin(t, m, executionTestTurn, time.Second); state["state"] != "stopped" || state["proof"] != "turn_fenced" {
 		t.Fatal(state)
 	}
+	m.cacheMu.Unlock()
 	if err := <-done; err == nil || !strings.Contains(err.Error(), "fenced") {
 		t.Fatalf("fenced start: %v", err)
 	}

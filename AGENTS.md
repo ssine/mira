@@ -110,7 +110,8 @@ to load in full.
 - Managed Claude Code uses native local transcripts with best-effort SessionStore
   mirroring. Persist acknowledged raw entries, report incomplete mirrors and
   retain native resume semantics. Keep Claude sessions separate from Codex
-  ThreadStore. Ordered SDK batches persist complete events and relay ephemeral
+  ThreadStore. The Go worker launches the pinned native CLI with `stream-json`.
+  Ordered event batches persist complete events and relay ephemeral
   deltas over SSE. Share the Web conversation page and device tools. Account
   switches stay within the engine, and each engine has its own cost namespace.
   [Claude integration](docs/claude-code-integration.md) · [Session protocol](protocol/claude-sessions-v1.md)

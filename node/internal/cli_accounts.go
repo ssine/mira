@@ -497,7 +497,7 @@ func printLocalAccounts(out io.Writer, value any) {
 }
 
 // singBoxBinary finds the egress gateway without the Node worker environment:
-// MIRA_NODE_SING_BOX, then the Supervisor's environment file, then PATH.
+// MIRA_NODE_SING_BOX, then the Supervisor's environment file. An empty override selects the built-in gateway.
 func singBoxBinary() string {
 	if value := os.Getenv("MIRA_NODE_SING_BOX"); value != "" {
 		return value
@@ -544,7 +544,7 @@ func runClaudeLauncher(ctx context.Context, options cliOptions, args []string, s
 	if err != nil {
 		return err
 	}
-	binary, err := clauderuntime.LocalExecutable(dir)
+	binary, err := clauderuntime.PrepareLocalExecutable(ctx, dir)
 	if err != nil {
 		return err
 	}

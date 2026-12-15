@@ -9,12 +9,13 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"sync"
 	"time"
 
 	"github.com/ssine/mira/node/internal/procgroup"
 )
 
-// One running sing-box may serve many independent account listeners. The
+// One upstream serves independent account listeners with the same configuration. The
 // upstream key includes credentials, but never goes in a path, status or log.
 type upstream struct {
 	key    Spec
@@ -36,52 +37,69 @@ func (m *Manager) takeUpstream(spec Spec) (*upstream, error) {
 		u.refs++
 		return u, nil
 	}
-	dir, e := os.MkdirTemp(m.root, ".upstream-")
-	if e != nil {
-		return nil, e
-	}
+	ctx, cancel := context.WithCancel(context.Background())
+	u := &upstream{key: key, tools: map[string]int{}, refs: 1, done: make(chan struct{}), cancel: cancel}
+	ports := make(map[string]net.Listener)
 	success := false
 	defer func() {
 		if !success {
-			os.RemoveAll(dir)
-		}
-	}()
-	u := &upstream{key: key, dir: dir, tools: map[string]int{}, refs: 1, done: make(chan struct{})}
-	// Reserve all five distinct ephemeral ports until the configuration is complete.
-	var ports []net.Listener
-	defer func() {
-		for _, l := range ports {
-			l.Close()
+			cancel()
+			for _, l := range ports {
+				l.Close()
+			}
+			if u.dir != "" {
+				os.RemoveAll(u.dir)
+			}
 		}
 	}()
 	for _, name := range []string{"engine", ProfileGoogle, ProfileOpenAI, ProfileClaude, ProfileMafia} {
-		l, e := net.Listen("tcp4", "127.0.0.1:0")
-		if e != nil {
-			return nil, e
+		l, err := net.Listen("tcp4", "127.0.0.1:0")
+		if err != nil {
+			return nil, err
 		}
-		ports = append(ports, l)
-		p := l.Addr().(*net.TCPAddr).Port
+		ports[name] = l
+		port := l.Addr().(*net.TCPAddr).Port
 		if name == "engine" {
-			u.remote = p
+			u.remote = port
 		} else {
-			u.tools[name] = p
+			u.tools[name] = port
 		}
 	}
+	port, err := m.stores.listen(ctx)
+	if err != nil {
+		return nil, err
+	}
+	if m.binary == "" {
+		var serving sync.WaitGroup
+		// Bound reply buffers and outbound UDP sockets across all five listeners.
+		udpFlows := make(chan struct{}, 128)
+		for name, l := range ports {
+			gateway := nativeGateway{spec: spec, profile: profileFor(name), storePort: port, udpFlows: udpFlows}
+			serving.Go(func() { gateway.serve(ctx, l) })
+		}
+		go func() { serving.Wait(); close(u.done) }()
+	} else if err = m.startExternalUpstream(ctx, u, spec, ports, port); err != nil {
+		return nil, err
+	}
+	if m.upstreams == nil {
+		m.upstreams = map[Spec]*upstream{}
+	}
+	m.upstreams[key] = u
+	success = true
+	return u, nil
+}
+
+func (m *Manager) startExternalUpstream(ctx context.Context, u *upstream, spec Spec, ports map[string]net.Listener, port int) error {
+	dir, e := os.MkdirTemp(m.root, ".upstream-")
+	if e != nil {
+		return e
+	}
+	u.dir = dir
 	var config map[string]any
 	if e = json.Unmarshal(m.singBoxConfig(storedConfig{Spec: spec, ListenPort: u.remote}), &config); e != nil {
-		return nil, e
+		return e
 	}
 	inbounds := []any{map[string]any{"type": "mixed", "tag": "engine", "listen": "127.0.0.1", "listen_port": u.remote}}
-	ctx, cancel := context.WithCancel(context.Background())
-	defer func() {
-		if !success {
-			cancel()
-		}
-	}()
-	port, e := m.stores.listen(ctx)
-	if e != nil {
-		return nil, e
-	}
 	rules := []any{
 		map[string]any{"domain": storeHost, "port": 80, "network": "tcp", "action": "route", "outbound": "direct", "override_address": "127.0.0.1", "override_port": port},
 		map[string]any{"domain": storeHost, "action": "reject"},
@@ -94,7 +112,7 @@ func (m *Manager) takeUpstream(spec Spec) (*upstream, error) {
 			Route struct{ Rules []map[string]any }
 		}
 		if e = json.Unmarshal(m.singBoxConfig(storedConfig{Spec: p, ListenPort: u.tools[profile]}), &template); e != nil {
-			return nil, e
+			return e
 		}
 		inbounds = append(inbounds, map[string]any{"type": "mixed", "tag": profile, "listen": "127.0.0.1", "listen_port": u.tools[profile]})
 		for _, r := range template.Route.Rules {
@@ -106,17 +124,16 @@ func (m *Manager) takeUpstream(spec Spec) (*upstream, error) {
 	config["route"].(map[string]any)["rules"] = rules
 	data, e := json.Marshal(config)
 	if e != nil {
-		return nil, e
+		return e
 	}
 	path := filepath.Join(dir, "gateway.json")
 	if e = writeAtomic(path, data, 0600); e != nil {
-		return nil, e
+		return e
 	}
 	for _, l := range ports {
 		l.Close()
 	}
-	ports = nil
-	u.cancel = cancel
+
 	start := func() (*exec.Cmd, func() bool, error) {
 		cmd := exec.CommandContext(ctx, m.binary, "run", "-c", path)
 		cmd.WaitDelay = 2 * time.Second
@@ -139,13 +156,8 @@ func (m *Manager) takeUpstream(spec Spec) (*upstream, error) {
 	}
 	cmd, release, e := start()
 	if e != nil {
-		cancel()
-		return nil, fmt.Errorf("start account egress: %w", e)
+		return fmt.Errorf("start account egress: %w", e)
 	}
-	if m.upstreams == nil {
-		m.upstreams = map[Spec]*upstream{}
-	}
-	m.upstreams[key] = u
 	go func() {
 		defer close(u.done)
 		for {
@@ -163,8 +175,7 @@ func (m *Manager) takeUpstream(spec Spec) (*upstream, error) {
 			cmd, release, _ = start()
 		}
 	}()
-	success = true
-	return u, nil
+	return nil
 }
 func (m *Manager) releaseUpstream(u *upstream) {
 	m.mu.Lock()
@@ -179,5 +190,7 @@ func (m *Manager) releaseUpstream(u *upstream) {
 	m.mu.Unlock()
 	u.cancel()
 	<-u.done
-	os.RemoveAll(u.dir)
+	if u.dir != "" {
+		os.RemoveAll(u.dir)
+	}
 }

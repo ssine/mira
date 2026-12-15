@@ -1,6 +1,6 @@
 # Claude sessions v1
 
-The `/v1/claude/` API controls an optional Node-local Claude SDK. It is independent
+The `/v1/claude/` API controls the Node-local native Claude worker. It is independent
 of Codex App Server and ThreadStore. Native session IDs, transcript lines and SDK
 events are retained; shared UI objects are projections only.
 
@@ -8,7 +8,7 @@ events are retained; shared UI objects are projections only.
 
 Use Mira's existing administrator session; mutations require `X-Mira-CSRF`.
 
-- `POST runtimes/{nodeId}/prepare`: asynchronously prepare the pinned SDK.
+- `POST runtimes/{nodeId}/prepare`: asynchronously prepare the pinned native CLI.
 - `POST runtimes/{nodeId}/status`: bounded preparation/status observation.
 - `POST runtimes/{nodeId}/describe`: read native models and local account metadata.
 - `GET sessions?archived=0&offset=0`: paged conversation list (`data`, `nextOffset`).
@@ -127,7 +127,7 @@ or additional security identity is introduced.
 
 Root transcript subpath is empty. Child paths are opaque relative paths up to
 1024 characters; absolute, backslash, traversal and NUL paths are rejected.
-Native SDK project keys may change with the chosen workspace; lookup is by the
+Native CLI project keys may change with the chosen workspace; lookup is by the
 managed session UUID and subpath. The adapter rejects unexpected native session IDs.
 
 An append receipt hashes the exact body and subpath. Replaying an operation with
@@ -136,7 +136,7 @@ one transcript; UUID-less metadata is retained on distinct operations. Event
 receipts likewise reject reuse with changed payload, session or turn. Commit
 receipt lookup and inserts share a transaction and session serialization lock.
 
-`mira_completed` acknowledges that the SDK iterator ended; it carries failure,
+`mira_completed` acknowledges that native execution and its pending mirror writes ended; it carries failure,
 interruption and mirror degradation separately. `system/mirror_error` marks the
 session incomplete, even if a later result reports successful model execution.
 Neither a failed batch nor a missing display event authorizes replaying tool effects.
@@ -149,7 +149,7 @@ and subkey reads for its bound session. It preserves cache headers, operation ID
 and streaming bodies. Server credentials stay with the Node.
 
 Turn `start` parameters carry `eventBatchV1:true` when the Server accepts batches.
-Such workers post `POST sessions/{id}/events` as `{items:[...]}`, in SDK order:
+Such workers post `POST sessions/{id}/events` as `{items:[...]}`, in native event order:
 
 - Durable items `{eventId:UUID,payload}` are appended in one transaction under
   one session lock, with the same idempotency and conflict rules as single events.
@@ -162,7 +162,7 @@ Such workers post `POST sessions/{id}/events` as `{items:[...]}`, in SDK order:
   append) records a positive `running` execution observation. Writes never
   provide stopped evidence; reconciliation rules below are unchanged.
 
-Workers keep consuming the SDK while batches are in flight (bounded at 8 MiB of
+Workers keep consuming CLI events while batches are in flight (bounded at 4 MiB of
 queued events) instead of awaiting one round trip per event. Older Servers omit
 the flag and receive single durable events, including stream deltas.
 
@@ -233,7 +233,7 @@ changes; the Node also refuses changes while one of that account's workers runs.
 The account binding is durable metadata, independent of native transcript entries.
 Runtime `describe` accepts the same binding for native model/account discovery.
 When a turn resolves to the account's `model` and neither the request nor the session
-supplies an effort, the account's default `effort` is used; otherwise the SDK default
+supplies an effort, the account's default `effort` is used; otherwise the CLI default
 applies. The account `model` is usually a full model ID while the native catalog lists
 aliases, so clients match it to catalog entries through `resolvedModel`.
 
@@ -243,7 +243,7 @@ default for conversations that have not chosen. A turn's boolean `fastMode` reco
 the conversation's choice (schema 59, `mira_claude_sessions.fast_mode`; rebuildable
 from the latest accepted turn request); later turns and forks keep it when the field
 is omitted. A turn runs fast only when the account allows it and the choice is not
-`false`, and the worker passes that value as the SDK `fastMode` setting for the turn.
+`false`, and the worker passes that value as the CLI `fastMode` setting for the turn.
 Conversation summaries report the choice as `serviceTier`: `"fast"`, `"default"`, or
 `null` while the conversation follows the account. Nodes advertising
 `claudeFastModeV1` apply the per-turn value; older Nodes apply the account setting to
@@ -335,7 +335,7 @@ The Server forwards it to the worker that owns `expectedTurnId` and returns
 - The worker records `mira_steer` `{steerId,message,text,attachments}` under the
   request ID before queueing the native user message with the same UUID. If the
   turn finishes in between, it records `mira_steer_rejected` `{steerId}` instead.
-- The SDK reports the queued message with `command_lifecycle`
+- The CLI reports the queued message with `command_lifecycle`
   `{command_uuid,state}` events: `queued`, then `started` when the model reads it
   (at the next tool boundary, or as another response when it arrives during the
   final answer), then `completed`. A stop reports `cancelled`. Results list read

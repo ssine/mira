@@ -53,6 +53,7 @@ func sdkExecutable(dir string) string {
 		name += ".exe"
 	}
 	packages := []string{
+		"claude-agent-sdk-" + nativePlatform(),
 		"claude-agent-sdk-" + sdkPlatform(),
 		"claude-agent-sdk-" + sdkPlatform() + "-musl",
 		"claude-agent-sdk-" + runtime.GOOS + "-" + runtime.GOARCH,
@@ -67,14 +68,14 @@ func sdkExecutable(dir string) string {
 }
 
 // LocalExecutable finds a Claude Code binary without contacting Mira Server.
-// Order: MIRA_NODE_CLAUDE_BINARY, the SDK prepared for this build, any other
-// prepared SDK (newest first), then claude on PATH.
+// Order: explicit override, pinned native cache, matching legacy platform package,
+// any older prepared SDK (newest first), then the local CLI on PATH.
 func LocalExecutable(identityDir string) (string, error) {
 	if binary := os.Getenv("MIRA_NODE_CLAUDE_BINARY"); binary != "" {
 		return binary, nil
 	}
 	root := filepath.Join(identityDir, "runtimes", "claude")
-	if path := readySDKExecutable(filepath.Join(root, assetDigest())); path != "" {
+	if path := existingBinary(filepath.Join(nativeCacheDir(root), cliName())); path != "" {
 		return path, nil
 	}
 	entries, _ := os.ReadDir(root)
@@ -94,6 +95,11 @@ func LocalExecutable(identityDir string) (string, error) {
 	}
 	sort.Slice(candidates, func(i, j int) bool { return candidates[i].modified > candidates[j].modified })
 	for _, item := range candidates {
+		if path := pinnedLegacyBinary(item.dir); path != "" {
+			return path, nil
+		}
+	}
+	for _, item := range candidates {
 		if path := sdkExecutable(item.dir); path != "" {
 			return path, nil
 		}
@@ -101,14 +107,18 @@ func LocalExecutable(identityDir string) (string, error) {
 	if path, err := exec.LookPath("claude"); err == nil {
 		return path, nil
 	}
-	return "", errors.New("Claude Code executable not found: let the Node prepare its Claude runtime once, install claude on PATH, or set MIRA_NODE_CLAUDE_BINARY")
+	return "", errors.New("Claude Code executable not found")
 }
 
-func readySDKExecutable(dir string) string {
-	if _, err := os.Stat(filepath.Join(dir, "ready")); err != nil {
+// A ready legacy package was verified against the upstream npm integrity pin.
+func pinnedLegacyBinary(dir string) string {
+	pkg := filepath.Join(dir, "node_modules", "@anthropic-ai", "claude-agent-sdk-"+nativePlatform())
+	meta, err := os.ReadFile(filepath.Join(pkg, "package.json"))
+	var info struct{ Version string }
+	if err != nil || json.Unmarshal(meta, &info) != nil || info.Version != pinned.PackageVersion {
 		return ""
 	}
-	return sdkExecutable(dir)
+	return existingBinary(filepath.Join(pkg, cliName()))
 }
 
 // ListOfflineAccounts reports every Claude account configured on this Node.

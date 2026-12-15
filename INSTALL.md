@@ -15,6 +15,11 @@ Mira 1.0 支持单机 Supervisor 管理 Node，以及 Server 主机上的 Node +
 - `server`：同一个 Supervisor 管理 Node worker 和 Server worker。Server 主机因此也是一台 Mira Node。
 - `mira` CLI：使用本机 Node 身份；不是额外常驻服务。
 - Codex：需要时下载固定兼容版本，不随 Mira 包重复分发；Android 不运行 Codex。
+- Claude Code：桌面执行机首次使用时准备并校验固定版本的原生 CLI，终端和托管会话共享缓存。
+- Antigravity：首次使用时按平台下载并校验固定版本的 AGY CLI。
+
+账号的 HTTP 和 SOCKS 代理、桌面 PTY 和 Linux 系统进程列表均由 Mira 提供。已有安装可用
+`MIRA_NODE_SING_BOX` 显式指定外部代理。用户自己的脚本和 MCP 工具仍使用各自需要的程序。
 
 生产环境只选择一种服务所有者：普通 Linux/Windows 由 Mira 安装器管理；NixOS 可选择 Nix 管理。
 同一状态目录不能同时由两者接管。
@@ -49,7 +54,7 @@ Supervisor 管理 worker 重启及更新，通过 exec 交接自身，没有额�
 （`node-identity.json`）和服务环境（`mira.env`）都在里面。`mira` 命令总是使用它自己所在的那套安装：
 Supervisor、Node worker 和 CLI 按同一顺序定位——`MIRA_STATE_DIR`、可执行文件所在的安装、默认状态目录——
 再从该目录的 `node.json` 读取身份，并共用 `mira.env` 中的 Node 设置（`CODEX_BINARY`、
-`MIRA_NODE_CODEX_CACHE`、`MIRA_NODE_SING_BOX`、`MIRA_NODE_CLAUDE_BINARY`、`MIRA_NODE_CLAUDE_NODE`、
+`MIRA_NODE_CODEX_CACHE`、`MIRA_NODE_SING_BOX`、`MIRA_NODE_CLAUDE_BINARY`、
 `MIRA_NODE_OPENSSH_DIR`、`MIRA_CODEX_STORE_ID`；其余条目只属于服务，不会进入 CLI 启动的进程）。
 因此命令入口只是软链接 `~/.local/bin/mira -> <状态目录>/current/mira`，不需要包装脚本或环境变量；
 `mira identity show` 会显示所用的状态目录和身份文件。同一用户的第二套安装用 `--name beta`
