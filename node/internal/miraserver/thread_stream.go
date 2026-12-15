@@ -61,6 +61,9 @@ func streamStoreJSON(response http.ResponseWriter, emit func(*storeJSONStream) e
 }
 
 func streamStoreHead(ctx context.Context, pool *pgxpool.Pool, response http.ResponseWriter, storeID string, threadIDs []string) error {
+	return streamStoreHeadWithMedia(ctx, pool, response, storeID, threadIDs, false)
+}
+func streamStoreHeadWithMedia(ctx context.Context, pool *pgxpool.Pool, response http.ResponseWriter, storeID string, threadIDs []string, media bool) error {
 	tx, err := pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
 	if err != nil {
 		return err
@@ -116,6 +119,7 @@ func streamStoreHead(ctx context.Context, pool *pgxpool.Pool, response http.Resp
 		}
 		defer rows.Close()
 		first := true
+		var prefix historyEntry
 		for rows.Next() {
 			var id string
 			var entry historyEntry
@@ -129,6 +133,7 @@ func streamStoreHead(ctx context.Context, pool *pgxpool.Pool, response http.Resp
 			s.value(id)
 			s.text(":")
 			s.value(entry)
+			prefix = entry
 			if s.err != nil {
 				return s.err
 			}
@@ -136,10 +141,19 @@ func streamStoreHead(ctx context.Context, pool *pgxpool.Pool, response http.Resp
 		if err := rows.Err(); err != nil {
 			return err
 		}
+		s.text("}")
+		if media && len(threadIDs) == 1 && !first && coldstore.MediaEnabled() {
+			digests, err := prefixMedia(ctx, tx, storeID, threadIDs[0], prefix)
+			if err != nil {
+				return err
+			}
+			s.text(`,"mediaV1":`)
+			s.value(digests)
+		}
 		if err := tx.Commit(ctx); err != nil {
 			return err
 		}
-		s.text("}}")
+		s.text("}")
 		return nil
 	})
 }
@@ -244,19 +258,28 @@ func (server *Server) streamThreadHistory(ctx context.Context, response http.Res
 		s.raw(metadata[:len(metadata)-1])
 		s.text(`,"items":[`)
 		var count int64
+		var dictionary historyDictionary
+		media := request != nil && request.URL.Query().Get("media") == "1"
 		for rows.Next() {
 			var raw []byte
 			var cold *string
 			if err := rows.Scan(&raw, &cold); err != nil {
 				return err
 			}
-			if raw, err = coldstore.Hydrate(ctx, raw, cold); err != nil {
-				return err
-			}
 			if count > 0 {
 				s.text(",")
 			}
-			s.raw(raw)
+			if media && coldstore.IsMedia(cold) {
+				if err := dictionary.add(ctx, count, raw, cold); err != nil {
+					return err
+				}
+				s.value(string(raw))
+			} else {
+				if raw, err = coldstore.Hydrate(ctx, raw, cold); err != nil {
+					return err
+				}
+				s.raw(raw)
+			}
 			count++
 			if s.err != nil {
 				return s.err
@@ -271,7 +294,11 @@ func (server *Server) streamThreadHistory(ctx context.Context, response http.Res
 		if err := tx.Commit(ctx); err != nil {
 			return err
 		}
-		s.text("]}")
+		s.text("]")
+		if err := dictionary.emit(ctx, s); err != nil {
+			return err
+		}
+		s.text("}")
 		return nil
 	})
 }

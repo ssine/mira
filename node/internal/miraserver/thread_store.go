@@ -354,9 +354,13 @@ func insertHistoryAppends(ctx context.Context, tx pgx.Tx, storeID, operationID s
 		if err != nil {
 			return err
 		}
+		payload, tag, err := coldstore.Pack(ctx, tx, payload)
+		if err != nil {
+			return err
+		}
 		if _, err := tx.Exec(ctx, `INSERT INTO codex_thread_events (
-          store_id,thread_id,generation,item_seq,operation_id,event_format_version,codex_version,payload,payload_sha256
-        ) VALUES($1,$2,$3,$4,$5,$6,$7,$8::json,$9)`, storeID, item.ThreadID, item.Generation, item.ItemSeq, operationID, eventFormatVersion, codexVersion, payload, hash); err != nil {
+          store_id,thread_id,generation,item_seq,operation_id,event_format_version,codex_version,payload,payload_sha256,cold_sha256
+        ) VALUES($1,$2,$3,$4,$5,$6,$7,$8::json,$9,$10)`, storeID, item.ThreadID, item.Generation, item.ItemSeq, operationID, eventFormatVersion, codexVersion, payload, hash, tag); err != nil {
 			return err
 		}
 	}

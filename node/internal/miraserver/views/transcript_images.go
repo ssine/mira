@@ -79,7 +79,7 @@ func (service *Service) GetTranscriptImage(ctx context.Context, storeID, threadI
 	if err != nil {
 		return Result{}, err
 	}
-	if raw, err = coldstore.Hydrate(ctx, raw, cold); err != nil {
+	if raw, err = coldstore.Projected(ctx, raw, cold); err != nil {
 		return Result{}, err
 	}
 	record, err := decodeObject(raw)
@@ -88,7 +88,11 @@ func (service *Service) GetTranscriptImage(ctx context.Context, storeID, threadI
 	}
 	for _, image := range historyImages(record) {
 		if int64(image.index) == index {
-			return Result{Status: 200, Body: map[string]any{"url": image.url}}, nil
+			value, err := coldstore.ResolveDataURL(ctx, raw, cold, image.url)
+			if err != nil {
+				return Result{}, err
+			}
+			return Result{Status: 200, Body: map[string]any{"url": value}}, nil
 		}
 	}
 	return errorResult(404, "history image not found", "not_found"), nil

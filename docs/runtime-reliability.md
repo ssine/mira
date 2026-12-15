@@ -1,5 +1,11 @@
 # Runtime persistence and build reliability
 
+Managed Codex 0.177.4-mira.1 caches the next model item ordinal for up to 256 acknowledged
+thread prefixes, keyed by thread, generation and item count. Payload eviction can retain
+this cursor. A miss on compaction seeds it from a matching history. A changed generation
+or count never reuses the previous cursor. See [ThreadStore media negotiation](../protocol/thread-store-v2.md)
+for checkpoint and restore integrity checks.
+
 The persistence guarantees below describe the Codex runtime. The preliminary
 [Claude Code integration](claude-code-integration.md) uses its separately accepted
 best-effort SessionStore mirror and must report incomplete persistence explicitly.

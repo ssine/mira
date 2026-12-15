@@ -11,6 +11,8 @@ try {
     .filter(img => !img.hidden && img.naturalWidth === 1 && img.getBoundingClientRect().height > 0).length === 2, null, { timeout: 30000 });
   const order = await page.$$eval("#conversationTrace .trace-card", cards => cards.map(card => card.dataset.traceKind));
   assert.deepEqual(order, ["user", "image", "image", "assistant"]);
+  const { imageRequests } = await (await page.request.get(`${fixture.origin}/__test/state`)).json();
+  assert.deepEqual(imageRequests.map(q => new URLSearchParams(q).get("seq")).sort(), ["1", "3"]);
   assert.equal(await page.locator(".tool-group-items > *").count(), 0, "folded tool groups have no child DOM");
   console.log("passed:", order.join(","));
 } finally { await browser.close(); await fixture.close(); }

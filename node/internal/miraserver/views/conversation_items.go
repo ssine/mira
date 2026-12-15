@@ -116,7 +116,7 @@ collect:
 				chunk.Close()
 				return nil, nil, err
 			}
-			if row.raw, err = coldstore.Hydrate(ctx, row.raw, cold); err != nil {
+			if row.raw, err = coldstore.Projected(ctx, row.raw, cold); err != nil {
 				chunk.Close()
 				return nil, nil, err
 			}
@@ -258,6 +258,8 @@ func claudeToolText(value any) string {
 				parts = append(parts, stringValue(item["text"]))
 			case "image":
 				parts = append(parts, "[图片]")
+			case "audio":
+				parts = append(parts, "[音频]")
 			default:
 				encoded, _ := json.Marshal(block)
 				parts = append(parts, string(encoded))
@@ -308,7 +310,7 @@ func (service *Service) readClaudeItems(ctx context.Context, sessionID, subpath 
 			more = true
 			break
 		}
-		if raw, err = coldstore.Hydrate(ctx, raw, cold); err != nil {
+		if raw, err = coldstore.Projected(ctx, raw, cold); err != nil {
 			rows.Close()
 			return nil, nil, err
 		}

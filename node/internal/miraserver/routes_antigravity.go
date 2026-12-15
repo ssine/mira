@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/ssine/mira/node/internal/miraserver/coldstore"
 	"github.com/ssine/mira/node/internal/miraserver/foundation"
 )
 
@@ -707,7 +708,7 @@ func (s *Server) agyEvents(ctx context.Context, w http.ResponseWriter, r *http.R
 	if !after && cursor == 0 {
 		cursor = 1 << 62
 	}
-	rows, e := s.pool.Query(ctx, "SELECT seq,turn_id::text,payload,created_at FROM mira_agy_events WHERE session_id=$1 AND seq"+cmp+"$2 ORDER BY seq "+order+" LIMIT 201", id, cursor)
+	rows, e := s.pool.Query(ctx, "SELECT seq,turn_id::text,payload,created_at,cold_sha256 FROM mira_agy_events WHERE session_id=$1 AND seq"+cmp+"$2 ORDER BY seq "+order+" LIMIT 201", id, cursor)
 	if e != nil {
 		return e
 	}
@@ -724,7 +725,11 @@ func (s *Server) agyEvents(ctx context.Context, w http.ResponseWriter, r *http.R
 		var turn string
 		var raw json.RawMessage
 		var at time.Time
-		if e = rows.Scan(&seq, &turn, &raw, &at); e != nil {
+		var cold *string
+		if e = rows.Scan(&seq, &turn, &raw, &at, &cold); e != nil {
+			return e
+		}
+		if raw, e = coldstore.Projected(ctx, raw, cold); e != nil {
 			return e
 		}
 		raw = agyReferenceEventImages(id, seq, raw)

@@ -87,7 +87,9 @@ to load in full.
   filtering must preserve the complete central list and canonical records.
   The cold-history decision of 2026-11-14 allows eligible bodies of conversations
   idle for 30 days to move to immutable, hash-addressed storage. Canonical reads
-  hydrate the exact bytes or fail explicitly. [ThreadStore v2](protocol/thread-store-v2.md) · [Cold history](docs/cold-history.md)
+  hydrate the exact bytes or fail explicitly. Schema 66 also permits content-addressed
+  media in active records and opaque Antigravity chunks under the same read guarantee.
+  [Media storage](docs/media-storage.md) · [ThreadStore v2](protocol/thread-store-v2.md) · [Cold history](docs/cold-history.md)
 - Use v2 fine-grained commits and keep v1 snapshot compatibility. Check the
   expected version and operation UUID. Rebase non-conflicting changes and
   return conflicts for incompatible ones. Replacements advance the generation.

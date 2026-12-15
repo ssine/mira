@@ -206,7 +206,7 @@ func (server *Server) route(ctx context.Context, response http.ResponseWriter, r
 				}
 				ids = threadID
 			}
-			return streamStoreHead(ctx, server.pool, response, storeID, ids)
+			return streamStoreHeadWithMedia(ctx, server.pool, response, storeID, ids, request.URL.Query().Get("media") == "1")
 		}
 	}
 	if request.Method == http.MethodGet {

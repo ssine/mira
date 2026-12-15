@@ -30,6 +30,7 @@ var ErrUnavailable = errors.New("cold history storage is not configured on this 
 // Store hydrates frozen payloads. It is safe for concurrent use.
 type Store struct {
 	objects    ObjectStore
+	media      *mediaConfig
 	cacheDir   string
 	cacheBytes int64
 	flights    sync.Map // sha -> *flight
@@ -87,6 +88,9 @@ func Hydrate(ctx context.Context, raw []byte, coldSHA *string) ([]byte, error) {
 	if store == nil {
 		return nil, ErrUnavailable
 	}
+	if IsMedia(coldSHA) {
+		return store.hydrateMedia(ctx, raw, *coldSHA)
+	}
 	return store.Payload(ctx, *coldSHA)
 }
 
@@ -100,19 +104,31 @@ func Prefetch(ctx context.Context, shas []string) error {
 	if store == nil {
 		return ErrUnavailable
 	}
-	unique := map[string]bool{}
-	for _, sha := range shas {
-		unique[sha] = true
+	type address struct {
+		sha   string
+		media bool
 	}
-	work := make(chan string)
+	unique := map[address]bool{}
+	var tags []string
+	for _, sha := range shas {
+		if IsMedia(&sha) {
+			tags = append(tags, sha)
+		} else {
+			unique[address{sha, false}] = true
+		}
+	}
+	if err := store.visitMedia(ctx, tags, func(sha string) { unique[address{sha, true}] = true }); err != nil {
+		return err
+	}
+	work := make(chan address)
 	errs := make(chan error, 1)
 	var group sync.WaitGroup
 	for range min(8, len(unique)) {
 		group.Add(1)
 		go func() {
 			defer group.Done()
-			for sha := range work {
-				if _, err := store.Payload(ctx, sha); err != nil {
+			for item := range work {
+				if _, err := store.load(ctx, item.sha, item.media); err != nil {
 					select {
 					case errs <- err:
 					default:
@@ -144,6 +160,9 @@ feed:
 
 // Payload returns the verified canonical bytes for one content address.
 func (store *Store) Payload(ctx context.Context, sha string) ([]byte, error) {
+	return store.load(ctx, sha, false)
+}
+func (store *Store) load(ctx context.Context, sha string, media bool) ([]byte, error) {
 	if !validSHA(sha) {
 		return nil, fmt.Errorf("invalid cold payload address")
 	}
@@ -151,7 +170,11 @@ func (store *Store) Payload(ctx context.Context, sha string) ([]byte, error) {
 		return value, nil
 	}
 	created := &flight{done: make(chan struct{})}
-	existing, loaded := store.flights.LoadOrStore(sha, created)
+	key := sha
+	if media {
+		key = mediaPrefix + sha
+	}
+	existing, loaded := store.flights.LoadOrStore(key, created)
 	current := existing.(*flight)
 	if !loaded {
 		// A flight that finished between the cache check above and
@@ -163,10 +186,14 @@ func (store *Store) Payload(ctx context.Context, sha string) ([]byte, error) {
 			// Other readers may share this download; one caller's cancellation
 			// must not fail theirs.
 			fetchContext, cancel := context.WithTimeout(context.WithoutCancel(ctx), 2*time.Minute)
-			current.value, current.err = store.fetch(fetchContext, sha)
+			if media {
+				current.value, current.err = store.fetchMedia(fetchContext, sha)
+			} else {
+				current.value, current.err = store.fetch(fetchContext, sha)
+			}
 			cancel()
 		}
-		store.flights.Delete(sha)
+		store.flights.Delete(key)
 		close(current.done)
 	}
 	select {
@@ -332,6 +359,12 @@ func PlaceholderBytes(raw []byte, coldSHA *string) int {
 	if coldSHA == nil {
 		return len(raw)
 	}
+	if IsMedia(coldSHA) {
+		if _, size, _, err := parseTag(*coldSHA); err == nil {
+			return size
+		}
+		return len(raw)
+	}
 	var placeholder struct {
 		Cold PlaceholderRef `json:"mira_cold_payload"`
 	}
@@ -345,6 +378,10 @@ func PlaceholderBytes(raw []byte, coldSHA *string) int {
 // downloading a frozen body: for frozen rows it is the content address.
 func ContentDigest(raw []byte, coldSHA *string) string {
 	if coldSHA != nil && *coldSHA != "" {
+		if IsMedia(coldSHA) {
+			sha, _, _, _ := parseTag(*coldSHA)
+			return sha
+		}
 		return *coldSHA
 	}
 	return Digest(raw)

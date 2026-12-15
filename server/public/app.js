@@ -7014,7 +7014,7 @@ async function regenerateNativeTitle(threadId, source, job, { automatic, firstMe
     for (let page = 0; page < 6 && messages.length < 8; page++) {
       const query = engine === "antigravity"
         ? new URLSearchParams({ before: String(before) })
-        : new URLSearchParams({ view: "transcript", scope: "root", before: String(before) });
+        : new URLSearchParams({ view: "transcript", scope: "root", images: "lazy", before: String(before) });
       const result = await api(`/v1/${engine}/sessions/${encodeURIComponent(source.sessionId)}/events?${query}`, { signal });
       rows = [...result.data, ...rows];
       messages = titleMessages(project(rows).trace);

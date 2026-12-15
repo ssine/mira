@@ -13,6 +13,7 @@ import (
 	"strconv"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/ssine/mira/node/internal/miraserver/coldstore"
 )
 
 // Only the reserved turn's Node can read its base checkpoint or stage a successor.
@@ -140,11 +141,15 @@ func agyLoadDeltaChain(ctx context.Context, tx pgx.Tx, sessionID, headTurnID str
 func agyServePart(ctx context.Context, tx pgx.Tx, w http.ResponseWriter, turnID string, ordinal int64) error {
 	var data []byte
 	var hash string
-	err := tx.QueryRow(ctx, `SELECT c.body,p.hash FROM mira_agy_parts p JOIN mira_agy_chunks c USING(session_id,hash) WHERE p.turn_id=$1 AND p.ordinal=$2`, turnID, ordinal).Scan(&data, &hash)
+	var cold *string
+	err := tx.QueryRow(ctx, `SELECT c.body,p.hash,c.cold_sha256 FROM mira_agy_parts p JOIN mira_agy_chunks c USING(session_id,hash) WHERE p.turn_id=$1 AND p.ordinal=$2`, turnID, ordinal).Scan(&data, &hash, &cold)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return claudeError(409, "Confirmed checkpoint part is missing")
 	}
 	if err != nil {
+		return err
+	}
+	if data, err = coldstore.Hydrate(ctx, data, cold); err != nil {
 		return err
 	}
 	if hex.EncodeToString(agyDigest(data)) != hash {
@@ -258,7 +263,11 @@ func (s *Server) agyStorage(ctx context.Context, w http.ResponseWriter, r *http.
 				return claudeError(400, "Empty checkpoint part")
 			}
 			hash := hex.EncodeToString(agyDigest(data))
-			_, err = tx.Exec(ctx, `INSERT INTO mira_agy_chunks VALUES($1,$2,$3) ON CONFLICT DO NOTHING`, id, hash, data)
+			stored, media, e := coldstore.PackChunk(ctx, tx, data)
+			if e != nil {
+				return e
+			}
+			_, err = tx.Exec(ctx, `INSERT INTO mira_agy_chunks(session_id,hash,body,cold_sha256) VALUES($1,$2,$3,$4) ON CONFLICT DO NOTHING`, id, hash, stored, media)
 			if err != nil {
 				return err
 			}
@@ -322,7 +331,11 @@ func agyAppendEvent(ctx context.Context, tx pgx.Tx, id, turn, operation string, 
 	if err != nil {
 		return err
 	}
-	_, err = tx.Exec(ctx, `INSERT INTO mira_agy_events(session_id,seq,turn_id,event_id,payload,digest) VALUES($1,$2,$3,$4,$5::json,$6)`, id, seq, turn, operation, string(raw), digest)
+	stored, media, err := coldstore.Pack(ctx, tx, raw)
+	if err != nil {
+		return err
+	}
+	_, err = tx.Exec(ctx, `INSERT INTO mira_agy_events(session_id,seq,turn_id,event_id,payload,digest,cold_sha256) VALUES($1,$2,$3,$4,$5::json,$6,$7)`, id, seq, turn, operation, stored, digest, media)
 	if err != nil {
 		return err
 	}

@@ -101,7 +101,7 @@ func (service *Service) getTranscriptLegacy(ctx context.Context, storeID, thread
 			rows.Close()
 			return Result{}, err
 		}
-		if raw, err = coldstore.Hydrate(ctx, raw, cold); err != nil {
+		if raw, err = coldstore.Projected(ctx, raw, cold); err != nil {
 			rows.Close()
 			return Result{}, err
 		}
@@ -184,7 +184,7 @@ func (service *Service) queryTranscriptRows(ctx context.Context, storeID, thread
 		if err != nil {
 			return nil, err
 		}
-		if raw, err = coldstore.Hydrate(ctx, raw, cold); err != nil {
+		if raw, err = coldstore.Projected(ctx, raw, cold); err != nil {
 			return nil, err
 		}
 		payload, err := decodeObject(raw)

@@ -16,6 +16,20 @@
 协议版本与 Codex rollout/event 格式版本分开演进：adapter v2 不要求 Server 理解每一种
 rollout item，只要求它保存合法 JSON、顺序和 generation。
 
+Schema 66 的[媒体去重](../docs/media-storage.md)由 Mira Server 处理。默认读写保持原有格式。
+历史指纹始终基于原始记录，操作回执绑定实际提交的请求。托管 Codex 0.177.4-mira.1 通过下列方式协商：
+
+- 读取单线程 head 时可附加 `media=1`。Server 开启媒体写入时可返回 `mediaV1` 数组，
+  包含当前 generation 已提交前缀中的媒体 SHA-256，去重排序后最多 4096 项。字段缺失时使用普通追加。
+- `appendMediaV1` 只接受内联 `items`。对已经确认的图片或音频 data URL，将 Base64 部分替换为
+  `TUlSQU1FRElBVjEw` 加 64 位小写十六进制 SHA-256。Server 按请求声明的同一线程、代和条数
+  重新验证前缀，再恢复规范 Base64 并执行普通追加。每次提交展开的字符串总量最多 128 MiB。
+  遇到标记冲突、超限或需分块时客户端走原有路径。旧 Server 会拒绝未知模式。
+- 读取 history 时可附加 `media=1`。若存在媒体模板，`mediaRowsV1` 将 `items` 的十进制零基下标
+  映射到原始 JSON 的 SHA-256。仅这些位置的 item 是模板字符串。`mediaV1` 对象将字节哈希映射到
+  规范 Base64。客户端校验二进制哈希，替换模板中的标记，再校验完整 JSON 哈希并解析。任一环节
+  失败均不安装历史。未协商或无模板时返回完整记录。
+
 ## 2. 读取 store head
 
 ```http

@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/ssine/mira/node/internal/miraserver/coldstore"
 )
 
 const (
@@ -100,11 +101,11 @@ type agyUsagePayload struct {
 }
 
 type agyCostTotals struct {
-	observed, usagePartial      bool
-	priced, unpriced            int64
-	inputTokens, cachedTokens   int64
-	outputTokens                int64
-	models, sources, reasons    []string
+	observed, usagePartial       bool
+	priced, unpriced             int64
+	inputTokens, cachedTokens    int64
+	outputTokens                 int64
+	models, sources, reasons     []string
 	input, cached, write, output big.Int
 }
 
@@ -656,7 +657,7 @@ func agyValidBase64(data string) bool {
 // event. When hrefFor is non-nil, inline base64 bytes are replaced with lazy
 // server image URLs so event pages stay small.
 func agyExtractEventImages(raw []byte, hrefFor func(index int) string) ([]byte, []string, bool) {
-	if !bytes.Contains(raw, []byte(`"image"`)) {
+	if !bytes.Contains(raw, []byte(`"image"`)) && !bytes.Contains(raw, []byte(`"audio"`)) {
 		return raw, nil, false
 	}
 	var doc map[string]any
@@ -670,6 +671,12 @@ func agyExtractEventImages(raw []byte, hrefFor func(index int) string) ([]byte, 
 	var urls []string
 	changed := false
 	visitBlock := func(block map[string]any) {
+		if hrefFor != nil && block["type"] == "audio" && strings.HasPrefix(claudeString(block, "mimeType"), "audio/") && agyValidBase64(claudeString(block, "data")) {
+			delete(block, "data")
+			block["text"] = "[音频]"
+			changed = true
+			return
+		}
 		if block == nil || block["type"] != "image" {
 			return
 		}
@@ -696,9 +703,9 @@ func agyExtractEventImages(raw []byte, hrefFor func(index int) string) ([]byte, 
 			if part == nil {
 				continue
 			}
-			if part["type"] == "image" {
+			if part["type"] == "image" || part["type"] == "audio" {
 				visitBlock(part)
-			} else if nested, _ := part["content"].(map[string]any); nested != nil && nested["type"] == "image" {
+			} else if nested, _ := part["content"].(map[string]any); nested != nil {
 				visitBlock(nested)
 			}
 		}
@@ -731,16 +738,24 @@ func (s *Server) agyImage(ctx context.Context, w http.ResponseWriter, r *http.Re
 		return claudeError(400, "Invalid Antigravity image reference")
 	}
 	var raw []byte
-	err := s.pool.QueryRow(ctx, `SELECT payload FROM mira_agy_events WHERE session_id=$1 AND seq=$2`, id, seq).Scan(&raw)
+	var cold *string
+	err := s.pool.QueryRow(ctx, `SELECT payload,cold_sha256 FROM mira_agy_events WHERE session_id=$1 AND seq=$2`, id, seq).Scan(&raw, &cold)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return claudeError(404, "Antigravity image not found")
 	}
 	if err != nil {
 		return err
 	}
+	if raw, err = coldstore.Projected(ctx, raw, cold); err != nil {
+		return err
+	}
 	_, urls, _ := agyExtractEventImages(raw, nil)
 	if index >= int64(len(urls)) {
 		return claudeError(404, "Antigravity image not found")
 	}
-	return writeJSON(w, 200, map[string]any{"url": urls[index]})
+	value, err := coldstore.ResolveDataURL(ctx, raw, cold, urls[index])
+	if err != nil {
+		return err
+	}
+	return writeJSON(w, 200, map[string]any{"url": value})
 }

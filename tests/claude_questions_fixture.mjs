@@ -232,6 +232,13 @@ export async function startQuestionFixture({ cacheHistory = false, images = fals
         return json({ data, cursor: events.at(-1)?.seq || 0, earliest: data[0]?.seq || 0, hasMore: data.length > 0, more: older.length > data.length, session });
       }
       const data = events.filter(e => e.seq > after && (!before || e.seq < before));
+      if (images && url.searchParams.get("images") === "lazy") {
+        const projected = data.map(row => JSON.parse(JSON.stringify(row, (key, value) =>
+          key === "source" && value?.type === "base64"
+            ? { type: "mira_image", href: `/v1/claude/sessions/${questionThread}/image?source=events&seq=${row.seq}&index=0` }
+            : value)));
+        return json({ data: projected, cursor: events.at(-1)?.seq || 0, earliest: data[0]?.seq || 0, hasMore: false, session });
+      }
       return json({ data, cursor: events.at(-1)?.seq || 0, earliest: data[0]?.seq || 0, hasMore: false, session });
     }
     if (path.endsWith("/answer")) {

@@ -26,6 +26,9 @@ var antigravitySubagentsSQL string
 //go:embed migrations_antigravity_usage_projection.sql
 var antigravityUsageProjectionSQL string
 
+//go:embed migrations_media.sql
+var mediaSQL string
+
 // Migration is one immutable database schema transition. Checksum is the SHA-256
 // of SQL and must stay compatible with the released JavaScript server.
 type Migration struct {
@@ -898,4 +901,5 @@ CREATE INDEX codex_thread_events_provider_idx
 	{Version: 63, Name: "conversation-collaboration", SQL: collaborationSQL, Checksum: "da927ed441451cee3c4124279c73c5bf8b6b3d8cfcd4764b18afda257d67f988"},
 	{Version: 64, Name: "antigravity-background-titles", SQL: antigravityTitlesSQL, Checksum: "dcbd0f55cb72286d3332ef88bea01c7f5cd8395185fc76a423caf521cf221bff"},
 	{Version: 65, Name: "antigravity-usage-projection", SQL: antigravityUsageProjectionSQL, Checksum: "9e3a7c4f2435656c5f262736e1c22d8e17f801d1fc2bf9d0a35383664d060440"},
+	{Version: 66, Name: "media-objects", SQL: mediaSQL, Checksum: "3c1539006a223accacb2edec091acc51600cf56d201ec469634078dd611f6748"},
 }

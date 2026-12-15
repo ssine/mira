@@ -3,6 +3,10 @@
 Implemented by schema 49 (Mira 1.0.114) for Codex and schema 50 (Mira 1.0.116) for Claude.
 Disabled unless a bucket is configured.
 
+Schema 66 also supports [immediate media deduplication](media-storage.md) for active rows.
+The whole-body freezer skips these tagged templates. The two formats share a bucket client
+and a bounded disk cache.
+
 ## Why
 
 On 2026-11-14 the two personal deployments held:
@@ -117,6 +121,8 @@ All variables belong to the Server worker.
 | `MIRA_NODE_COLD_STORAGE_PATH_STYLE` | `false` | `true` for MinIO-style endpoints. |
 | `MIRA_NODE_COLD_STORAGE_CACHE_DIR` | user cache `/mira/cold-history` | Absolute path. |
 | `MIRA_NODE_COLD_STORAGE_CACHE_BYTES` | 2 GiB | `0` disables caching. |
+| `MIRA_NODE_COLD_STORAGE_MEDIA` | `false` | Pack new media and AGY checkpoint chunks, upload and collect. |
+| `MIRA_NODE_COLD_STORAGE_MEDIA_BACKFILL` | `false` | Migrate existing rows with `MEDIA=true`. |
 | `MIRA_NODE_COLD_STORAGE_FREEZE` | `false` | `true` starts the freezer and collector. |
 | `MIRA_NODE_COLD_STORAGE_FREEZE_AFTER` | `720h` | At least `1h`. |
 | `MIRA_NODE_COLD_STORAGE_MIN_BYTES` | `16384` | At least 4096. |

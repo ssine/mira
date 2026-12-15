@@ -1,8 +1,9 @@
 # Thread storage: raw records and current state
 
 Implemented by schema 17 and the Mira remote adapter for Codex 0.153.1.
-PostgreSQL remains the sole durable conversation store. Node-local projections are
-in memory; Desktop import source files are read-only.
+PostgreSQL owns every row and its ordering. [Frozen bodies](cold-history.md) and
+[media objects](media-storage.md) can live in a private bucket. Node-local projections
+remain rebuildable. Desktop import source files are read-only.
 
 ## What changed
 

@@ -430,8 +430,12 @@ func (server *Server) claudeFork(ctx context.Context, w http.ResponseWriter, r *
 	}
 
 	for i, entry := range prepared {
-		_, err = tx.Exec(ctx, `INSERT INTO mira_claude_entries(session_id,subpath,seq,entry_uuid,payload) VALUES($1,'',$2,$3,$4::json)`,
-			newSessionID, int64(i+1), entry.entryUUID, string(entry.payload),
+		stored, media, err := coldstore.Pack(ctx, tx, entry.payload)
+		if err != nil {
+			return err
+		}
+		_, err = tx.Exec(ctx, `INSERT INTO mira_claude_entries(session_id,subpath,seq,entry_uuid,payload,cold_sha256) VALUES($1,'',$2,$3,$4::json,$5)`,
+			newSessionID, int64(i+1), entry.entryUUID, stored, media,
 		)
 		if err != nil {
 			return err
@@ -457,9 +461,13 @@ func (server *Server) claudeFork(ctx context.Context, w http.ResponseWriter, r *
 			return err
 		}
 		var seq int64
-		err = tx.QueryRow(ctx, `INSERT INTO mira_claude_events(event_id,session_id,turn_id,event_type,payload)
- VALUES($1,$2,$3,$4,$5::json) RETURNING seq`,
-			newEventID, newSessionID, turnMap[ev.turnID], ev.eventType, string(ev.payload),
+		stored, media, err := coldstore.Pack(ctx, tx, ev.payload)
+		if err != nil {
+			return err
+		}
+		err = tx.QueryRow(ctx, `INSERT INTO mira_claude_events(event_id,session_id,turn_id,event_type,payload,cold_sha256)
+ VALUES($1,$2,$3,$4,$5::json,$6) RETURNING seq`,
+			newEventID, newSessionID, turnMap[ev.turnID], ev.eventType, stored, media,
 		).Scan(&seq)
 		if err != nil {
 			return err

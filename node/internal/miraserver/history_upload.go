@@ -14,6 +14,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/ssine/mira/node/internal/miraserver/coldstore"
 	"github.com/ssine/mira/node/internal/miraserver/foundation"
 )
 
@@ -202,7 +203,11 @@ func sealHistoryUpload(ctx context.Context, tx pgx.Tx, store, id string, count, 
 		if err != nil {
 			return err
 		}
-		if _, err = tx.Exec(ctx, `INSERT INTO mira_history_upload_items(store_id,upload_id,item_seq,payload,payload_sha256) VALUES($1,$2,$3,$4::json,$5)`, store, id, seq, []byte(raw), hash); err != nil {
+		payload, tag, err := coldstore.Pack(ctx, tx, raw)
+		if err != nil {
+			return err
+		}
+		if _, err = tx.Exec(ctx, `INSERT INTO mira_history_upload_items(store_id,upload_id,item_seq,payload,payload_sha256,cold_sha256) VALUES($1,$2,$3,$4::json,$5,$6)`, store, id, seq, payload, hash, tag); err != nil {
 			return err
 		}
 	}

@@ -165,7 +165,7 @@ func parseHistoryChanges(value any) ([]requestedHistoryChange, error) {
 		mode, modeOK := item["mode"].(string)
 		generation, genOK := integer(item["expectedGeneration"])
 		count, countOK := integer(item["expectedItemCount"])
-		if !idOK || threadID == "" || len(threadID) > 256 || ids[threadID] || !modeOK || (mode != "append" && mode != "replace" && mode != "delete") || !genOK || generation < 0 || !countOK || count < 0 {
+		if !idOK || threadID == "" || len(threadID) > 256 || ids[threadID] || !modeOK || (mode != "append" && mode != "appendMediaV1" && mode != "replace" && mode != "delete") || !genOK || generation < 0 || !countOK || count < 0 {
 			return nil, fmt.Errorf("invalid history change")
 		}
 		var values []any
@@ -173,7 +173,7 @@ func parseHistoryChanges(value any) ([]requestedHistoryChange, error) {
 		if _, hasItems := item["items"]; uploadID != "" && hasItems {
 			return nil, fmt.Errorf("items and itemsUploadId are mutually exclusive")
 		}
-		if uploadID != "" && (!operationIDPattern.MatchString(uploadID) || mode == "delete") {
+		if uploadID != "" && (!operationIDPattern.MatchString(uploadID) || mode == "delete" || mode == "appendMediaV1") {
 			return nil, fmt.Errorf("invalid history upload reference")
 		}
 		if mode != "delete" && uploadID == "" {
@@ -455,12 +455,30 @@ func commitDeltaWithIdentity(ctx context.Context, beginner txBeginner, storeID s
 	appends := []historyAppend{}
 	uploaded := map[string]historyPlan{}
 	var uploadedCount int64
+	mediaBudget := 128 << 20
 	changed := false
 	for _, change := range historyChanges {
 		var entry *historyEntry
 		if value, found := head.HistoryManifest[change.ThreadID]; found {
 			copy := value
 			entry = &copy
+		}
+		if change.Mode == "appendMediaV1" {
+			if entry == nil || entry.Generation != change.ExpectedGeneration || entry.ItemCount < change.ExpectedItemCount {
+				return operationResponse{Status: 409, Body: map[string]any{"error": "media prefix changed"}}, nil
+			}
+			hashes, err := prefixMedia(ctx, tx, storeID, change.ThreadID, historyEntry{Generation: entry.Generation, ItemCount: change.ExpectedItemCount})
+			if err != nil {
+				return operationResponse{}, err
+			}
+			change.Items, err = expandMedia(ctx, change.Items, hashes, &mediaBudget)
+			if err == invalidMedia {
+				return operationResponse{Status: 400, Body: map[string]any{"error": err.Error()}}, nil
+			}
+			if err != nil {
+				return operationResponse{}, err
+			}
+			change.Mode = "append"
 		}
 		var plan historyPlan
 		var err error
@@ -511,8 +529,8 @@ func commitDeltaWithIdentity(ctx context.Context, beginner txBeginner, storeID s
 
 	for threadID, plan := range uploaded {
 		generation := manifest[threadID].Generation
-		if _, err := tx.Exec(ctx, `INSERT INTO codex_thread_events(store_id,thread_id,generation,item_seq,operation_id,event_format_version,codex_version,payload,payload_sha256)
-   SELECT store_id,$3,$4,item_seq-$5+$6,$7,$8,$9,payload,payload_sha256 FROM mira_history_upload_items
+		if _, err := tx.Exec(ctx, `INSERT INTO codex_thread_events(store_id,thread_id,generation,item_seq,operation_id,event_format_version,codex_version,payload,payload_sha256,cold_sha256)
+   SELECT store_id,$3,$4,item_seq-$5+$6,$7,$8,$9,payload,payload_sha256,cold_sha256 FROM mira_history_upload_items
    WHERE store_id=$1 AND upload_id=$2 AND item_seq>$5 ORDER BY item_seq`, storeID, plan.UploadID, threadID, generation, plan.UploadStart, plan.UploadBase, operationID, eventFormatVersion, codexVersion); err != nil {
 			return operationResponse{}, err
 		}

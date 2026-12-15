@@ -20,6 +20,8 @@ type ColdStorageConfig struct {
 	CacheDir                         string
 	CacheBytes                       int64
 	Freeze                           bool
+	Media, MediaBackfill             bool
+	MediaBackfillThreads             []string
 	FreezeAfter                      time.Duration
 	MinBytes                         int
 	UploadConcurrency                int
@@ -36,10 +38,41 @@ func parseColdStorage(lookup func(string) (string, bool)) (ColdStorageConfig, er
 		Endpoint: value("ENDPOINT"), Region: value("REGION"), Bucket: value("BUCKET"), Prefix: value("PREFIX"),
 		AccessKeyID: value("ACCESS_KEY_ID"), SecretAccessKey: value("SECRET_ACCESS_KEY"),
 		PathStyle: value("PATH_STYLE") == "true", CacheDir: value("CACHE_DIR"),
+		Media: value("MEDIA") == "true", MediaBackfill: value("MEDIA_BACKFILL") == "true",
 		Freeze: value("FREEZE") == "true", CacheBytes: 2 << 30, FreezeAfter: 30 * 24 * time.Hour, MinBytes: 16 << 10,
 		UploadConcurrency: 4, TCPCongestion: value("TCP_CONGESTION"),
 	}
+	for _, name := range []string{"MEDIA", "MEDIA_BACKFILL"} {
+		switch value(name) {
+		case "", "true", "false":
+		default:
+			return ColdStorageConfig{}, fmt.Errorf("MIRA_NODE_COLD_STORAGE_%s must be true or false", name)
+		}
+	}
+	if config.MediaBackfill && !config.Media {
+		return ColdStorageConfig{}, fmt.Errorf("MIRA_NODE_COLD_STORAGE_MEDIA_BACKFILL requires MEDIA=true")
+	}
+	if ids := value("MEDIA_BACKFILL_THREADS"); ids != "" {
+		if !config.MediaBackfill {
+			return ColdStorageConfig{}, fmt.Errorf("MIRA_NODE_COLD_STORAGE_MEDIA_BACKFILL_THREADS requires MEDIA_BACKFILL=true")
+		}
+		valid := regexp.MustCompile(`^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$`)
+		seen := map[string]bool{}
+		for _, id := range strings.Split(ids, ",") {
+			id = strings.TrimSpace(id)
+			if !valid.MatchString(id) {
+				return ColdStorageConfig{}, fmt.Errorf("invalid MIRA_NODE_COLD_STORAGE_MEDIA_BACKFILL_THREADS identifier")
+			}
+			if !seen[id] {
+				config.MediaBackfillThreads = append(config.MediaBackfillThreads, id)
+				seen[id] = true
+			}
+		}
+	}
 	if config.Bucket == "" {
+		if config.Media {
+			return ColdStorageConfig{}, fmt.Errorf("MIRA_NODE_COLD_STORAGE_MEDIA requires MIRA_NODE_COLD_STORAGE_BUCKET")
+		}
 		for _, name := range []string{"ENDPOINT", "ACCESS_KEY_ID", "SECRET_ACCESS_KEY", "SECRET_ACCESS_KEY_FILE", "FREEZE"} {
 			if value(name) != "" {
 				return ColdStorageConfig{}, fmt.Errorf("MIRA_NODE_COLD_STORAGE_%s requires MIRA_NODE_COLD_STORAGE_BUCKET", name)

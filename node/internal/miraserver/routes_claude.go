@@ -329,7 +329,11 @@ func (server *Server) routeClaude(ctx context.Context, w http.ResponseWriter, r 
 		}
 		return true, writeJSON(w, 200, map[string]any{"ok": true})
 	}
+	if op == "image" && r.Method == "GET" {
+		return true, server.claudeImage(ctx, w, r, id)
+	}
 	if (op == "events" || op == "history") && r.Method == "GET" {
+		lazy := r.URL.Query().Get("images") == "lazy"
 		cursor, _ := strconv.ParseInt(r.URL.Query().Get("after"), 10, 64)
 		if cursor < 0 {
 			return true, claudeError(400, "Invalid cursor")
@@ -381,6 +385,9 @@ func (server *Server) routeClaude(ctx context.Context, w http.ResponseWriter, r 
 			// Placeholders keep the fields the omission rule reads.
 			omitted := root && claudeRootOmitted(raw)
 			size := coldstore.PlaceholderBytes(raw, cold)
+			if lazy && coldstore.IsMedia(cold) {
+				size = len(raw)
+			}
 			if scanned == limit || !omitted && (len(data) == 200 || len(data) > 0 && pageBytes+size > 4*1024*1024) {
 				// Resume at this row on the next page.
 				more = true
@@ -407,17 +414,35 @@ func (server *Server) routeClaude(ctx context.Context, w http.ResponseWriter, r 
 		if len(frozen) > 0 {
 			shas := make([]string, 0, len(frozen))
 			for _, sha := range frozen {
+				if lazy && coldstore.IsMedia(&sha) {
+					continue
+				}
 				shas = append(shas, sha)
 			}
 			if err = coldstore.Prefetch(ctx, shas); err != nil {
 				return true, err
 			}
 			for index, sha := range frozen {
-				value, err := coldstore.Hydrate(ctx, nil, &sha)
+				value := []byte(data[index].(map[string]any)["payload"].(json.RawMessage))
+				if lazy {
+					value, err = coldstore.Projected(ctx, value, &sha)
+				} else {
+					value, err = coldstore.Hydrate(ctx, value, &sha)
+				}
 				if err != nil {
 					return true, err
 				}
 				data[index].(map[string]any)["payload"] = json.RawMessage(value)
+			}
+		}
+		if lazy {
+			for _, item := range data {
+				row := item.(map[string]any)
+				value, _, err := claudeImages(row["payload"].(json.RawMessage), id, op, r.URL.Query().Get("subpath"), row["seq"].(int64))
+				if err != nil {
+					return true, err
+				}
+				row["payload"] = value
 			}
 		}
 		if scanned > 0 && !backward {
@@ -997,7 +1022,11 @@ func (server *Server) claudeStorage(ctx context.Context, w http.ResponseWriter, 
 			if uuid != "" {
 				key = uuid
 			}
-			tag, err := tx.Exec(ctx, `INSERT INTO mira_claude_entries(session_id,subpath,seq,entry_uuid,payload) VALUES($1,$2,$3,$4,$5::json) ON CONFLICT(session_id,subpath,entry_uuid) DO NOTHING`, id, subpath, seq, key, raw)
+			stored, media, err := coldstore.Pack(ctx, tx, raw)
+			if err != nil {
+				return err
+			}
+			tag, err := tx.Exec(ctx, `INSERT INTO mira_claude_entries(session_id,subpath,seq,entry_uuid,payload,cold_sha256) VALUES($1,$2,$3,$4,$5::json,$6) ON CONFLICT(session_id,subpath,entry_uuid) DO NOTHING`, id, subpath, seq, key, stored, media)
 			if err != nil {
 				return err
 			}
@@ -1147,7 +1176,11 @@ func claudeAppendEvent(ctx context.Context, tx pgx.Tx, id, turn, eventID string,
 		return 0, 0, err
 	}
 	var seq int64
-	err := tx.QueryRow(ctx, `INSERT INTO mira_claude_events(event_id,session_id,turn_id,payload,event_type) VALUES($1,$2,$3,$4::json,$5) ON CONFLICT(event_id) DO NOTHING RETURNING seq`, eventID, id, turn, payload, strings.ReplaceAll(event.Type, "\x00", "")).Scan(&seq)
+	stored, media, err := coldstore.Pack(ctx, tx, payload)
+	if err != nil {
+		return 0, 0, err
+	}
+	err = tx.QueryRow(ctx, `INSERT INTO mira_claude_events(event_id,session_id,turn_id,payload,event_type,cold_sha256) VALUES($1,$2,$3,$4::json,$5,$6) ON CONFLICT(event_id) DO NOTHING RETURNING seq`, eventID, id, turn, stored, strings.ReplaceAll(event.Type, "\x00", ""), media).Scan(&seq)
 	if errors.Is(err, pgx.ErrNoRows) {
 		var previous []byte
 		var eventSession, eventTurn string
@@ -1155,10 +1188,7 @@ func claudeAppendEvent(ctx context.Context, tx pgx.Tx, id, turn, eventID string,
 		if err = tx.QueryRow(ctx, `SELECT seq,session_id::text,turn_id::text,payload,cold_sha256 FROM mira_claude_events WHERE event_id=$1`, eventID).Scan(&seq, &eventSession, &eventTurn, &previous, &cold); err != nil {
 			return 0, 0, err
 		}
-		if previous, err = coldstore.Hydrate(ctx, previous, cold); err != nil {
-			return 0, 0, err
-		}
-		if eventSession != id || eventTurn != turn || string(previous) != string(payload) {
+		if eventSession != id || eventTurn != turn || coldstore.ContentDigest(previous, cold) != coldstore.Digest(payload) {
 			return 0, 0, claudeError(409, "Event ID reused with different content")
 		}
 		return seq, claudeEventReplayed, nil

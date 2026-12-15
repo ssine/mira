@@ -5,8 +5,15 @@ const compact = (value, limit = 160) => {
   const line = String(value ?? "").replace(/\s+/g, " ").trim();
   return line.length > limit ? `${line.slice(0, limit)}…` : line;
 };
-const nativeImage = b => b?.type === "image" && b.source?.type === "base64" && /^image\/(png|jpeg|gif|webp)$/.test(b.source.media_type)
-  ? `data:${b.source.media_type};base64,${b.source.data}` : null;
+function nativeImage(b) {
+  if (b?.type !== "image") return null;
+  const source = b.source;
+  if (source?.type === "mira_image" && /^\/v1\/claude\/sessions\/[0-9a-f-]{36}\/image\?/.test(source.href)) return { href: source.href };
+  if (source?.type === "base64" && source.data && /^image\/(png|jpeg|gif|webp)$/.test(source.media_type)) {
+    return { url: `data:${source.media_type};base64,${source.data}` };
+  }
+  return null;
+}
 
 // Recorded blocks never change, while a live repaint projects them again.
 const inputTexts = new WeakMap();
@@ -130,7 +137,7 @@ export function claudeTrace(rows, { child = false, activeTurn = null, source = n
     }
     return items.set(key, { key, kind, title, body, turnId, rowSeq: items.get(key)?.rowSeq ?? rowSeq, ...origin(), ...extra });
   };
-  const image = (key, url, turnId, timing) => put(key, "image", "图片", "", turnId, { ...timing, image: { url } });
+  const image = (key, source, turnId, timing) => put(key, "image", "图片", "", turnId, { ...timing, image: source });
   // Tool execution intervals of turns whose first event is loaded, since the
   // turn's previous result: a steered turn has one result per SDK turn, each
   // with its own duration and usage. The output rate divides a result's output
@@ -400,7 +407,7 @@ export class ClaudeRuntime {
   async history(thread, { older = false, poll = false, trace = true } = {}) {
     if (this.id !== thread.threadId) this.reset(thread.threadId);
     const epoch = this.epoch;
-    const query = new URLSearchParams({ subpath: thread.subpath || "" });
+    const query = new URLSearchParams({ subpath: thread.subpath || "", images: "lazy" });
     // The root view skips subagent rows and thinking counters on the Server;
     // subagents are read through their own history. Older Servers ignore it.
     if (!thread.subpath) query.set("scope", "root");

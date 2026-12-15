@@ -440,7 +440,7 @@ func (service *Service) GetClaudeTimeline(ctx context.Context, sessionID, cursor
 		}
 		through = max(through, sequence)
 		// Frozen tool results carry the tool end time; read their original bytes.
-		if raw, err = coldstore.Hydrate(ctx, raw, cold); err != nil {
+		if raw, err = coldstore.Projected(ctx, raw, cold); err != nil {
 			return Result{}, err
 		}
 		event, err := decodeObject(raw)

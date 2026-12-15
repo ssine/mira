@@ -292,8 +292,8 @@ func (s *Server) agyFork(ctx context.Context, w http.ResponseWriter, r *http.Req
 		}
 	}
 
-	_, err = tx.Exec(ctx, `INSERT INTO mira_agy_chunks(session_id,hash,body)
- SELECT DISTINCT $2::uuid,c.hash,c.body
+	_, err = tx.Exec(ctx, `INSERT INTO mira_agy_chunks(session_id,hash,body,cold_sha256)
+ SELECT DISTINCT $2::uuid,c.hash,c.body,c.cold_sha256
  FROM mira_agy_parts p JOIN mira_agy_chunks c ON c.session_id=p.session_id AND c.hash=p.hash
  WHERE p.session_id=$1::uuid AND p.turn_id=ANY($3::uuid[])
  ON CONFLICT DO NOTHING`, sourceID, requestID, copyTurnIDs)
@@ -320,9 +320,11 @@ func (s *Server) agyFork(ctx context.Context, w http.ResponseWriter, r *http.Req
 		seq       int64
 		turnID    string
 		payload   []byte
+		digest    []byte
+		cold      *string
 		createdAt time.Time
 	}
-	evRows, err := tx.Query(ctx, `SELECT seq,turn_id::text,payload,created_at FROM mira_agy_events
+	evRows, err := tx.Query(ctx, `SELECT seq,turn_id::text,payload,digest,cold_sha256,created_at FROM mira_agy_events
  WHERE session_id=$1 AND turn_id=ANY($2::uuid[]) ORDER BY seq`, sourceID, oldTurnIDs)
 	if err != nil {
 		return err
@@ -330,7 +332,7 @@ func (s *Server) agyFork(ctx context.Context, w http.ResponseWriter, r *http.Req
 	events := []agyEventRow{}
 	for evRows.Next() {
 		var ev agyEventRow
-		if err = evRows.Scan(&ev.seq, &ev.turnID, &ev.payload, &ev.createdAt); err != nil {
+		if err = evRows.Scan(&ev.seq, &ev.turnID, &ev.payload, &ev.digest, &ev.cold, &ev.createdAt); err != nil {
 			evRows.Close()
 			return err
 		}
@@ -350,9 +352,9 @@ func (s *Server) agyFork(ctx context.Context, w http.ResponseWriter, r *http.Req
 		if err != nil {
 			return err
 		}
-		_, err = tx.Exec(ctx, `INSERT INTO mira_agy_events(session_id,seq,turn_id,event_id,payload,digest,created_at)
- VALUES($1,$2,$3,$4,$5::json,$6,$7)`,
-			requestID, newSeq, turnMap[ev.turnID], newEventID, string(ev.payload), agyDigest(ev.payload), ev.createdAt,
+		_, err = tx.Exec(ctx, `INSERT INTO mira_agy_events(session_id,seq,turn_id,event_id,payload,digest,cold_sha256,created_at)
+ VALUES($1,$2,$3,$4,$5::json,$6,$7,$8)`,
+			requestID, newSeq, turnMap[ev.turnID], newEventID, string(ev.payload), ev.digest, ev.cold, ev.createdAt,
 		)
 		if err != nil {
 			return err

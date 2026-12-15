@@ -113,6 +113,9 @@ func imageDataURL(value any) string {
 }
 
 func sanitizeImages(value any, key string) any {
+	if text, ok := value.(string); ok && strings.HasPrefix(text, "data:audio/") && strings.Contains(text, ";base64,") {
+		return "[音频]"
+	}
 	if imageDataURL(value) != "" {
 		return "[图片单独显示]"
 	}
@@ -135,7 +138,9 @@ func sanitizeImages(value any, key string) any {
 	if valueObject := object(value); valueObject != nil {
 		result := map[string]any{}
 		for field, entry := range valueObject {
-			if stringValue(valueObject["type"]) == "image" && field == "data" {
+			if stringValue(valueObject["type"]) == "audio" && field == "data" {
+				result[field] = "[音频]"
+			} else if stringValue(valueObject["type"]) == "image" && field == "data" {
 				result[field] = "[图片单独显示]"
 			} else {
 				result[field] = sanitizeImages(entry, field)

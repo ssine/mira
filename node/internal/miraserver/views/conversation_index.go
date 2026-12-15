@@ -397,7 +397,7 @@ func (service *Service) indexCodexBatch(ctx context.Context, storeID, threadID s
 				rows.Close()
 				return false, err
 			}
-			if raw, err = coldstore.Hydrate(ctx, raw, cold); err != nil {
+			if raw, err = coldstore.Projected(ctx, raw, cold); err != nil {
 				rows.Close()
 				return false, err
 			}
@@ -561,7 +561,7 @@ func (service *Service) IndexClaudeTranscript(ctx context.Context, sessionID, su
 				return err
 			}
 			last = sequence
-			if raw, err = coldstore.Hydrate(ctx, raw, cold); err != nil {
+			if raw, err = coldstore.Projected(ctx, raw, cold); err != nil {
 				rows.Close()
 				return err
 			}

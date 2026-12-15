@@ -66,6 +66,7 @@ type Server struct {
 	stopAccountCosts      func()
 	stopConversationIndex func()
 	stopColdHistory       func()
+	stopMedia             func()
 	stopPlanUsage         func()
 	closeOnce             sync.Once
 }
@@ -146,6 +147,24 @@ func New(ctx context.Context, configuration Config) (*Server, error) {
 		_ = broker.Close()
 		pool.Close()
 		return nil, err
+	}
+	if store := coldstore.Default(); store != nil {
+		config := pool.Config()
+		config.MaxConns, config.MinConns, config.MinIdleConns = 2, 0, 0
+		reader, err := pgxpool.NewWithConfig(ctx, config)
+		if err != nil {
+			server.accountCosts.Close()
+			_ = broker.Close()
+			pool.Close()
+			return nil, err
+		}
+		cold := configuration.Foundation.ColdStorage
+		store.ConfigureMedia(reader, cold.Media)
+		server.stopMedia = reader.Close
+		if cold.Media {
+			stop := store.StartMedia(ctx, pool, cold.MediaBackfill, configuration.Logger, cold.MediaBackfillThreads...)
+			server.stopMedia = func() { stop(); reader.Close() }
+		}
 	}
 	broker.ConversationPrompt = server.withPrompt
 	server.stopCollaboration = server.startCollaboration(ctx)
@@ -265,6 +284,9 @@ func (server *Server) Shutdown(ctx context.Context) error {
 		server.sampler.Close()
 		if err := server.channel.Close(); result == nil {
 			result = err
+		}
+		if server.stopMedia != nil {
+			server.stopMedia()
 		}
 		server.pool.Close()
 	})
