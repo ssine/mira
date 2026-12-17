@@ -6,6 +6,7 @@ Does not launch another browser/profile or modify user tabs.
 import json
 import os
 from pathlib import Path
+import shutil
 import subprocess
 import time
 import uuid
@@ -34,8 +35,13 @@ def evaluate(expression):
 def wait(expression, timeout=20):
     end = time.monotonic() + timeout
     while time.monotonic() < end:
-        if evaluate(expression):
-            return
+        try:
+            if evaluate(expression):
+                return
+        except AssertionError as error:
+            # Site launches replace the current document between polls.
+            if 'Execution context was destroyed' not in str(error):
+                raise
         time.sleep(.2)
     raise AssertionError('browser condition timed out: ' + expression)
 
@@ -58,6 +64,13 @@ def sample_pdf():
     return (pdf + f'trailer\n<< /Size 5 /Root 1 0 R >>\nstartxref\n{start}\n%%EOF\n').encode('ascii')
 
 root = Path(fixture['root'])
+album = root / 'media samples'
+album.mkdir(exist_ok=True)
+shutil.copyfile(root / 'pixel.png', album / 'photo #1.PNG')
+if fixture.get('media'):
+    shutil.copyfile(root / 'sample.webm', album / 'clip.webm')
+(album / 'broken.jpg').write_text('invalid image')
+(album / 'empty').mkdir(exist_ok=True)
 (root / '示例.pdf').write_bytes(sample_pdf())
 thread = str(uuid.uuid4())
 turn = str(uuid.uuid4())
@@ -87,6 +100,31 @@ try:
         run('fill', '#password', os.environ.get('MIRA_TEST_ADMIN_PASSWORD','mira-local-admin-password'))
         run('click', '#loginForm button[type=submit]')
         wait("!document.querySelector('#dashboardView').classList.contains('hidden')")
+    workbench = 'button[data-action="workspace"][data-id="'+fixture['nodeID']+'"]'
+    wait("!!document.querySelector("+json.dumps(workbench)+")")
+    activate(workbench)
+    activate('[data-workspace-tab="files"]')
+    wait("!!document.querySelector('#fileList button[data-path$=\"media samples\"]')")
+    evaluate("""() => {
+      const row = document.querySelector('#fileList button[data-path$="media samples"]');
+      for (const [type, detail] of [['click',1], ['click',2], ['dblclick',2]]) {
+        row.dispatchEvent(new MouseEvent(type, {bubbles: true, cancelable: true, detail}));
+      }
+    }""")
+    wait("document.querySelector('#fileMediaReader .file-tile[title=\"photo #1.PNG\"] canvas')?.width > 0")
+    wait("document.querySelector('#fileMediaReader .file-tile[title=\"broken.jpg\"] .file-thumb')?.textContent === '无缩略图'")
+    if fixture.get('media'):
+        wait("document.querySelector('#fileMediaReader [data-kind=video] canvas')?.width > 0")
+        assert evaluate("!document.querySelector('#fileMediaReader video')")
+        activate('#fileMediaReader [data-kind=video]')
+        wait("document.querySelector('#fileMediaReader [data-skin=bilibili] .mp-video')?.readyState >= 1")
+        activate('#fileMediaReader button[title="返回上一文件"]')
+        wait("document.querySelector('#fileMediaReader [data-kind=video] canvas')?.width > 0")
+    activate('#fileMediaReader [data-kind=directory]')
+    wait("document.querySelector('#fileMediaReader .file-status')?.textContent.includes('空目录')")
+    activate('#previewClose')
+    assert evaluate("document.querySelector('#fileMediaReader').childElementCount === 0")
+    print('Device browser → double-click, image and video thumbnails, navigation, empty and broken files: passed')
     imported = evaluate("""async () => {
       const auth=await fetch('/v1/admin/session').then(r=>r.json());
       const r=await fetch(%s,{method:'POST',headers:{'Content-Type':'application/json','x-mira-csrf':auth.csrfToken},body:JSON.stringify({path:%s,storeId:'personal'})});
@@ -166,6 +204,15 @@ try:
             assert evaluate("document.querySelector('#nodeFileReader "+tag+"').duration > 1")
             evaluate("document.querySelector('#nodeFileReader "+tag+"').currentTime = 1")
             wait("document.querySelector('#nodeFileReader "+tag+"').currentTime >= .9")
+            if tag == 'video':
+                assert evaluate("!!document.querySelector('#nodeFileReader [data-skin=bilibili] .mp-video:not([controls])')")
+                evaluate("document.querySelector('#nodeFileReader .mp-rate-item[data-rate=\"1.5\"]').click()")
+                wait("document.querySelector('#nodeFileReader .mp-video').playbackRate === 1.5")
+                activate('#nodeFileReader .mp-btn-web')
+                wait("document.querySelector('#nodeFileReader .mp-root').dataset.screen === 'web'")
+                run('press', 'Escape')
+                wait("document.querySelector('#nodeFileReader .mp-root')?.dataset.screen === 'normal'")
+                assert evaluate("document.querySelector('#nodeFileDialog').open")
             activate('#nodeFileClose')
         print('Audio/video → native metadata decode and seek through file streaming: passed')
 
@@ -207,6 +254,24 @@ try:
     activate('#siteStop')
     wait("document.querySelector('#siteStop').hidden")
     print('Root adjustment → same-tab website, Back to the launcher, explicit stop: passed')
+    run('goto',fixture['base']+'/files.html?nodeId='+fixture['nodeID']+'&path='+str(root))
+    wait("document.querySelector('.file-tree-row summary[title$=\"media samples\"]') !== null")
+    evaluate("""document.querySelector('.file-tree-row summary[title$="media samples"]').dispatchEvent(new MouseEvent('dblclick', {bubbles:true,detail:2}))""")
+    wait("document.querySelector('.file-tile[title=\"photo #1.PNG\"] canvas')?.width > 0")
+    if fixture.get('media'):
+        wait("document.querySelector('.file-tile[data-kind=video] canvas')?.width > 0")
+        activate('.file-tile[data-kind=video]')
+        wait("document.querySelector('.file-tab-pane:not([hidden]) .mp-video')?.readyState >= 1")
+        activate('.mp-btn-play')
+        wait("document.querySelector('.mp-video').currentTime > 0")
+        activate('.file-tab:first-child button')
+        assert evaluate("document.querySelector('.mp-video').paused")
+        activate('.file-tile[data-kind=video]')
+        assert evaluate("document.querySelectorAll('.file-tab').length === 2")
+        activate('.file-tab.selected button[aria-label]')
+        wait("!document.querySelector('.mp-root')")
+        assert evaluate("!!document.querySelector('.file-tab-pane:not([hidden]) .file-grid')")
+    print('Workspace → folder grid, playback, pause on tab change and teardown: passed')
     query='?nodeId='+fixture['nodeID']+'&path='+str(root/'bundle.zip')
     run('goto',fixture['base']+'/files.html'+query)
     wait("document.querySelectorAll('.file-tree-row').length > 0")
@@ -215,6 +280,9 @@ try:
     evaluate("[...document.querySelectorAll('.file-tree-row button')].find(a=>a.textContent==='other.md · #1').focus()");run('press','Enter')
     wait("document.querySelectorAll('.file-tab').length === 2")
     assert evaluate("document.querySelector('.file-tab-pane:not([hidden]) h1')?.textContent === 'Second document'")
+    activate('.file-tree-root')
+    wait("document.querySelector('.file-grid [data-kind=image] canvas')?.width > 0")
+    assert evaluate("document.querySelectorAll('.file-tile[title^=\"duplicate.txt · #\"]').length === 2")
     print('ZIP workspace → virtual tree, relative assets and multiple tabs: passed')
     run('goto',fixture['base']+'/files.html?nodeId='+fixture['nodeID']+'&path='+str(root/'site/pages/index.html')+'&root='+str(root/'site')+'&entry=pages/index.html&view=site')
     wait("document.body.dataset.result === 'relative fetch works'",30)

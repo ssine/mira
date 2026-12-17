@@ -1,6 +1,6 @@
 /* File reader, file workspace and their shared actions. */
 .files-page [hidden], .file-reader [hidden], .file-workspace [hidden], .file-workspace[hidden], .file-actions[hidden],
-.file-reader[hidden], #nodeFileReader[hidden] { display: none !important; }
+.file-reader[hidden], #nodeFileReader[hidden], #fileGallery[hidden] { display: none !important; }
 :root { --file-dock-width: clamp(360px, 40vw, 760px); }
 
 /* Reader: one file, read in place */
@@ -29,6 +29,50 @@
 .file-split { display: grid; grid-template-columns: 1fr 1fr; gap: 20px; }
 .file-split > * { min-width: 0; overflow: auto; }
 .file-image, .file-media { display: block; max-width: 100%; margin: auto; }
+.file-reader-body.file-video-body { padding: 0; scrollbar-gutter: auto; background: #000; }
+.file-video { width: 100%; height: 100%; min-height: 260px; }
+.file-video .mp-root { container: player / size; }
+.file-video .mp-root[data-screen="web"] { height: 100dvh !important; }
+.file-video .mp-root .mp-time-input { min-height: 0; }
+.file-video .mp-popup { max-height: calc(100cqh - var(--mp-popup-bottom) - 4px); overflow-y: auto; }
+.file-video .mp-setting-popup { overflow-x: hidden; }
+/* The dock and device preview can be much narrower than the viewport. */
+@container player (max-width: 490px) {
+  .file-video .mp-btn-pip, .file-video .mp-btn-wide { display: none !important; }
+  .file-video .mp-controls { padding-inline: 6px; }
+  .file-video .mp-root .mp-btn { width: 30px; }
+  .file-video .mp-root .mp-btn-text { width: 40px; }
+  .file-video .mp-setting-popup { right: -60px; }
+}
+@container player (max-width: 350px) {
+  .file-video .mp-time-div, .file-video .mp-time-dur { display: none; }
+  .file-video .mp-time-box { margin-inline: 0; }
+}
+
+/* Thumbnails share the file reader's toolbar, scrolling and tab lifetime. */
+.file-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 144px), 1fr)); gap: 16px 12px; }
+.file-tile { display: grid; gap: 6px; min-width: 0; padding: 0 0 6px; border: 0; background: transparent; color: var(--text); text-align: left; }
+.file-tile:is(:hover, :focus-visible) { background: var(--accent-soft); color: var(--accent-hover); }
+.file-tile-name { padding-inline: 4px; overflow: hidden; font-size: 13px; line-height: 1.5; text-overflow: ellipsis; white-space: nowrap; }
+.file-thumb { position: relative; display: grid; place-items: center; width: 100%; aspect-ratio: 8 / 5; overflow: hidden; background: var(--surface-soft); color: var(--muted); font-size: 12px; }
+.file-thumb canvas { position: absolute; width: 100%; height: 100%; object-fit: cover; }
+.file-tile[data-kind="video"] .file-thumb::after { position: absolute; right: 6px; bottom: 6px; padding: 2px 6px; background: rgb(0 0 0 / 68%); color: white; font-size: 11px; content: "▶"; }
+.file-tile[data-kind="directory"] .file-thumb::before { width: 42px; height: 32px; background: var(--accent); clip-path: polygon(0 0, 38% 0, 50% 15%, 100% 15%, 100% 100%, 0 100%); content: ""; }
+.file-tile[data-kind="directory"] .file-thumb::after { position: absolute; width: 42px; height: 21px; margin-top: 11px; background: color-mix(in srgb, var(--accent) 75%, white); content: ""; }
+.file-tile[data-kind="file"] .file-thumb { font-weight: 600; letter-spacing: .06em; }
+
+/* The device browser retains its plain text preview for older Nodes. */
+.file-toolbar label, .file-toolbar select, .preview-head > div { min-width: 0; }
+.preview-head h2 { overflow-wrap: anywhere; }
+#fileMediaReader { height: clamp(420px, 65dvh, 900px); }
+@media (min-width: 821px) {
+  .file-layout:has(#fileMediaReader:not([hidden])) { grid-template-columns: minmax(300px, 36%) minmax(0, 1fr); }
+  .file-layout:has(#fileMediaReader:not([hidden])) :is(.file-list-head, .file-row) { grid-template-columns: minmax(0, 1fr) 90px; }
+  .file-layout:has(#fileMediaReader:not([hidden])) :is(.file-list-head, .file-row) > :last-child { display: none; }
+  .file-layout:has(#fileMediaReader:not([hidden])) .preview-card { position: sticky; top: calc(var(--header-height) + 60px); align-self: start; }
+}
+.file-layout:has(#fileMediaReader [data-screen="wide"]) { grid-template-columns: minmax(0, 1fr); }
+.file-layout:has([data-screen="wide"]) .file-list-card { display: none; }
 .file-pdf { width: 100%; height: 100%; min-height: 500px; border: 0; }
 .syntax-keyword { color: var(--accent); }
 .syntax-string { color: var(--good); }
@@ -95,15 +139,19 @@ body.file-reader-open .chat-shell { padding-right: var(--file-dock-width); }
 .file-tree-head { display: flex; flex-shrink: 0; align-items: center; gap: 2px; padding: 4px 6px; border-bottom: 1px solid var(--line); }
 .file-tree-head .ghost { flex-shrink: 0; min-height: 28px; padding: 4px 8px; }
 .file-tree-head .ghost:hover:not(:disabled) { background: var(--hover); color: var(--text); }
-.file-tree-root { flex: 1; min-width: 0; overflow: hidden; font-size: 12px; text-overflow: ellipsis; white-space: nowrap; }
+.file-tree-head .file-tree-root { display: block; flex: 1; min-width: 0; overflow: hidden; color: var(--text); font-size: 12px; font-weight: 600; text-align: left; text-overflow: ellipsis; white-space: nowrap; }
 .file-tree-body { flex: 1; min-height: 0; padding: 4px 0 12px; overflow: auto; }
 .file-tree-row summary, .file-tree-row > button { display: block; width: 100%; min-height: 28px; padding: 5px 10px 5px 26px; overflow: hidden; border: 0; border-radius: 0; background: transparent; color: var(--text); font-size: 13px; line-height: 18px; text-align: left; text-overflow: ellipsis; white-space: nowrap; }
-.file-tree-row summary { position: relative; cursor: pointer; font-weight: 600; list-style: none; }
+.file-tree-row { position: relative; }
+.file-tree-row summary { position: relative; padding-right: 34px; cursor: pointer; font-weight: 600; list-style: none; user-select: none; touch-action: manipulation; }
+.file-tree-row > .file-tree-gallery { position: absolute; top: 0; right: 0; display: grid; place-items: center; width: 32px; padding: 0; color: var(--muted); }
+.file-tree-gallery::before { width: 5px; height: 5px; margin: -7px 7px 0 0; background: currentColor; box-shadow: 7px 0, 0 7px, 7px 7px; content: ""; }
+.file-tree-row > .file-tree-gallery:hover { color: var(--accent-hover); }
 .file-tree-row summary::-webkit-details-marker { display: none; }
 .file-tree-row summary::before { position: absolute; top: 11px; left: 12px; width: 6px; height: 6px; border: solid var(--muted); border-width: 0 1.5px 1.5px 0; content: ""; transform: rotate(-45deg); transition: transform var(--motion-fast); }
 .file-tree-row details[open] > summary::before { top: 9px; transform: rotate(45deg); }
 .file-tree-row summary:hover, .file-tree-row > button:hover { background: var(--hover); }
-.file-tree-row > button.selected { background: var(--accent-soft); box-shadow: inset 2px 0 var(--accent); color: var(--accent-hover); }
+.file-tree-row .selected { background: var(--accent-soft); box-shadow: inset 2px 0 var(--accent); color: var(--accent-hover); }
 .file-tree-children { margin-left: 15px; border-left: 1px solid var(--line); }
 .file-tree-page > .ghost { margin: 4px 0 0 10px; border-color: var(--line); }
 .file-tabs-area { display: flex; flex-direction: column; min-width: 0; min-height: 0; }
@@ -119,14 +167,20 @@ body.file-reader-open .chat-shell { padding-right: var(--file-dock-width); }
 .file-tab-panes { position: relative; flex: 1; min-height: 0; }
 .file-tab-pane { height: 100%; }
 .file-empty { margin: 0; padding: 48px 16px; color: var(--muted); font-size: 13px; text-align: center; }
+.file-empty button { display: block; margin: 12px auto; border-color: var(--line); color: var(--accent-hover); }
 .files-backdrop { position: fixed; inset: 0; z-index: 20; background: rgb(24 38 56 / 28%); }
+#nodeFileDialog.file-dock .file-workspace { grid-template-columns: minmax(0, 1fr); grid-template-rows: minmax(0, 32%) minmax(0, 1fr); }
+#nodeFileDialog.file-dock .file-tree { border-right: 0; border-bottom: 1px solid var(--line); }
+#nodeFileDialog.file-dock:has([data-lights-off="true"]) { z-index: 99991; }
+.file-workspace:has(.file-tab-pane:not([hidden]) [data-screen="wide"]),
+#nodeFileDialog.file-dock .file-workspace:has(.file-tab-pane:not([hidden]) [data-screen="wide"]) { grid-template-columns: minmax(0, 1fr); grid-template-rows: minmax(0, 1fr); }
+.file-workspace:has(.file-tab-pane:not([hidden]) [data-screen="wide"]) .file-tree { display: none; }
+body.file-reader-open:has(#nodeFileDialog .file-reader:not([hidden]) [data-screen="wide"]) { --file-dock-width: min(80vw, 1280px); }
 
 @media (max-width: 1099px) {
   /* The reader covers the conversation; keep clear of the status bar. */
   #nodeFileDialog.file-dock { inset: 0; width: 100%; height: 100dvh; max-height: 100dvh; padding: var(--safe-area-top) env(safe-area-inset-right, 0px) env(safe-area-inset-bottom, 0px) env(safe-area-inset-left, 0px); border-left: 0; }
   body.file-reader-open .chat-shell { padding-right: 0; }
-  #nodeFileDialog.file-dock .file-workspace { grid-template-columns: minmax(0, 1fr); grid-template-rows: minmax(0, 40%) minmax(0, 1fr); }
-  #nodeFileDialog.file-dock .file-tree { border-right: 0; border-bottom: 1px solid var(--line); }
   .file-split { display: block; }
   .file-split > * { margin-bottom: 24px; }
 }
@@ -138,6 +192,9 @@ body.file-reader-open .chat-shell { padding-right: var(--file-dock-width); }
   .files-bar { flex-basis: 100%; overflow-x: auto; scrollbar-width: none; }
   .file-action, .files-modes button, .file-reader-toolbar .ghost, .file-tree-head .ghost { min-height: 34px; }
   .file-tree-row summary, .file-tree-row > button { min-height: 40px; padding-top: 11px; padding-bottom: 11px; }
+  .file-tree-row > .file-tree-gallery { width: 40px; padding: 0; }
+  .file-tree-row summary { padding-right: 42px; }
+  .file-grid { grid-template-columns: repeat(auto-fill, minmax(min(100%, 124px), 1fr)); }
   .file-tree-row summary::before { top: 17px; }
   .file-tree-row details[open] > summary::before { top: 15px; }
   .file-reader-body { padding: 12px; }

@@ -1,9 +1,10 @@
 import { miraFetch, routes } from "./endpoint-router.js";
+import { mountVideo, thumbnailQueue } from './file-media.js';
 import DOMPurify from '/vendor/dompurify.js';
 import { decorateMarkdown, marked } from '/markdown.js';
 
 const chunkBytes = 128 * 1024;
-export const fileName = ref => (ref.archive ? ref.archiveEntry : ref.path).replace(/[\\/]+$/, '').split(/[\\/]/).at(-1) || ref.path;
+export const fileName = ref => (ref.archive && ref.archiveEntry || ref.path).replace(/[\\/]+$/, '').split(/[\\/]/).at(-1) || ref.path;
 export const parentPath = value => {
   const parent = value.replace(/[\\/][^\\/]*$/, '') || '/';
   return /^[A-Za-z]:$/.test(parent) ? parent + (value.includes('\\') ? '\\' : '/') : parent;
@@ -108,6 +109,28 @@ function highlightLine(row,line) {
 
 async function responseJSON(url, signal) { const r = await miraFetch(url, { signal, credentials: 'same-origin' }); const body = await r.json(); if (!r.ok) throw new Error(body.error || `HTTP ${r.status}`); return body; }
 export const resourceMeta = (ref, extra, signal) => responseJSON(resourceURL(ref, 'meta', extra), signal);
+
+export function mediaKind(name) {
+  if (/\.(?:png|jpe?g|gif|webp|avif|bmp|svg|ico)$/i.test(name)) return 'image';
+  if (/\.(?:mp4|webm|mov|mkv|m4v|ogv)$/i.test(name)) return 'video';
+  if (/\.(?:mp3|wav|ogg|m4a|aac|flac|opus)$/i.test(name)) return 'audio';
+  return '';
+}
+
+// The tree and the grid must open exactly the same resource, including a
+// specific duplicate ZIP member and the Windows identity used to list it.
+async function listDirectory(ref, cursor, signal) {
+  const page = await resourceMeta(ref, { action: 'list', cursor }, signal);
+  signal.throwIfAborted();
+  const parent = pinExecutionIdentity(ref, page);
+  const entries = (page.entries || []).map(entry => {
+    const child = { ...parent, path: entry.path, archiveEntry: entry.archiveEntry, entryId: entry.entryId,
+      archiveVersion: entry.archiveVersion ?? page.archiveVersion ?? ref.archiveVersion, line: undefined };
+    return { child, type: entry.type, name: entry.name || fileName(child) };
+  });
+  entries.sort((a, b) => Number(b.type === 'directory') - Number(a.type === 'directory') || a.name.localeCompare(b.name, undefined, { numeric: true }));
+  return { ...page, entries };
+}
 
 const encodingLabels = { 'utf-8': 'UTF-8', 'utf-16le': 'UTF-16LE', 'utf-16be': 'UTF-16BE', gb18030: 'GB18030' };
 export const encodingLabel = encoding => encodingLabels[encoding] || String(encoding || '').toUpperCase();
@@ -214,7 +237,8 @@ export function detectTextChunk(bytes, end = true) {
 export class FileReader {
   // `website` and `download`: offer to serve an HTML file and to download;
   // false where the surrounding surface already has that action.
-  constructor(host, { navigate = ref => this.open(ref), states = new Map(), onStat = null, website = true, download = true } = {}) {
+  constructor(host, { navigate = ref => this.open(ref), states = new Map(), onStat = null, openDirectory = null, website = true, download = true } = {}) {
+    this.openDirectory = openDirectory;
     this.host = host; this.navigate = navigate; this.states = states; this.onStat = onStat; this.website = website; this.download = download; this.history = []; this.historyIndex = -1;
   }
   stateKey(ref) { return JSON.stringify([ref.nodeId, ref.path, ref.archiveEntry, ref.entryId, ref.executionContext, ref.userSessionId]); }
@@ -230,7 +254,14 @@ export class FileReader {
   }
   dispose() {
     this.rememberPosition();
-    this.controller?.abort(); for (const media of this.host.querySelectorAll('video,audio,img,iframe')) { media.removeAttribute('src'); if (media.load) media.load(); }
+    this.controller?.abort();
+    this.player = null;
+    for (const media of this.host.querySelectorAll('video,audio,img,iframe')) { media.removeAttribute('src'); if (media.load) media.load(); }
+  }
+  pause() {
+    this.player?.setWebFullscreen(false);
+    this.player?.setLightsOff(false);
+    for (const media of this.host.querySelectorAll('video,audio')) media.pause();
   }
   enableTextMode() {
     if (this.textEnabled) return;
@@ -252,12 +283,12 @@ export class FileReader {
     const range = this.baseLine > 1 ? `从第 ${this.baseLine} 行显示` : `${Number(this.stat.size || 0).toLocaleString()} 字节`;
     this.status.textContent = `${fileName(this.ref)} · ${range}${encoding} · Node 上的当前内容`;
   }
-  async open(ref, { remember = true, source = false } = {}) {
+  async open(ref, { remember = true, source = false, page = null } = {}) {
     this.dispose(); this.controller = new AbortController(); const signal = this.controller.signal;
     this.loading = false; this.stat = null; this.split = false; this.ref = { ...ref }; this.source = source || Boolean(ref.line);
     this.text = ''; this.baseLine = 1; this.offset = 0; this.decoder = null; this.encoding = null; this.asciiOnly = true;
     this.binary = false; this.stoppedBinary = false; this.textEnabled = false; this.search = null; this.more = null; this.etag = null;
-    if (remember) { this.history.splice(++this.historyIndex); this.history.push({ ...ref }); }
+    if (remember) { this.history.splice(++this.historyIndex); this.history.push({ ref: { ...ref } }); }
     this.host.replaceChildren(); this.host.classList.add('file-reader');
     const toolbar = this.toolbar = el('div', 'file-reader-toolbar');
     const back = button('←', () => this.travel(-1)); back.disabled = this.historyIndex <= 0; back.title = '返回上一文件';
@@ -270,25 +301,41 @@ export class FileReader {
     this.status = el('p', 'file-status', '正在读取…'); this.status.setAttribute('role', 'status');
     this.body = el('div', 'file-reader-body'); this.host.append(toolbar, this.status, this.body);
     try {
-      this.stat = await resourceMeta(ref, {}, signal); if (signal.aborted) return;
+      const stat = await resourceMeta(ref, {}, signal); if (signal.aborted) return;
+      this.stat = stat;
       ref = pinExecutionIdentity(ref,this.stat); this.ref = ref; download.href = resourceURL(ref,'content',{download:true});
       download.hidden = !this.download || this.stat.type === 'directory'; cancel.hidden = true;
       this.onStat?.(this.stat, ref);
       this.status.textContent = this.stat.type === 'directory' ? `${fileName(ref)} · 目录` : `${fileName(ref)} · ${Number(this.stat.size || 0).toLocaleString()} 字节 · Node 上的当前内容`;
-      if (this.stat.type === 'directory' || (!ref.archive && /\.zip$/i.test(ref.path))) {
+      if (this.stat.type === 'directory') {
+        if (this.openDirectory) this.openDirectory(ref, stat);
+        else await this.showDirectory(ref, page, signal);
+        return;
+      }
+      if (!ref.archive && /\.zip$/i.test(ref.path)) {
         const open = el('a', 'primary', '打开文件工作区'); open.href = workspaceURL(ref); open.target = '_blank'; open.rel = 'noopener'; this.body.append(open); return;
       }
       const name = fileName(ref); const dot = name.lastIndexOf('.'); const ext = dot > 0 ? name.slice(dot + 1).toLowerCase() : '';
       const url = resourceURL(ref);
-      const images = ['png','jpg','jpeg','gif','webp','avif','bmp','svg','ico'];
-      const videos = ['mp4','webm','mov','mkv','m4v']; const audio = ['mp3','wav','ogg','m4a','aac','flac','opus'];
-      if (images.includes(ext) && !this.source) {
+      const kind = mediaKind(name);
+      if (kind === 'image' && !this.source) {
         const image = el('img', 'file-image'); image.alt = name; image.src = url; image.loading = 'lazy'; this.body.append(image); let zoom = 1;
         const resize = scale => { zoom = scale; image.style.maxWidth = 'none'; image.style.width = `${zoom * 100}%`; };
         toolbar.append(button('−', () => resize(Math.max(.1, zoom / 1.25))), button('+', () => resize(Math.min(10, zoom * 1.25))), button('原始尺寸', () => { image.style.width = 'auto'; image.style.maxWidth = 'none'; })); image.onerror = () => this.showError(new Error('图片读取失败或客户端不支持此格式')); return;
       }
-      if (videos.includes(ext) || audio.includes(ext)) {
-        const media = el(videos.includes(ext) ? 'video' : 'audio', 'file-media'); media.controls = true; media.preload = 'metadata'; media.src = url; this.body.append(media);
+      if (kind === 'video') {
+        const host = el('div', 'file-video');
+        this.body.classList.add('file-video-body');
+        this.body.append(host);
+        this.player = await mountVideo(host, {
+          url, title: name, signal,
+          identity: JSON.stringify([this.stateKey(ref), stat.archiveVersion, stat.size, stat.modifiedAt]),
+          onError: () => this.showError(new Error('视频读取失败或客户端不支持此编码，可以下载查看')),
+        });
+        return;
+      }
+      if (kind === 'audio') {
+        const media = el('audio', 'file-media'); media.controls = true; media.preload = 'metadata'; media.src = url; this.body.append(media);
         const speed = el('select'); speed.setAttribute('aria-label','播放速度'); for (const value of [.5,1,1.25,1.5,2]) { const o = el('option', '', `${value}×`); o.value = value; o.selected = value === 1; speed.append(o); } speed.onchange = () => { media.playbackRate = Number(speed.value); }; toolbar.append(speed); media.onerror = () => this.showError(new Error('媒体读取失败或客户端不支持此编码；可以下载查看')); return;
       }
       if (ext === 'pdf') {
@@ -332,9 +379,64 @@ export class FileReader {
         this.updateTextStatus();
         this.host.querySelector(`[data-line="${Number(ref.line)}"]`)?.scrollIntoView({ block: 'center' });
       }
-    } catch (e) { if (this.controller.signal !== signal) return; if (!signal.aborted) this.showError(e); else this.status.textContent = '读取已取消，可以刷新重试'; }
+    } catch (e) {
+      if (this.controller.signal !== signal) return;
+      cancel.hidden = true;
+      if (!signal.aborted) this.showError(e);
+      else this.status.textContent = '读取已取消，可以刷新重试';
+    }
   }
-  travel(delta) { const next = this.historyIndex + delta; if (next < 0 || next >= this.history.length) return; this.historyIndex = next; void this.open(this.history[next], { remember: false }); }
+  async showDirectory(ref, page, signal) {
+    const { cursor = 0, previous = [], modifiedAt, top = 0 } = page || {};
+    this.cancel.hidden = false;
+    this.status.textContent = '正在读取目录…';
+    const result = await listDirectory(ref, cursor, signal);
+    this.cancel.hidden = true;
+    if (modifiedAt && result.modifiedAt && modifiedAt !== result.modifiedAt) throw new Error('目录已发生变化，请刷新后继续');
+    const { entries, nextCursor, hasMore } = result;
+    const current = { cursor, previous, modifiedAt: result.modifiedAt, top };
+    const item = this.history[this.historyIndex];
+    item.ref = ref;
+    item.page = current;
+    const go = (cursor, previous) => this.open(ref, { remember: false, page: { cursor, previous, modifiedAt: result.modifiedAt } });
+    if (previous.length) this.toolbar.append(button('上一页', () => go(previous.at(-1), previous.slice(0, -1))));
+    if (hasMore) this.toolbar.append(button('下一页', () => go(nextCursor, [...previous, cursor])));
+    const range = cursor || hasMore ? `第 ${cursor + 1}–${cursor + entries.length} 项` : `${entries.length} 项`;
+    this.status.textContent = `${fileName(ref)} · ${entries.length ? range : '空目录'}`;
+    const grid = el('div', 'file-grid');
+    const observe = thumbnailQueue(signal);
+    for (const { child, type, name } of entries) {
+      const kind = type === 'directory' ? 'directory' : mediaKind(name) || 'file';
+      const label = child.entryId != null && type !== 'directory' ? `${name} · #${child.entryId}` : name;
+      const tile = button('', event => {
+        if (event.detail > 1) return;
+        current.top = this.body.scrollTop;
+        this.navigate(child);
+      });
+      tile.className = 'file-tile';
+      tile.dataset.kind = kind;
+      tile.title = label;
+      const thumb = el('span', 'file-thumb');
+      thumb.setAttribute('aria-hidden', 'true');
+      if (kind === 'image' || kind === 'video') {
+        thumb.textContent = kind === 'video' ? '视频' : '图片';
+        observe(thumb, kind, resourceURL(child));
+      } else if (kind !== 'directory') {
+        thumb.textContent = kind === 'audio' ? '音频' : name.match(/\.([a-z0-9]{1,8})$/i)?.[1].toUpperCase() || '文件';
+      }
+      tile.append(thumb, el('span', 'file-tile-name', label));
+      grid.append(tile);
+    }
+    this.body.append(grid);
+    this.body.scrollTop = top;
+  }
+  travel(delta) {
+    const next = this.historyIndex + delta;
+    if (next < 0 || next >= this.history.length) return;
+    const { ref, page } = this.history[next];
+    this.historyIndex = next;
+    void this.open(ref, { remember: false, page });
+  }
   showError(error) { this.status.textContent = error.message; this.status.classList.add('error'); }
   async loadMore() {
     if (this.loading) return; this.loading = true; const signal = this.controller.signal; const more = this.more; const controller = this.controller; const cancel = this.cancel; if (more) more.disabled = true; cancel.hidden = false;
@@ -462,8 +564,10 @@ export class FileWorkspace {
     this.tabs = new Map(); this.controller = new AbortController();
   }
   dispose() { this.controller.abort(); for (const { reader } of this.tabs.values()) reader.dispose(); }
-  async open(ref) {
-    const stat = await resourceMeta(ref, {}, this.controller.signal);
+  pause() { this.tabs.get(this.active)?.reader.pause(); }
+  async open(ref, stat = null) {
+    stat ??= await resourceMeta(ref, {}, this.controller.signal);
+    this.controller.signal.throwIfAborted();
     ref = pinExecutionIdentity(ref, stat);
     let root = { ...ref, line: undefined };
     if (!ref.archive && /\.zip$/i.test(ref.path) && stat.type === 'file') root = { ...root, archive: true, archiveEntry: '', entryId: undefined };
@@ -476,14 +580,17 @@ export class FileWorkspace {
     const head = el('div', 'file-tree-head');
     this.up = button('↑', () => { const parent = this.parentRoot(); if (parent) void this.setRoot(parent); });
     this.up.title = '上级目录'; this.up.setAttribute('aria-label', '上级目录');
-    this.rootLabel = el('strong', 'file-tree-root');
+    this.rootLabel = button('', () => this.openEntry(this.root));
+    this.rootLabel.classList.add('file-tree-root');
     const refresh = button('刷新', () => { void this.setRoot(this.root); }); refresh.title = '重新读取目录';
     head.append(this.up, this.rootLabel, refresh);
     this.listing = el('div', 'file-tree-body');
     this.tree.append(head, this.listing);
     this.area = el('section', 'file-tabs-area'); this.tabbar = el('nav', 'file-tabbar'); this.tabbar.setAttribute('aria-label', '已打开的文件');
     this.panes = el('div', 'file-tab-panes');
-    this.empty = el('p', 'file-empty', '从文件树中选择一个文件查看。'); this.panes.append(this.empty);
+    this.empty = el('div', 'file-empty', '单击文件可预览，双击文件夹可查看缩略图。');
+    this.empty.append(button('查看当前目录', () => this.openEntry(this.root)));
+    this.panes.append(this.empty);
     this.area.append(this.tabbar, this.panes); this.host.append(this.tree, this.area);
     const opensFile = stat.type !== 'directory' && !(root.archive && !ref.archive);
     await Promise.all([this.setRoot(root, stat), opensFile ? this.file(ref) : null]);
@@ -498,16 +605,20 @@ export class FileWorkspace {
     this.root = { ...root };
     const location = root.archive ? root.archiveEntry || fileName({ path: root.path }) : root.path;
     this.rootLabel.textContent = fileName(root.archive && !root.archiveEntry ? { path: root.path } : root) || location;
-    this.rootLabel.title = root.archive ? `${root.path} → ${root.archiveEntry || '/'}` : root.path;
+    this.rootLabel.title = `查看缩略图 · ${root.archive ? `${root.path} → ${root.archiveEntry || '/'}` : root.path}`;
     this.up.disabled = !this.parentRoot();
     this.onRoot?.(this.root, stat);
     this.listing.replaceChildren();
     await this.directory(this.root, this.listing);
   }
+  openEntry(ref) {
+    void this.file(ref);
+    this.onSelect?.(ref);
+  }
   async directory(ref, container, cursor = 0, expectedModifiedAt = null) {
     const page = el('div', 'file-tree-page'); page.append(el('p', 'file-status', '正在读取目录…')); container.append(page);
     try {
-      const result = await resourceMeta(ref, { action: 'list', cursor }, this.controller.signal);
+      const result = await listDirectory(ref, cursor, this.controller.signal);
       page.replaceChildren();
       if (expectedModifiedAt && result.modifiedAt && expectedModifiedAt !== result.modifiedAt) {
         page.append(el('p', 'file-status', '目录已发生变化，请刷新后继续'), button('重新读取', () => { page.remove(); void this.directory(ref, container, 0); }));
@@ -515,17 +626,26 @@ export class FileWorkspace {
       }
       const entries = result.entries || [];
       if (cursor || result.hasMore) page.append(el('p', 'file-status', `第 ${entries.length ? cursor + 1 : 0}–${cursor + entries.length} 项${result.hasMore ? ' · 还有更多' : ''}`));
-      entries.sort((a, b) => Number(b.type === 'directory') - Number(a.type === 'directory') || (a.name || a.path).localeCompare(b.name || b.path, undefined, { numeric: true }));
-      for (const entry of entries) {
-        const child = { ...ref, path: entry.path, archiveEntry: entry.archiveEntry, archiveVersion: entry.archiveVersion, entryId: entry.entryId, line: undefined };
-        const name = entry.name || fileName(child); const row = el('div', 'file-tree-row');
-        if (entry.type === 'directory') {
-          const details = el('details'); const summary = el('summary', '', name); summary.title = child.archiveEntry || child.path;
+      for (const { child, type, name } of entries) {
+        const row = el('div', 'file-tree-row');
+        if (type === 'directory') {
+          const details = el('details'); const summary = el('summary', '', name);
+          summary.title = `双击查看缩略图 · ${child.archiveEntry || child.path}`;
+          summary.dataset.fileKey = this.tabKey(child);
+          summary.classList.toggle('selected', summary.dataset.fileKey === this.active);
+          // A double-click includes two native summary toggles. Keep the
+          // first expansion and avoid collapsing the branch on the second.
+          summary.addEventListener('click', event => { if (event.detail > 1) event.preventDefault(); });
+          summary.addEventListener('dblclick', () => { details.open = true; this.openEntry(child); });
+          const gallery = button('', () => this.openEntry(child));
+          gallery.className = 'file-tree-gallery';
+          gallery.title = '查看缩略图';
+          gallery.setAttribute('aria-label', `查看 ${name} 的缩略图`);
           const children = el('div', 'file-tree-children'); details.append(summary, children);
           details.ontoggle = () => { if (details.open && !children.childNodes.length) void this.directory(child, children); };
-          row.append(details);
+          row.append(details, gallery);
         } else {
-          const open = button(`${name}${entry.entryId != null ? ` · #${entry.entryId}` : ''}`, () => { void this.file(child); this.onSelect?.(child); });
+          const open = button(`${name}${child.entryId != null ? ` · #${child.entryId}` : ''}`, () => this.openEntry(child));
           open.title = child.archiveEntry || child.path; open.dataset.fileKey = this.tabKey(child);
           if (open.dataset.fileKey === this.active) open.classList.add('selected');
           row.append(open);
@@ -565,10 +685,10 @@ export class FileWorkspace {
   select(key) {
     this.active = key; this.empty.hidden = this.tabs.size > 0;
     for (const [id, tab] of this.tabs) {
-      if (id !== key) for (const media of tab.pane.querySelectorAll('video,audio')) media.pause();
+      if (id !== key && !tab.pane.hidden) tab.reader.pause();
       tab.pane.hidden = id !== key; tab.label.classList.toggle('selected', id === key);
       if (id === key) tab.label.scrollIntoView({ block: 'nearest', inline: 'nearest' });
     }
-    for (const row of this.tree.querySelectorAll('button[data-file-key]')) row.classList.toggle('selected', row.dataset.fileKey === key);
+    for (const row of this.tree.querySelectorAll('[data-file-key]')) row.classList.toggle('selected', row.dataset.fileKey === key);
   }
 }

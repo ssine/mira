@@ -98,6 +98,7 @@ function rememberMode() {
 }
 
 function setMode(next, { remember = true } = {}) {
+  if (next !== 'files') workspace?.pause();
   mode = next;
   $('modeFiles').setAttribute('aria-selected', String(next === 'files'));
   $('modeSite').setAttribute('aria-selected', String(next === 'site'));
@@ -224,7 +225,11 @@ $('fileReturn').addEventListener('click', event => {
   window.close();
   setTimeout(() => { location.assign($('fileReturn').href); }, 250);
 });
-window.addEventListener('pagehide', () => { workspace?.dispose(); clearInterval(lease); });
+window.addEventListener('pagehide', event => {
+  if (event.persisted) workspace?.pause();
+  else workspace?.dispose();
+  clearInterval(lease);
+});
 // Returning from the website with Back restores this page from memory.
 window.addEventListener('pageshow', event => {
   if (!event.persisted) return;

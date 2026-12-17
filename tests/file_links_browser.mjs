@@ -20,6 +20,7 @@ await fs.writeFile(path.join(home, "notes/todo.md"), "# Home note\n\nfrom the ho
 await fs.writeFile(path.join(work, "src/app.js"), Array.from({ length: 30 }, (_, index) => `const line${index + 1} = ${index + 1};`).join("\n"));
 await fs.writeFile(path.join(work, "README.md"), "# Project readme\n");
 await fs.writeFile(path.join(work, "docs/guide.md"), "# Guide\n\nguide body\n");
+await fs.writeFile(path.join(work, "docs/photo #1.PNG"), Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGP4z8DwHwAFAAH/iZk9HQAAAABJRU5ErkJggg==", "base64"));
 await fs.writeFile(path.join(work, "my docs/a b.txt"), "spaced name\n");
 await fs.writeFile(path.join(work, "report.html"), '<!doctype html><title>Report</title><h1 id="report">Report page</h1>');
 await fs.writeFile(path.join(work, "site/index.html"), '<!doctype html><link rel="stylesheet" href="/assets/style.css"><h1>Site home</h1><script type="module" src="/assets/main.js"></script>');
@@ -239,6 +240,16 @@ try {
   await workspace.locator(".file-tree-head button", { hasText: "↑" }).click();
   await workspace.locator(".file-tree-row summary", { hasText: /^docs$/ }).waitFor();
   assert.equal(await workspace.locator(".file-tab.selected").textContent(), "app.js×", "changing the tree root keeps open files");
+  const docs = workspace.locator(".file-tree-row summary", { hasText: /^docs$/ });
+  await docs.dblclick();
+  await workspace.locator('.file-tile[data-kind="image"] canvas').waitFor();
+  assert.equal(await docs.evaluate(summary => summary.parentElement.open), true);
+  assert.equal(await workspace.locator(".file-tab.selected").textContent(), "docs×");
+  await workspace.locator('.file-tile[data-kind="image"]').click();
+  await workspace.waitForFunction(() => document.querySelector(".file-image")?.naturalWidth > 0);
+  await docs.dblclick();
+  assert.equal(await workspace.locator(".file-tab").count(), 3, "the same folder reuses its tab");
+  assert.equal(await workspace.locator(".file-tab.selected").textContent(), "docs×");
   // "返回对话" closes the tab it was opened in rather than loading a second console.
   await Promise.all([workspace.waitForEvent("close"), workspace.locator("#fileReturn").click()]);
 
@@ -320,6 +331,10 @@ try {
   await mobile.locator("#fileTreeToggle").tap();
   await mobile.locator(".file-tree-row button", { hasText: "README.md" }).tap();
   await mobile.locator(".file-tab-pane:not([hidden]) h1").filter({ hasText: "Project readme" }).waitFor();
+  await mobile.waitForFunction(() => document.querySelector(".file-tree").getBoundingClientRect().right <= 0);
+  await mobile.locator("#fileTreeToggle").tap();
+  await mobile.getByRole("button", { name: "查看 docs 的缩略图" }).tap();
+  await mobile.locator(".file-tile canvas").waitFor();
   await mobile.waitForFunction(() => document.querySelector(".file-tree").getBoundingClientRect().right <= 0);
   const overflow = await mobile.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth);
   assert.ok(overflow <= 0, `the page does not scroll sideways: ${overflow}`);

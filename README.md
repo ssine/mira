@@ -5,6 +5,8 @@ Mira 把 Windows、WSL、Linux、NAS 和 Android 组织成一个由用户批准�
 `home_nodes` dynamicTools 或 `mira` CLI 操作其他在线设备。PostgreSQL 保存全部 thread 元数据、
 顺序和热历史。可选的对象存储保存按哈希校验的[冷历史](docs/cold-history.md)和[媒体对象](docs/media-storage.md)。
 
+1.0.185 在文件浏览器和文件工作区支持双击文件夹查看图片、视频缩略图。视频预览使用 MetroPlayer 的哔哩哔哩风格控件，支持倍速、进度条画面预览和全屏。升级 Server 后重新打开控制台即可使用，无数据库迁移。
+
 1.0.184 引入可选的图片和音频去重（schema 66）。Server 按内容存储 Codex、Claude、Antigravity 的媒体，校验远端副本后释放数据库中的二进制正文。Claude 网页按需获取图片。托管 Codex 升级到 `0.177.4-mira.1`，减少压缩历史时的重复读取和传输。首次开启写入前请阅读[回滚限制](docs/media-storage.md)。
 
 同一版本还将[托管 Claude](docs/claude-code-integration.md) 改为由 Go 直接启动 Claude Code `2.1.341`。本机 CLI 和托管会话共享经过校验的原生程序，无需安装 Node.js 或 npm。Mira 内置账号 HTTP 和 SOCKS 代理，保留显式指定外部 sing-box 的选项。Linux 和 WSL 直接管理 PTY，通过 `/proc` 读取进程列表。
@@ -338,13 +340,13 @@ Supervisor 和 Web 已合并进同一个原生 Mira 镜像，运行时不需要 
 Linux（也适用于 WSL，支持 amd64/arm64）：
 
 ```sh
-curl -fsSL https://raw.githubusercontent.com/ssine/mira/main/scripts/install.sh | sh -s -- --role node --server https://mira.example.com --version 1.0.184
+curl -fsSL https://raw.githubusercontent.com/ssine/mira/main/scripts/install.sh | sh -s -- --role node --server https://mira.example.com --version 1.0.185
 ```
 
 Windows x64（在管理员 PowerShell 中运行）：
 
 ```powershell
-powershell.exe -NoProfile -ExecutionPolicy Bypass -Command "& ([scriptblock]::Create((irm 'https://raw.githubusercontent.com/ssine/mira/main/scripts/install.ps1'))) -Role node -Server 'https://mira.example.com' -Version '1.0.184'"
+powershell.exe -NoProfile -ExecutionPolicy Bypass -Command "& ([scriptblock]::Create((irm 'https://raw.githubusercontent.com/ssine/mira/main/scripts/install.ps1'))) -Role node -Server 'https://mira.example.com' -Version '1.0.185'"
 ```
 
 命令会下载并校验指定 Release、安装并启动 Node，然后向 Server 提交注册申请。显式版本可以避免查询

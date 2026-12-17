@@ -16,6 +16,7 @@
     <script src="/theme.js"></script>
     <link rel="stylesheet" href="/vendor/xterm.css">
     <link rel="stylesheet" href="/styles.css">
+    <link rel="stylesheet" href="/vendor/metro-player.css">
     <link rel="stylesheet" href="/file-preview.css">
     <script type="module" src="/app.js"></script>
   </head>
@@ -475,6 +476,7 @@
         <section id="filesPanel" class="workspace-panel hidden" data-workspace-panel="files">
           <div class="file-toolbar">
             <label>文件根目录<select id="fileRootSelect" aria-label="选择文件根目录"></select></label>
+            <button id="fileGallery" class="secondary" type="button" hidden>缩略图</button>
             <button id="fileRefresh" class="secondary" type="button">刷新目录</button>
           </div>
           <p class="file-root-note">这里列出的是当前 Node 的文件入口，不是磁盘容量限制。默认可浏览整机；只有在 Node 上显式配置 <code>MIRA_NODE_ALLOWED_ROOTS</code> 才会收紧范围。</p>
@@ -488,6 +490,7 @@
               <div class="preview-head"><div><p class="eyebrow">READ ONLY</p><h2 id="previewName">文件预览</h2></div><button id="previewClose" class="ghost hidden" type="button">关闭</button></div>
               <div id="previewMeta" class="preview-meta">选择一个文本文件。最多读取前 256 KiB，不提供写入或删除操作。</div>
               <pre id="filePreview" class="file-preview" tabindex="0">尚未选择文件</pre>
+              <div id="fileMediaReader" hidden></div>
             </aside>
           </div>
         </section>

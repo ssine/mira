@@ -3,7 +3,7 @@ import { conversationPath, engineLabel, isNativeEngine } from "/engines.js";
 import { SchedulesPanel } from "/schedules.js";
 import { SitesPanel } from "/sites.js";
 import { MiraSocket, configureMiraTransport } from "./mira-socket.js";
-import { FileReader, FileWorkspace, detectTextChunk, encodingLabel, fileActions, isReadableText, renderFileActions, runFileAction } from "/file-preview.js";
+import { FileReader, FileWorkspace, detectTextChunk, encodingLabel, fileActions, isReadableText, mediaKind, renderFileActions, runFileAction } from "/file-preview.js";
 import { FileLinks, defaultFileAction } from "/file-links.js";
 import { ClaudeRuntime, claudeHistoryAcknowledgementRequired, claudeTrace } from "/claude.js";
 import { antigravityTrace, summarizeSteps } from "/antigravity.js";
@@ -190,6 +190,9 @@ const workspace = {
   roots: [],
   currentRoot: null,
   currentPath: null,
+  previewReader: null,
+  previewVersion: 0,
+  folderClick: null,
   sessionId: null,
   ptyResizeSupported: false,
   cursor: 0,
@@ -1705,6 +1708,7 @@ function clear(value) {
 }
 
 function show(view) {
+  if (view !== "workspaceView" && document.body.dataset.view === "workspaceView") clearPreview();
   if (view !== "agentView") clearTimeout(claudePollTimer);
   closeSidebarPopovers();
   if (view !== "agentView") $("#conversationDetails").close();
@@ -2843,10 +2847,32 @@ function renderBreadcrumbs() {
 }
 
 function clearPreview() {
+  clearTimeout(workspace.folderClick);
+  workspace.previewVersion++;
+  workspace.previewReader?.dispose();
+  workspace.previewReader = null;
+  clear($("#fileMediaReader")).hidden = true;
+  $("#filePreview").hidden = $("#previewMeta").hidden = false;
   $("#previewName").textContent = "文件预览";
-  $("#previewMeta").textContent = "选择一个文本文件。最多读取前 256 KiB，不提供写入或删除操作。";
+  $("#previewMeta").textContent = capabilityEnabled(workspace.node, "filePreviewV1")
+    ? "单击文件预览，双击文件夹查看缩略图。文本预览最多读取前 256 KiB。"
+    : "选择一个文本文件。最多读取前 256 KiB，不提供写入或删除操作。";
   $("#filePreview").textContent = "尚未选择文件";
   $("#previewClose").classList.add("hidden");
+}
+
+function previewMedia(path) {
+  clearPreview();
+  const host = $("#fileMediaReader");
+  host.hidden = false;
+  $("#filePreview").hidden = $("#previewMeta").hidden = true;
+  $("#previewClose").classList.remove("hidden");
+  $("#previewName").textContent = baseName(path);
+  workspace.previewReader = new FileReader(host, {
+    onStat: (_, current) => { $("#previewName").textContent = baseName(current.path); },
+  });
+  void workspace.previewReader.open({ nodeId: workspace.node.nodeId, path });
+  if (matchMedia("(max-width: 820px)").matches) host.scrollIntoView({ block: "center" });
 }
 
 function fileRow(entry) {
@@ -2855,6 +2881,7 @@ function fileRow(entry) {
   button.type = "button";
   button.dataset.path = joinPath(workspace.currentPath, name);
   button.dataset.type = entry.type;
+  if (entry.type === "directory" && capabilityEnabled(workspace.node, "filePreviewV1")) button.title = "单击进入目录，双击查看缩略图";
   const icon = entry.type === "directory" ? "▰" : entry.type === "symlink" ? "↗" : "·";
   const nameCell = element("span", "file-name");
   nameCell.append(element("span", `file-icon ${entry.type}`, icon), element("span", "", name));
@@ -2884,6 +2911,7 @@ async function loadDirectory(path) {
 }
 
 async function loadFileRoots(force = false) {
+  $("#fileGallery").hidden = !capabilityEnabled(workspace.node, "filePreviewV1");
   if (!capabilityEnabled(workspace.node, "files")) {
     clear($("#fileList")).append(element("div", "empty", "此节点没有提供文件能力"));
     return;
@@ -2907,12 +2935,19 @@ async function loadFileRoots(force = false) {
 }
 
 async function inspectFile(path, expectedType) {
+  if (expectedType === "file" && mediaKind(path) && capabilityEnabled(workspace.node, "filePreviewV1")) {
+    previewMedia(path);
+    return;
+  }
+  clearPreview();
+  const version = workspace.previewVersion;
   $("#previewName").textContent = baseName(path);
   $("#previewMeta").textContent = "正在读取文件信息…";
   $("#filePreview").textContent = "读取中…";
   $("#previewClose").classList.remove("hidden");
   try {
     const stat = await invoke("file", { action: "stat", path });
+    if (version !== workspace.previewVersion) return;
     if (stat.type === "directory" || expectedType === "directory") {
       await loadDirectory(path);
       return;
@@ -2923,6 +2958,7 @@ async function inspectFile(path, expectedType) {
       return;
     }
     const result = await invoke("file", { action: "read", path, offset: 0, length: 256 * 1024, encoding: "base64" }, 60000);
+    if (version !== workspace.previewVersion) return;
     let decoded = null;
     if (result.encoding === "base64") {
       const encoded = String(result.content ?? "");
@@ -2936,6 +2972,7 @@ async function inspectFile(path, expectedType) {
     $("#previewMeta").textContent = `${formatBytes(stat.size)} · ${stat.mode ?? "—"} · ${when(stat.modifiedAt)}${encodingNote}${result.eof ? "" : " · 仅显示前 256 KiB"}`;
     $("#filePreview").textContent = decoded ? decoded.text : "检测到二进制内容，已停止文本预览。";
   } catch (error) {
+    if (version !== workspace.previewVersion) return;
     $("#previewMeta").textContent = "读取失败";
     $("#filePreview").textContent = error.message;
   }
@@ -3165,6 +3202,10 @@ async function disconnectShell({ quiet = false } = {}) {
 }
 
 function activateWorkspaceTab(name) {
+  if (name !== "files") {
+    clearTimeout(workspace.folderClick);
+    workspace.previewReader?.pause();
+  }
   for (const button of document.querySelectorAll("[data-workspace-tab]")) {
     const active = button.dataset.workspaceTab === name;
     button.classList.toggle("active", active);
@@ -4637,6 +4678,8 @@ function openTraceImagePreview(blob, path) {
 
 function resetNodeFileDialog() {
  nodeFileReader?.dispose(); nodeFileReader=null; nodeFileWorkspace?.dispose(); nodeFileWorkspace=null;
+ $("#nodeFileReader").classList.remove("file-reader", "file-workspace");
+ $("#nodeFileReader").replaceChildren();
  $("#nodeFileReader").hidden=true;
  $("#nodeFileActions").hidden=true; $("#nodeFileActions").replaceChildren();
  document.body.classList.remove("file-reader-open");
@@ -4698,13 +4741,16 @@ function openNodeFile(path, line = null, context = {}, { type = "" } = {}) {
   describe(ref, type);
   if (ref.nodeId) {
     const reader = new FileReader(host, { states: nodeFileReaderStates, website: false, download: false,
+      openDirectory: (current, stat) => {
+        reader.dispose();
+        nodeFileReader = null;
+        host.classList.remove("file-reader");
+        nodeFileWorkspace = new FileWorkspace(host, { states: nodeFileReaderStates });
+        void nodeFileWorkspace.open(current, stat).catch(e => { if (e.name !== "AbortError") toast(e.message); });
+      },
       onStat: (stat, current) => { if (nodeFileReader === reader) describe(current, stat.type); } });
     nodeFileReader = reader;
-    void reader.open(ref).then(() => {
-      if (nodeFileReader === reader && reader.stat?.type === "directory") {
-        nodeFileWorkspace = new FileWorkspace(host, { states: nodeFileReaderStates }); void nodeFileWorkspace.open(ref).catch(e => toast(e.message));
-      }
-    });
+    void reader.open(ref);
   } else {
     const candidates = context.candidateNodeIds?.length ? context.candidateNodeIds : conversationNodeCandidates();
     host.append(element("p", "file-status", "这条历史输出没有明确的文件所属 Node，请选择后打开。"));
@@ -9026,6 +9072,7 @@ $("#nodeFileDialog").addEventListener("close", () => {
 });
 document.addEventListener("keydown", event => {
   if (event.key === "Escape" && $("#nodeFileDialog").open && $("#nodeFileDialog").classList.contains("file-dock")) {
+    if ($("#nodeFileDialog").querySelector('.mp-root:is([data-screen="web"], [data-screen="full"], [data-lights-off="true"]), .mp-contextmenu.is-open, .mp-dialog:not([hidden])')) return;
     event.preventDefault(); closeNodeFileDialog();
   }
 });
@@ -9231,13 +9278,28 @@ $("#fileRefresh").addEventListener("click", () => {
   if (workspace.currentPath) loadDirectory(workspace.currentPath);
   else loadFileRoots(true).catch((error) => toast(error.message));
 });
+$("#fileGallery").addEventListener("click", () => {
+  if (workspace.currentPath) previewMedia(workspace.currentPath);
+});
 $("#fileBreadcrumbs").addEventListener("click", (event) => {
   const button = event.target.closest("button[data-path]");
   if (button) loadDirectory(button.dataset.path);
 });
 $("#fileList").addEventListener("click", (event) => {
   const button = event.target.closest("button[data-path]");
-  if (button) inspectFile(button.dataset.path, button.dataset.type);
+  if (!button) return;
+  clearTimeout(workspace.folderClick);
+  // Keep the row in place until a possible second mouse click. Keyboard
+  // and touch navigation have a separate current-directory gallery button.
+  if (button.dataset.type === "directory" && capabilityEnabled(workspace.node, "filePreviewV1") && event.detail && event.pointerType !== "touch") {
+    if (event.detail === 1) workspace.folderClick = setTimeout(() => loadDirectory(button.dataset.path), 350);
+    return;
+  }
+  void inspectFile(button.dataset.path, button.dataset.type);
+});
+$("#fileList").addEventListener("dblclick", (event) => {
+  const folder = event.target.closest('button[data-type="directory"]');
+  if (folder && capabilityEnabled(workspace.node, "filePreviewV1")) previewMedia(folder.dataset.path);
 });
 
 $("#shellConnect").addEventListener("click", () => connectShell().catch((error) => {
