@@ -551,6 +551,7 @@
       <button id="threadRegenerateTitle" type="button" role="menuitem">重新生成标题</button>
       <button id="threadCancelTitle" class="hidden" type="button" role="menuitem">取消标题生成</button>
       <button id="threadFork" type="button" role="menuitem">分支新对话</button>
+      <button id="threadWakes" type="button" role="menuitem">定时唤醒</button>
       <button id="threadExport" type="button" role="menuitem">导出为 HTML</button>
       <button id="threadCopyId" type="button" role="menuitem">复制对话 ID</button>
       <a id="threadOpenWindow" href="/?view=agent" target="_blank" rel="noopener" role="menuitem">在新窗口打开</a>
@@ -599,6 +600,30 @@
         <div class="chat-edit-actions"><button id="threadDeleteCancel" class="ghost" type="button">取消</button><button id="threadDeleteConfirm" class="danger" type="submit">永久删除</button></div>
       </form>
     </dialog>
+    <dialog id="wakeDialog" class="chat-edit-dialog" aria-labelledby="wakeTitle">
+      <h2 id="wakeTitle">定时唤醒</h2>
+      <p id="wakeName" class="muted"></p>
+      <section id="wakeList" aria-label="唤醒计划"></section>
+      <form id="wakeForm">
+        <label for="wakeMode">新建计划</label>
+        <select id="wakeMode">
+          <option value="after">延时唤醒一次</option>
+          <option value="at">指定时间唤醒一次</option>
+          <option value="every">每轮结束后定期唤醒</option>
+        </select>
+        <label id="wakeTimeLabel" for="wakeTime">等待时间</label>
+        <input id="wakeTime" type="text" value="6h" placeholder="例如 30m、6h 或 24h" required>
+        <label for="wakeMessage">唤醒后要做什么（选填）</label>
+        <textarea id="wakeMessage" rows="2" maxlength="4096" placeholder="按当前对话的计划继续工作"></textarea>
+        <p class="muted">使用本机时区。对话忙碌或设备离线时等待，归档对话会取消计划。暂停或取消不会中断已开始的回合。</p>
+        <p id="wakeStatus" role="status"></p>
+        <div class="chat-edit-actions">
+          <button class="ghost" type="button" id="wakeClose">关闭</button>
+          <button class="primary" type="submit">添加计划</button>
+        </div>
+      </form>
+    </dialog>
+
     <dialog id="threadExportDialog" class="chat-edit-dialog" aria-labelledby="threadExportTitle">
       <form id="threadExportForm">
         <h2 id="threadExportTitle">导出对话</h2>

@@ -46,6 +46,7 @@ export async function startDraftFixture({ port = 0, forkTest = false, resumeTest
   let turns = 0;
   const rpcMethods = [];
   const interrupts = [];
+  const wakes = new Map();
 
   const assetSource = await fs.readFile(new URL("../node/internal/webassets/webassets.go", import.meta.url), "utf8");
   const csp = assetSource.match(/const contentSecurityPolicy = "([^"]+)"/)[1];
@@ -53,6 +54,14 @@ export async function startDraftFixture({ port = 0, forkTest = false, resumeTest
     const url = new URL(request.url, "http://localhost"), path = url.pathname;
     const json = value => { response.setHeader("Content-Type", "application/json"); response.end(JSON.stringify(value)); };
     let body = ""; for await (const chunk of request) body += chunk;
+    if (menuTest && path === "/v1/collaboration/wake") {
+      if (request.method === "GET") return json({ data: [...wakes.values()].filter(w => w.threadId === url.searchParams.get("threadId")) });
+      const input = JSON.parse(body);
+      if (input.threadId !== ids[1] || !input.id) { response.statusCode = 400; return json({error: "wrong conversation"}); }
+      if (input.action === "create" && input.every === "6h") wakes.set(input.id, { ...input, periodSeconds: 21600, nextAt: new Date(Date.now() + 21600000).toISOString() });
+      if (["resume", "pause"].includes(input.action)) wakes.get(input.id).paused = input.action === "pause";
+      return json(wakes.get(input.id) || {});
+    }
     if (activityTest && path === "/__test/activity") {
       if (request.method === "GET") return json({ rpcMethods, interrupts });
       const activity = JSON.parse(body);

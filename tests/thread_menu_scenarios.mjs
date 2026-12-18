@@ -120,6 +120,22 @@ export async function runThreadMenuScenarios() {
   assert(open(), "Small pen movement cancelled the long press");
   pointer("pointerup", button(b), { pointerType: "pen" }); click(); menu.hidePopover();
   assert(selected() === a, "Pen long press also navigated");
+  contextMenu();
+  $("#threadWakes").click();
+  await until(() => $("#wakeDialog").open && $("#wakeList").textContent.includes("暂无"), "Wake list did not load");
+  $("#wakeMode").value = "every";
+  $("#wakeMode").dispatchEvent(new Event("change"));
+  $("#wakeMessage").value = "<em>检查进度</em>";
+  $("#wakeForm").requestSubmit();
+  await until(() => $("#wakeList").textContent.includes("6 小时"), "Recurring wake not saved");
+  assert($("#wakeList").textContent.includes("<em>检查进度</em>") && !$("#wakeList em"), "Reminder must be plain text");
+  const control = label => [...$("#wakeList").querySelectorAll("button")].find(b => b.textContent === label);
+  control("暂停").click();
+  await until(() => control("恢复"), "Pause state not shown");
+  control("恢复").click();
+  await until(() => control("立即唤醒"), "Resume state not shown");
+  $("#wakeClose").click();
+  assert(selected() === a, "Managing a timer should not switch threads");
   return "PASS: unobscured cost, right-click, keyboard, long press, native deduplication, release suppression, fresh taps and gesture cancellation";
 }
 

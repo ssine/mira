@@ -1729,3 +1729,14 @@ button.timeline-lane-label:disabled { color: var(--text); cursor: default; text-
 .trace-card.user.collab-sourced .trace-kind { display: none; }
 .trace-card.user.collab-notice { align-self: center; }
 .trace-card.user.collab-notice .trace-body { background: var(--surface); color: var(--muted); font-size: 13px; }
+
+#wakeDialog { width: min(480px, calc(100% - 28px)); overflow-wrap: anywhere; }
+#wakeDialog h2 { margin-bottom: 4px; }
+#wakeName { margin: 0 0 14px; }
+#wakeList { max-height: 32dvh; overflow: auto; }
+#wakeList article { padding: 10px 0; border-block-start: 1px solid var(--line); font-size: 13px; }
+#wakeList p { margin: 6px 0; white-space: pre-wrap; }
+#wakeList button { margin: 3px 8px 0 0; font-size: 12px; }
+#wakeTime { min-width: 0; }
+#wakeStatus { color: var(--muted); }
+#wakeStatus.error { color: var(--danger); }

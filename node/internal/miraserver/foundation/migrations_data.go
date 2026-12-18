@@ -5,6 +5,9 @@ import _ "embed"
 //go:embed migrations_antigravity_titles.sql
 var antigravityTitlesSQL string
 
+//go:embed migrations_wakes.sql
+var conversationWakesSQL string
+
 //go:embed migrations_collaboration.sql
 var collaborationSQL string
 
@@ -902,4 +905,5 @@ CREATE INDEX codex_thread_events_provider_idx
 	{Version: 64, Name: "antigravity-background-titles", SQL: antigravityTitlesSQL, Checksum: "dcbd0f55cb72286d3332ef88bea01c7f5cd8395185fc76a423caf521cf221bff"},
 	{Version: 65, Name: "antigravity-usage-projection", SQL: antigravityUsageProjectionSQL, Checksum: "9e3a7c4f2435656c5f262736e1c22d8e17f801d1fc2bf9d0a35383664d060440"},
 	{Version: 66, Name: "media-objects", SQL: mediaSQL, Checksum: "3c1539006a223accacb2edec091acc51600cf56d201ec469634078dd611f6748"},
+	{Version: 67, Name: "conversation-wakes", SQL: conversationWakesSQL, Checksum: "0889b978f6dd43e12982f9e6aa4e01cc7b71a1e74598c1c571e41625c008eda9"},
 }

@@ -223,7 +223,9 @@ docker compose -f compose.homeserver.yaml config --quiet
 The 1.0 support contract covers one Supervisor state directory and a short
 replacement outage. Fleet upgrades and boot recovery from an unstartable
 Supervisor are outside that contract. The console serves one administrator.
-[Scheduled scripts](docs/scheduled-scripts.md) exist. Scheduled Agent tasks,
+[Scheduled scripts](docs/scheduled-scripts.md) and
+[scheduled wakes for existing conversations](docs/conversation-wakes.md) exist.
+Creating new Agent tasks on a schedule,
 fenced writer leases, a multi-version Codex compatibility matrix, scheduled
 credential rotation, hardware-backed keys, distributed login limits,
 backup/restore tooling, metrics and alerting remain open.

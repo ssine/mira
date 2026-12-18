@@ -1,5 +1,6 @@
 import { miraFetch, routes, initializeRouteControls } from "./endpoint-router.js";
 import { conversationPath, engineLabel, isNativeEngine } from "/engines.js";
+import { installWakes } from "/conversation-wakes.js";
 import { SchedulesPanel } from "/schedules.js";
 import { SitesPanel } from "/sites.js";
 import { MiraSocket, configureMiraTransport } from "./mira-socket.js";
@@ -6887,6 +6888,7 @@ function openThreadMenu(threadId, anchor, point = null) {
   const thread = agent.threads.find(t => t.threadId === threadId);
   const native = isNativeEngine(engineOf(threadId));
   $("#threadDelete").classList.toggle("hidden", native);
+  $("#threadWakes").classList.toggle("hidden", !!thread?.subpath || !!thread?.archived);
   for (const id of ["threadFork", "threadArchive", "threadRename", "threadRegenerateTitle"]) $("#"+id).classList.toggle("hidden", !!thread?.subpath);
   syncTitleMenu();
   const menu = $("#threadOptionsMenu");
@@ -8714,6 +8716,7 @@ $("#agentNavMenu").addEventListener("keydown", event => {
 });
 document.addEventListener("click", event => event.target.closest("[data-close-popover]")?.closest("[popover]")?.hidePopover());
 window.addEventListener("resize", closeSidebarPopovers);
+installWakes(api, () => agent.threads.find(t => t.threadId === agent.menuThreadId));
 $("#threadShowDetails").addEventListener("click", () => {
   $("#threadOptionsMenu").hidePopover();
   void openConversationDetails(agent.menuThreadId);

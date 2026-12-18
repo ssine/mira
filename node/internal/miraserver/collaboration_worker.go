@@ -75,6 +75,9 @@ func (s *Server) startCollaboration(parent context.Context) func() {
 			}
 		}
 		for {
+			if err := s.queueDueWakes(ctx); err != nil && ctx.Err() == nil {
+				s.config.Logger.Printf("conversation wakes: %v", err)
+			}
 			if err := s.collaborationTick(ctx, &wg); err != nil && ctx.Err() == nil {
 				s.config.Logger.Printf("collaboration worker: %v", err)
 			}
@@ -153,8 +156,7 @@ func (s *Server) processCollaboration(ctx context.Context, id, status string, ca
 		defer stop()
 		turn, attempted, e := s.dispatchCollaboration(timeout, &v, payload)
 		if errors.Is(e, channel.ErrConversationBusy) || errors.Is(e, errCollaborationOffline) {
-			_, err = s.pool.Exec(ctx, `UPDATE mira_collaboration_requests SET status='queued',updated_at=now()+interval '750 milliseconds' WHERE id=$1 AND status='dispatching'`, id)
-			return err
+			return s.retryCollaboration(ctx, id)
 		}
 		state, reason := "running", ""
 		if e != nil {

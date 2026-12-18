@@ -54,6 +54,7 @@ var specs = map[string]assetSpec{
 	"/trace-diagrams.js":         {"web/trace-diagrams.js", "text/javascript; charset=utf-8"},
 	"/vendor/mermaid.js":         {"web/vendor/mermaid.js", "text/javascript; charset=utf-8"},
 	"/":                          {"web/index.html", "text/html; charset=utf-8"},
+	"/conversation-wakes.js":     {"web/conversation-wakes.js", "text/javascript; charset=utf-8"},
 	"/schedules.js":              {"web/schedules.js", "text/javascript; charset=utf-8"},
 	"/sites.js":                  {"web/sites.js", "text/javascript; charset=utf-8"},
 	"/collaboration.js":          {"web/collaboration.js", "text/javascript; charset=utf-8"},

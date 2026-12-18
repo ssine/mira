@@ -401,6 +401,31 @@ func TestCollaborationCodex(t *testing.T) {
 			time.Sleep(150 * time.Millisecond)
 		}
 	}
+	// A scheduled send uses the original conversation and does not create a child.
+	wake := wakeCommand{Thread: h.thread, Action: "create", ID: uuidClaude(), After: "1s", Message: "continue"}
+	f.collabCLI("wake", wake, 200)
+	stop()
+	stopRestarted := f.server.startCollaboration(ctx)
+	defer stopRestarted()
+	select {
+	case got := <-received:
+		if got != "[Mira 定时唤醒]\ncontinue" {
+			t.Fatal(got)
+		}
+	case <-time.After(8 * time.Second):
+		t.Fatal("wake lost after restart")
+	}
+	until := time.Now().Add(5 * time.Second)
+	for {
+		entry := object(f.collabCLI("wake?threadId="+h.thread, nil, 200)["data"].([]any)[0])
+		if entry["lastStatus"] == "completed" && entry["nextAt"] == nil {
+			break
+		}
+		if time.Now().After(until) {
+			t.Fatal(entry)
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
 	edges := f.call("GET", collabPrefix+"parents?archived=0", nil)["data"].([]any)
 	if len(edges) != 1 || object(edges[0])["threadId"] != h.thread || object(edges[0])["engine"] != "codex" {
 		t.Fatal(edges)

@@ -161,12 +161,17 @@ func (s *Server) routeCollaboration(ctx context.Context, w http.ResponseWriter, 
 	op := strings.TrimPrefix(r.URL.Path, collabPrefix)
 	scope := "node"
 	switch op {
+	case "wake":
+		scope = "trusted"
 	case "templates", "configure", "overview", "control", "render", "parents", "activity":
 		scope = "admin"
 	}
 	p, err := s.authorize(ctx, w, r, scope, authOptions{ClientType: "cli", CSRF: true})
 	if err != nil || p == nil {
 		return err
+	}
+	if op == "wake" {
+		return s.routeWake(ctx, w, r, p.NodeID)
 	}
 	if scope == "admin" {
 		return s.collaborationAdmin(ctx, w, r, op)

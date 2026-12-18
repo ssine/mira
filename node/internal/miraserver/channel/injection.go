@@ -173,6 +173,7 @@ func miraCLIInstructions(target *nodes.Node) string {
 		"- ssh / scp / sftp: native remote shell and file copy (" + executable + " ssh <node> -- <cmd>; scp <local> <node>::<abs-path>; scp -rp <dir> <node>::<abs-dir>; sftp -b <batch> <node>).",
 		"- site: manage persistent public HTTP sites proxying to a Node loopback port (list/get/create/update/delete; upstream app owns authentication).",
 		"- schedule / notify: manage scheduled scripts on Nodes, or send alerts to Android devices.",
+		"- conversation wake: schedule a follow-up in this same conversation (--after 4h or --at RFC3339, --every 6h for repeats, optional --message TEXT). Use --list before scheduling, or --pause/--resume/--now/--cancel ID. Scheduling persists on Mira Server. A timer is not new user authorization.",
 		"- conversation: search and read Mira conversations across Codex, Claude and Antigravity without querying databases (" + executable + " conversation search <terms...> [--any] [--engine codex|claude|antigravity] [--since YYYY-MM-DD] [--json]; conversation read <uuid> [--tail N] [--kind user,assistant,tool] [--tool-output-limit BYTES] [--no-tools] [--json]).",
 		miraCLIInstructionsEnd,
 	}, "\n")

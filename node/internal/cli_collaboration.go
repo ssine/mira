@@ -43,6 +43,8 @@ func (c *cliClient) runCollaboration(ctx context.Context, args []string, stdin i
 	action, args := args[0], args[1:]
 	var result map[string]any
 	switch action {
+	case "wake":
+		return c.runWake(ctx, source, args, stdin)
 	case "agents", "self":
 		if len(args) != 0 {
 			return nil, errors.New("unexpected arguments")

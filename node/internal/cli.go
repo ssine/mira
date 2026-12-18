@@ -1164,6 +1164,12 @@ notifications enabled. Authenticates with this Node's credential.`,
 Lists selected agents for this collaboration, or available account targets.`,
 		"conversation": `Usage:
   mira conversation self [--json]
+  mira conversation wake [--conversation UUID] [--after 4h | --at RFC3339] [--every 6h]
+      [--message TEXT | --stdin] [--request-id UUID] [--json]
+  mira conversation wake [--conversation UUID] (--list | --pause ID | --resume ID | --now ID | --cancel ID)
+      Times require a timezone. Repeats start after each finished turn (minimum 1m).
+      Without --conversation, use the current managed conversation. Reuse the same
+      --request-id and input after a lost reply. Already dispatched turns continue.
   mira conversation create --agent <id> [--cwd <absolute-path>] (--original <topic-id> | --message <text> | --stdin)
       [--notify-on-complete] [--request-id <uuid>] [--json]
   mira conversation send <conversation-id> (--message <text> | --stdin)
@@ -1424,7 +1430,7 @@ appended (--append-system-prompt, merged with yours) with the instructions
 Mira-managed conversations on this Node get: Mira CLI usage, including
 conversation read, and the Node's Developer instructions file. Otherwise, or
 with --no-mira-instructions, Claude Code starts without them.`,
-		"codex-runtime": `Usage: mira codex-runtime <status|prepare> [--json]`,
+		"codex-runtime": `Usage: mira codex-runtime <status|install [--release-directory DIR]> [--json]`,
 		"ssh": `Usage: mira ssh [OpenSSH options] <node-id|nodeKey|alias> [-- command...]
 
 Direct non-PTY commands on a Windows cmd.exe target are normalized to UTF-8.
