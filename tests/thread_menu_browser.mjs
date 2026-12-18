@@ -2,12 +2,13 @@ import assert from "node:assert/strict";
 import { startDraftFixture } from "./composer_drafts_fixture.mjs";
 import { closeSidebar } from "./sidebar_browser_helpers.mjs";
 const { chromium } = await import(process.argv[2] ?? "playwright");
-const fixture = await startDraftFixture({ menuTest: true });
-let browser;
+let browser, fixture;
 const a = "00000000-0000-4000-8000-0000000000a1", b = "00000000-0000-4000-8000-0000000000b2";
 try {
   browser = await chromium.launch({ headless: true });
   for (const viewport of [{ width: 1440, height: 1000 }, { width: 390, height: 844 }]) {
+    // Each viewport creates persistent wake records in the fixture server.
+    fixture = await startDraftFixture({ menuTest: true });
     const mobile = viewport.width === 390;
     const context = await browser.newContext({ viewport, hasTouch: mobile });
     const page = await context.newPage(), errors = [];
@@ -51,8 +52,10 @@ try {
     }
     assert.deepEqual(errors, []);
     await context.close();
+    await fixture.close();
+    fixture = undefined;
   }
 } finally {
   await browser?.close();
-  await fixture.close();
+  await fixture?.close();
 }
