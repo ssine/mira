@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"net"
 	"net/http"
 	"os"
@@ -86,6 +87,12 @@ func TestBuiltinStopAuthenticatesAndExcludesUpdate(t *testing.T) {
 					t.Fatal(err)
 				}
 				defer response.Body.Close()
+				// Go 1.27 can drain an unread body asynchronously. Read to EOF
+				// before the next request so a speculative connection cannot
+				// remain in StateNew during the server shutdown check.
+				if _, err := io.Copy(io.Discard, response.Body); err != nil {
+					t.Fatal(err)
+				}
 				return response.StatusCode
 			}
 			for _, route := range []string{"/v1/service", "/v1/service/stop"} {
