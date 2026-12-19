@@ -8,6 +8,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
+	"image/png"
 	"os"
 	"os/exec"
 	"regexp"
@@ -67,7 +68,7 @@ func (runtime *capabilityRuntime) screen(ctx context.Context, params screenParam
 	if params.Action == "text" {
 		return runtime.screenText(ctx, params)
 	}
-	if runtime.bridge != nil && os.Geteuid() != 0 {
+	if runtime.bridge != nil && os.Geteuid() != 0 && os.Geteuid() != 2000 {
 		return runtime.bridge.screen(ctx, params)
 	}
 	switch params.Action {
@@ -126,14 +127,7 @@ func (runtime *capabilityRuntime) screenText(ctx context.Context, params screenP
 	// Android input text generates hardware key events and cannot encode
 	// Unicode. It also treats literal %s as a space. Never send these strings
 	// to it, even as root: use the APK's granted accessibility service.
-	needsAccessibility := strings.Contains(params.Text, "%s")
-	for _, character := range params.Text {
-		if character < 0x20 || character > 0x7e {
-			needsAccessibility = true
-			break
-		}
-	}
-	if os.Geteuid() != 0 || needsAccessibility {
+	if (os.Geteuid() != 0 && os.Geteuid() != 2000) || requiresAccessibility(params.Text) {
 		if runtime.bridge == nil {
 			return nil, fmt.Errorf("Unicode or literal text input requires the Mira Android app bridge and accessibility permission")
 		}
@@ -149,32 +143,31 @@ func (runtime *capabilityRuntime) screenText(ctx context.Context, params screenP
 }
 
 func (runtime *capabilityRuntime) screenshot(ctx context.Context) (any, error) {
-	display, err := runtime.displayInfo(ctx)
+	// Foldables can emit a multiple-display warning on stderr even when
+	// screencap succeeds. Keep the PNG stream binary-clean and derive the
+	// dimensions from that frame, including rotations and display changes.
+	frame, err := exec.CommandContext(ctx, "screencap", "-p").Output()
 	if err != nil {
-		return nil, err
+		if exit, ok := err.(*exec.ExitError); ok && len(exit.Stderr) != 0 {
+			return nil, fmt.Errorf("screencap failed: %s", strings.TrimSpace(string(exit.Stderr)))
+		}
+		return nil, fmt.Errorf("screencap failed: %w", err)
 	}
-	command := exec.CommandContext(ctx, "screencap", "-p")
-	var output bytes.Buffer
-	command.Stdout = &output
-	command.Stderr = &output
-	if err := command.Run(); err != nil {
-		return nil, fmt.Errorf("screencap failed: %s", strings.TrimSpace(output.String()))
-	}
-	png := output.Bytes()
-	if len(png) > maxScreenshotBytes {
+	if len(frame) > maxScreenshotBytes {
 		return nil, fmt.Errorf("Android screenshot exceeds 10 MiB")
 	}
-	if len(png) < 8 || !bytes.Equal(png[:8], []byte{0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a}) {
+	size, err := png.DecodeConfig(bytes.NewReader(frame))
+	if err != nil {
 		return nil, fmt.Errorf("screencap did not return a PNG image")
 	}
 	return map[string]any{
 		"action":     "screenshot",
 		"mimeType":   "image/png",
 		"encoding":   "base64",
-		"content":    base64.StdEncoding.EncodeToString(png),
-		"bytes":      len(png),
-		"width":      display.Width,
-		"height":     display.Height,
+		"content":    base64.StdEncoding.EncodeToString(frame),
+		"bytes":      len(frame),
+		"width":      size.Width,
+		"height":     size.Height,
 		"capturedAt": time.Now().UTC().Format(time.RFC3339Nano),
 	}, nil
 }

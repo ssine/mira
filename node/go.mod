@@ -1,6 +1,6 @@
 module github.com/ssine/mira/node
 
-go 1.26.6
+go 1.27.0
 
 require (
 	github.com/Microsoft/go-winio v0.6.4
@@ -13,6 +13,7 @@ require (
 	github.com/jackc/pgx/v5 v5.7.6
 	github.com/klauspost/compress v1.20.5
 	github.com/pelletier/go-toml/v2 v2.2.4
+	github.com/pgaskin/go-adb v0.0.0-20261212231850-c045584c3d6d
 	github.com/robfig/cron/v3 v3.0.1
 	github.com/tailscale/wf v0.0.0-20261208041903-2a699f50a08e
 	golang.org/x/crypto v0.59.0
@@ -23,6 +24,7 @@ require (
 )
 
 require (
+	filippo.io/edwards25519 v1.2.0 // indirect
 	github.com/BurntSushi/toml v1.6.0 // indirect
 	github.com/dustin/go-humanize v1.1.0 // indirect
 	github.com/golang-jwt/jwt/v5 v5.3.1 // indirect

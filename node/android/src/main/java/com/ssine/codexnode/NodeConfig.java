@@ -78,7 +78,7 @@ final class NodeConfig {
         if (nodeKey.isEmpty() || nodeKey.length() > 200) {
             return "Node key must contain between 1 and 200 characters";
         }
-        if (!(requestedMode.equals("auto") || requestedMode.equals("root") || requestedMode.equals("app"))) {
+        if (!(requestedMode.equals("auto") || requestedMode.equals("root") || requestedMode.equals("app") || requestedMode.equals("shell"))) {
             return "Unknown privilege mode";
         }
         return null;

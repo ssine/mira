@@ -5,6 +5,8 @@ Mira 把 Windows、WSL、Linux、NAS 和 Android 组织成一个由用户批准�
 `home_nodes` dynamicTools 或 `mira` CLI 操作其他在线设备。PostgreSQL 保存全部 thread 元数据、
 顺序和热历史。可选的对象存储保存按哈希校验的[冷历史](docs/cold-history.md)和[媒体对象](docs/media-storage.md)。
 
+1.0.187 为 Android 11 及以上设备新增可选的 [ADB Shell 模式](node/android/README.md#adb-shell-on-android-11-and-later)。在手机上完成配对后，Mira 可以用 UID 2000 执行命令、操作文件和控制屏幕。Worker 就绪后可关闭无线调试。本版还修复了部分折叠屏设备的截图失败问题。升级 Android APK 即可使用，无数据库迁移。
+
 1.0.186 支持在对话菜单安排一次性或定期唤醒。升级 Server 后可在网页管理计划，升级执行节点后可使用 [conversation wake](docs/conversation-wakes.md)。
 
 1.0.185 在文件浏览器和文件工作区支持双击文件夹查看图片、视频缩略图。视频预览使用 MetroPlayer 的哔哩哔哩风格控件，支持倍速、进度条画面预览和全屏。升级 Server 后重新打开控制台即可使用，无数据库迁移。
@@ -342,13 +344,13 @@ Supervisor 和 Web 已合并进同一个原生 Mira 镜像，运行时不需要 
 Linux（也适用于 WSL，支持 amd64/arm64）：
 
 ```sh
-curl -fsSL https://raw.githubusercontent.com/ssine/mira/main/scripts/install.sh | sh -s -- --role node --server https://mira.example.com --version 1.0.186
+curl -fsSL https://raw.githubusercontent.com/ssine/mira/main/scripts/install.sh | sh -s -- --role node --server https://mira.example.com --version 1.0.187
 ```
 
 Windows x64（在管理员 PowerShell 中运行）：
 
 ```powershell
-powershell.exe -NoProfile -ExecutionPolicy Bypass -Command "& ([scriptblock]::Create((irm 'https://raw.githubusercontent.com/ssine/mira/main/scripts/install.ps1'))) -Role node -Server 'https://mira.example.com' -Version '1.0.186'"
+powershell.exe -NoProfile -ExecutionPolicy Bypass -Command "& ([scriptblock]::Create((irm 'https://raw.githubusercontent.com/ssine/mira/main/scripts/install.ps1'))) -Role node -Server 'https://mira.example.com' -Version '1.0.187'"
 ```
 
 命令会下载并校验指定 Release、安装并启动 Node，然后向 Server 提交注册申请。显式版本可以避免查询
@@ -638,10 +640,15 @@ PostgreSQL 历史保持不变。
 
 ## Android APK
 
-APK 内嵌相同 Go `mira` 程序并以 `node-worker` 启动，不依赖 ADB、Node.js 或 Termux。Java 负责 Activity、前台服务、
-Accessibility、MediaProjection、权限与子进程生命周期；Go 负责共同协议和数据面。root 只能由用户
-通过 KernelSU、Magisk 或 APatch 明确授权，APK 无法自行获得 root。非 root 模式遵循 Android
-权限限制。
+APK 内嵌相同 Go `mira` 程序并以 `node-worker` 启动。Java 负责 Activity、前台服务、Android 权限和子进程生命周期，Go 负责共同协议和数据面。默认的 Auto 模式依次尝试 root 和普通应用身份。root 必须由用户通过 KernelSU、Magisk 或 APatch 明确授权。
+
+Android 11 及以上可以在设备设置中选择 **ADB Shell (UID 2000)**，点 **Save and start**。
+用分屏打开系统的「无线调试 → 使用配对码配对设备」，在 Mira 点 **Pair this phone** 并输入弹窗中的端口和六位配对码。
+内置 Go 客户端会自动查找本机连接端口。若发现失败，点 **Enter connection port**，填写无线调试主页的端口。
+看到 **Ready** 后可关闭无线调试。重启手机或 Worker 退出后，需要再次开启无线调试，配对记录有效时无需重新配对。
+
+启用后，受信任的 Mira Node 可以使用该手机的 Shell 权限。点 **Stop** 可结束会话。
+SSH、SCP 和 SFTP 仍使用应用身份，中文等文本输入仍需要无障碍授权。详见 [Android 使用说明](node/android/README.md)。
 
 ```bash
 cd node/android

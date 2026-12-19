@@ -21,7 +21,10 @@ type androidBridge struct {
 func newAndroidBridge(url string, token string) *androidBridge {
 	return &androidBridge{
 		url: url, token: token,
-		client: &http.Client{Timeout: 30 * time.Second},
+		client: &http.Client{
+			Timeout:       30 * time.Second,
+			CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
+		},
 	}
 }
 

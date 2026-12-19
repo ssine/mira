@@ -25,7 +25,7 @@
   },
   {
     "name": "file",
-    "description": "List, inspect, read, write, create, move, or remove files inside a node's configured roots. Windows Nodes default to the active interactive user; use executionContext=system only for operations that require the LocalSystem service identity.",
+    "description": "List, inspect, read, write, create, move, or remove files inside a node's configured roots. Android uses the mode selected on the device, including optional ADB Shell (UID 2000). Windows Nodes default to the active interactive user. Use executionContext=system only for operations that require the LocalSystem service identity.",
     "inputSchema": {
       "type": "object",
       "properties": {
@@ -132,7 +132,7 @@
   },
   {
     "name": "process",
-    "description": "Count or list system and managed processes, start a process, poll bounded output, or signal it. Windows process starts default to the active interactive user; use executionContext=system only for operations that require the LocalSystem service identity.",
+    "description": "Count or list system and managed processes, start a process, poll bounded output, or signal it. Android uses the mode selected on the device, including optional ADB Shell (UID 2000). Windows process starts default to the active interactive user. Use executionContext=system only for operations that require the LocalSystem service identity.",
     "inputSchema": {
       "type": "object",
       "properties": {
@@ -339,7 +339,7 @@
           "type": "string",
           "minLength": 1,
           "maxLength": 4096,
-          "description": "Up to 4096 UTF-8 bytes. Unicode and app-mode text set the focused editable field's whole value through Mira's granted Android accessibility service; printable ASCII in root mode uses key input at the cursor."
+          "description": "Up to 4096 UTF-8 bytes. App mode, Unicode, control characters and literal %s set the focused editable field's whole value through Mira's granted Android accessibility service. Other printable ASCII in root or ADB Shell mode uses key input at the cursor."
         }
       },
       "required": [

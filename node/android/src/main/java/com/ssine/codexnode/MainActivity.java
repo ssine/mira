@@ -18,6 +18,7 @@ import android.os.Looper;
 import android.provider.Settings;
 import android.text.InputType;
 import android.view.View;
+import android.widget.AdapterView;
 import android.widget.ArrayAdapter;
 import android.widget.Button;
 import android.widget.CheckBox;
@@ -102,7 +103,7 @@ public final class MainActivity extends Activity {
 
         label(content, "Privilege mode");
         modeInput = new Spinner(this);
-        String[] modes = new String[] {"Auto (root, then app)", "Root only", "App only"};
+        String[] modes = new String[] {"Auto (root, then app)", "Root only", "App only", "ADB Shell (UID 2000)"};
         modeInput.setAdapter(new ArrayAdapter<>(this, android.R.layout.simple_spinner_dropdown_item, modes));
         content.addView(modeInput);
 
@@ -117,6 +118,25 @@ public final class MainActivity extends Activity {
 
         button(content, "Save and start", view -> saveAndStart());
         button(content, "Stop", view -> MiraNodeService.stop(this));
+        LinearLayout shellControls = new LinearLayout(this);
+        shellControls.setOrientation(LinearLayout.VERTICAL);
+        content.addView(shellControls);
+        label(shellControls, "Android 11+ · Save and start, then pair in split screen with Developer options → Wireless debugging. Trusted Mira Nodes can run commands, access files and control the screen as shell. Turning off debugging leaves the worker running. Stop Mira to end it. SSH stays in app mode.");
+        button(shellControls, "Open developer options", view -> {
+            try { startActivity(new Intent(Settings.ACTION_APPLICATION_DEVELOPMENT_SETTINGS)); }
+            catch (RuntimeException error) {
+                Toast.makeText(this, "Enable Developer options in Android settings", Toast.LENGTH_LONG).show();
+            }
+        });
+        button(shellControls, "Pair this phone", view -> configureShell(true));
+        button(shellControls, "Enter connection port", view -> configureShell(false));
+        shellControls.setVisibility(View.GONE);
+        modeInput.setOnItemSelectedListener(new AdapterView.OnItemSelectedListener() {
+            @Override public void onItemSelected(AdapterView<?> parent, View view, int position, long id) {
+                shellControls.setVisibility(position == 3 ? View.VISIBLE : View.GONE);
+            }
+            @Override public void onNothingSelected(AdapterView<?> parent) {}
+        });
         button(content, "Reset identity and enroll again", view -> resetIdentity());
         button(content, "Request / verify root", view -> MiraNodeService.requestRootProbe(this));
         button(content, "Enable non-root UI control", view ->
@@ -184,14 +204,20 @@ public final class MainActivity extends Activity {
         NodeConfig value = NodeConfig.load(this);
         serverInput.setText(value.serverUrl);
         nodeInput.setText(value.nodeKey);
-        modeInput.setSelection(value.requestedMode.equals("root") ? 1 : value.requestedMode.equals("app") ? 2 : 0);
+        modeInput.setSelection(value.requestedMode.equals("root") ? 1 : value.requestedMode.equals("app") ? 2 : value.requestedMode.equals("shell") ? 3 : 0);
         autoStartInput.setChecked(value.autoStart);
         updateStatus();
     }
 
     private void saveAndStart() {
         String mode = modeInput.getSelectedItemPosition() == 1 ? "root"
-                : modeInput.getSelectedItemPosition() == 2 ? "app" : "auto";
+                : modeInput.getSelectedItemPosition() == 2 ? "app"
+                : modeInput.getSelectedItemPosition() == 3 ? "shell" : "auto";
+        if ("shell".equals(mode) && Build.VERSION.SDK_INT < 30) {
+            Toast.makeText(this, "Wireless debugging requires Android 11 or later", Toast.LENGTH_LONG).show();
+            return;
+        }
+        NodeConfig before = NodeConfig.load(this);
         NodeConfig value = NodeConfig.save(this, serverInput.getText().toString(),
                 nodeInput.getText().toString(), mode,
                 autoStartInput.isChecked());
@@ -200,11 +226,63 @@ public final class MainActivity extends Activity {
             Toast.makeText(this, error, Toast.LENGTH_LONG).show();
             return;
         }
+        WirelessShell activeShell = MiraNodeService.shell();
+        if (mode.equals("shell") && mode.equals(before.requestedMode)
+                && value.nodeKey.equals(before.nodeKey) && value.serverUrl.equals(before.serverUrl)
+                && activeShell != null && activeShell.ready()) {
+            // Re-saving unchanged settings must not tear down a detached worker.
+            return;
+        }
         MiraNodeService.start(this);
     }
 
+    private void configureShell(boolean pair) {
+        WirelessShell shell = MiraNodeService.shell();
+        if (shell == null || shell.ready()) {
+            Toast.makeText(this, shell == null ? "Select ADB Shell and Save and start first"
+                    : "The shell worker is already running", Toast.LENGTH_LONG).show();
+            return;
+        }
+        LinearLayout fields = new LinearLayout(this);
+        fields.setOrientation(LinearLayout.VERTICAL);
+        fields.setPadding(dp(22), dp(8), dp(22), 0);
+        EditText port = input(fields, pair ? "Port in the pairing code dialog"
+                : "Port beside IP address on the Wireless debugging page", InputType.TYPE_CLASS_NUMBER);
+        EditText pin = pair ? input(fields, "Six-digit Wi-Fi pairing code",
+                InputType.TYPE_CLASS_NUMBER | InputType.TYPE_NUMBER_VARIATION_PASSWORD) : null;
+        if (pin != null) {
+            pin.setSaveEnabled(false);
+            pin.setImportantForAutofill(View.IMPORTANT_FOR_AUTOFILL_NO);
+        }
+        AlertDialog dialog = new AlertDialog.Builder(this)
+                .setTitle(pair ? "Pair with this phone" : "Connect to this phone")
+                .setView(fields).setNegativeButton("Cancel", null)
+                .setPositiveButton(pair ? "Pair" : "Connect", null).create();
+        dialog.setOnShowListener(ignored -> dialog.getButton(AlertDialog.BUTTON_POSITIVE)
+                .setOnClickListener(view -> {
+                    int number;
+                    try { number = Integer.parseInt(port.getText().toString()); }
+                    catch (NumberFormatException error) { number = 0; }
+                    if (number < 1024 || number > 65535) {
+                        port.setError("Use a port between 1024 and 65535");
+                        return;
+                    }
+                    String code = pin == null ? null : pin.getText().toString();
+                    if (pin != null && !code.matches("[0-9]{6}")) {
+                        pin.setError("Enter all six digits");
+                        return;
+                    }
+                    if (!shell.submit(pair ? 0 : number, pair ? number : 0, code)) {
+                        Toast.makeText(this, "Check the current shell status", Toast.LENGTH_SHORT).show();
+                    }
+                    dialog.dismiss();
+                }));
+        dialog.setOnDismissListener(ignored -> { if (pin != null) pin.setText(""); });
+        dialog.show();
+    }
+
     private void requestScreenCapture() {
-        MiraNodeService.start(this);
+        if (!MiraNodeService.isRunning()) MiraNodeService.start(this);
         MediaProjectionManager manager = (MediaProjectionManager) getSystemService(MEDIA_PROJECTION_SERVICE);
         startActivityForResult(manager.createScreenCaptureIntent(), REQUEST_CAPTURE);
     }
@@ -248,6 +326,14 @@ public final class MainActivity extends Activity {
         SharedPreferences prefs = getSharedPreferences(NodeConfig.PREFS, MODE_PRIVATE);
         String status = prefs.getString(NodeConfig.KEY_STATUS, "Stopped");
         String mode = prefs.getString(NodeConfig.KEY_EFFECTIVE_MODE, "none");
+        if (mode.equals("shell")) {
+            WirelessShell shell = MiraNodeService.shell();
+            statusView.setText("Status: " + status + "\nADB Shell: "
+                    + (shell == null ? "Starting…" : shell.description())
+                    + "\nUnicode text via accessibility: "
+                    + (MiraAccessibilityService.isConnected() ? "ready" : "not connected"));
+            return;
+        }
         if (mode.equals("root")) {
             statusView.setText("Status: " + status + "\nEffective mode: root"
                     + "\nScreen / input: authorized root"

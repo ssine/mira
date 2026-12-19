@@ -1,5 +1,33 @@
 # Android APK acceptance
 
+## ADB Shell device checks (Android 11+)
+
+During development of 1.0.187 the isolated debug APK was exercised on an Android 17
+ARM64 foldable. The app-UID Node launched a UID 2000 worker. After an in-place test APK
+update the same enrollment and pairing worked again. Switching Wireless debugging off
+kept the worker PID unchanged. Managed commands, file metadata, hierarchy and a PNG with
+valid chunk CRCs worked through Mira without an accessibility grant. USB debugging was
+still enabled. This check did not cover reboot, prolonged idle or other vendors.
+
+### Repeatable test plan
+
+Use a test Node with explicit device-owner approval. Follow the [pairing guide](../node/android/README.md#adb-shell-on-android-11-and-later).
+For the isolated debug APK pass `appId: "com.ssine.mira.opensshpoc"`. Keep the Mira settings
+screen and mode selector visible, with accessibility and screen sharing disabled.
+
+1. Run `verifyAndroidDomainNode` in `android_domain_e2e.mjs` with `mode: "shell", screen: true`.
+   Confirm the Node has the app UID, files report shell ownership, and `id` prints UID 2000.
+2. Start a managed sleep, note its process ID, then turn off Wireless debugging after Ready.
+   Check the same process can be polled and stopped. Repeat the full suite. Change Wi-Fi,
+   wait for the Node to reconnect and check a second running job survives.
+3. Stop Mira. Restart it with Wireless debugging off. Expect explicit shell unavailability
+   for files, processes and screenshots. Check that the prior job and worker have exited.
+4. Re-enable debugging and test automatic recovery with the saved key, then the manual port
+   path. Repeat with a revoked pairing and confirm that a fresh pairing is needed.
+   Verify a Server revocation ends the worker. Do not log pairing codes or device identifiers.
+5. Verify a switch back to App only retains enrollment and the original app permission rules.
+   Record OS and OEM behavior separately, including any cleanup on debugging shutdown.
+
 ## Mira 0.9.4 — physical Android 15 / arm64 device
 
 Tested on a OnePlus Ace 2 Pro with an existing KernelSU installation. Only Mira received root

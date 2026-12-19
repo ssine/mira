@@ -329,6 +329,14 @@ func (client *controlClient) ensureCredential(ctx context.Context, body map[stri
 	}
 }
 
+// Losing the network leaves a running local worker alone. Explicit denial
+// of the Node's credentials ends its shell session.
+func (client *controlClient) stopDeniedShell(err error) {
+	if e, ok := err.(*controlHTTPError); ok && (e.status == http.StatusUnauthorized || e.status == http.StatusForbidden) && client.runtime.shell != nil {
+		client.runtime.shell.Stop()
+	}
+}
+
 func (client *controlClient) register(ctx context.Context) error {
 	if err := client.appServer.discover(ctx); err != nil {
 		Log("Codex discovery failed", map[string]any{"error": err.Error()})
@@ -342,6 +350,7 @@ func (client *controlClient) register(ctx context.Context) error {
 	client.appServer.setNodeCredential(client.token)
 	var response registrationResponse
 	if err := client.postJSON(ctx, "/v1/nodes/register", body, &response); err != nil {
+		client.stopDeniedShell(err)
 		if httpError, ok := err.(*controlHTTPError); ok && httpError.status == http.StatusForbidden && client.state != nil {
 			client.closeTunnels()
 			client.closeAccountRuntimes()
@@ -403,6 +412,7 @@ func (client *controlClient) heartbeat(ctx context.Context) error {
 	}
 	var response heartbeatResponse
 	if err := client.postJSON(ctx, "/v1/nodes/"+client.nodeID+"/heartbeat", body, &response); err != nil {
+		client.stopDeniedShell(err)
 		return err
 	}
 	client.desired = response.DesiredAppServer

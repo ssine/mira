@@ -34,6 +34,13 @@
         <activity android:name=".MainActivity" android:exported="false" />
         <activity android:name=".FilePreviewActivity" android:exported="false" />
 
+        <!-- This endpoint only accepts one-way launch digests from Binder UID 2000. -->
+        <provider
+            android:name=".ShellProofProvider"
+            android:authorities="${applicationId}.shellproof"
+            android:exported="true"
+            android:permission="android.permission.DUMP" />
+
         <service
             android:name=".MiraNodeService"
             android:exported="false"

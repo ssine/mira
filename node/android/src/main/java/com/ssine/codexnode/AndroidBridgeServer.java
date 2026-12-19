@@ -98,7 +98,7 @@ final class AndroidBridgeServer {
             }
             if (requestParts.length < 2 || !requestParts[0].equals("POST")
                     || (!requestParts[1].equals("/v1/screen") && !requestParts[1].equals("/v1/notification")
-                        && !requestParts[1].equals("/v1/status"))) {
+                        && !requestParts[1].equals("/v1/shell") && !requestParts[1].equals("/v1/status"))) {
                 respond(output, 404, error("not_found"));
                 return;
             }
@@ -115,7 +115,11 @@ final class AndroidBridgeServer {
             try {
                 JSONObject params = new JSONObject(new String(body, StandardCharsets.UTF_8));
                 JSONObject result;
-                if (requestParts[1].equals("/v1/notification")) {
+                if (requestParts[1].equals("/v1/shell")) {
+                    WirelessShell shell = MiraNodeService.shell();
+                    if (shell == null) throw new PermissionException("shell_mode_required");
+                    result = shell.exchange(params);
+                } else if (requestParts[1].equals("/v1/notification")) {
                     result = CompletionNotifications.deliver(context, params);
                 } else if (requestParts[1].equals("/v1/status")) {
                     result = AndroidStatusReader.read(context);

@@ -4,7 +4,9 @@ import { isIP } from "node:net";
 
 // request(path, body?) is an authenticated administrator or trusted Node client.
 // Keep credentials out of this test and run against an explicitly approved device.
-export async function verifyAndroidDomainNode({ request, serverUrl, nodeKey, expectedVersion, mode = "root", screen = true }) {
+export async function verifyAndroidDomainNode({ request, serverUrl, nodeKey, expectedVersion, mode = "root", screen = true, appId = "com.ssine.codexnode" }) {
+  assert.ok(["root", "app", "shell"].includes(mode));
+  assert.ok(["com.ssine.codexnode", "com.ssine.mira.opensshpoc"].includes(appId));
   const url = new URL(serverUrl);
   assert.equal(url.protocol, "https:", "acceptance requires HTTPS");
   assert.equal(isIP(url.hostname), 0, "use a domain to exercise Android system DNS");
@@ -25,7 +27,15 @@ export async function verifyAndroidDomainNode({ request, serverUrl, nodeKey, exp
   assert.ok(processes.processCount > 0);
   const roots = await invoke("file", { action: "roots" });
   assert.ok(roots.roots.some(root => root.configured === "/"));
-  const base = mode === "root" ? "/data/local/tmp" : "/data/user/0/com.ssine.codexnode/no_backup";
+  if (mode === "shell") {
+    assert.equal(status.native.privilegeMode, "shell");
+    assert.ok(status.native.uid >= 10000, "Node must keep its app UID");
+    assert.equal(status.androidShell.state, "ready");
+    assert.equal(status.androidShell.targetUid, 2000);
+    assert.equal(roots.executionContext, "shell");
+    assert.equal(roots.osIdentity, "uid:2000");
+  }
+  const base = mode === "app" ? `/data/user/0/${appId}/no_backup` : "/data/local/tmp";
   const directory = `${base}/mira-apk-e2e-${randomUUID()}`;
   const file = `${directory}/中文.txt`;
   let created = false;
@@ -50,6 +60,11 @@ export async function verifyAndroidDomainNode({ request, serverUrl, nodeKey, exp
     assert.equal(completed.exitCode, 0);
     const identity = completed.output.chunks.map(chunk => chunk.text).join("");
     assert.equal(identity.includes("uid=0(root)"), mode === "root");
+    if (mode === "shell") {
+      assert.match(identity, /\buid=2000\(shell\)/);
+      assert.equal(completed.executionContext, "shell");
+      assert.equal(completed.osIdentity, "uid:2000");
+    }
     terminalProcess = await invoke("process", { action: "start", command: "/system/bin/sleep", args: ["30"], cwd: directory });
     await invoke("process", { action: "signal", processId: terminalProcess.processId, signal: "SIGTERM" });
     terminalProcess = null;
@@ -61,7 +76,7 @@ export async function verifyAndroidDomainNode({ request, serverUrl, nodeKey, exp
       assert.equal(png.subarray(0, 8).toString("hex"), "89504e470d0a1a0a");
       screenshotBytes = png.length;
       const hierarchy = await invoke("screen", { action: "hierarchy" });
-      assert.ok(hierarchy.content.includes("com.ssine.codexnode"), "leave Mira foreground for safe UI acceptance");
+      assert.ok(hierarchy.content.includes(appId), "leave Mira foreground for safe UI acceptance");
       const tag = [...hierarchy.content.matchAll(/<node\b((?:"[^"]*"|[^">])*)>/g)]
         .find(match => /class="android.widget.Spinner"/.test(match[1]));
       const bounds = tag?.[1].match(/bounds="\[(\d+),(\d+)\]\[(\d+),(\d+)\]"/);
@@ -71,12 +86,13 @@ export async function verifyAndroidDomainNode({ request, serverUrl, nodeKey, exp
       try {
         const menu = await invoke("screen", { action: "hierarchy" });
         assert.ok(menu.content.includes("Root only") && menu.content.includes("App only"), "tap must open the actual selector");
+        if (mode === "shell") assert.ok(menu.content.includes("ADB Shell (UID 2000)"));
         screenTap = true;
       } finally { await invoke("screen", { action: "key", keyCode: "KEYCODE_BACK" }); }
     }
     return { ok: true, version: node.nodeVersion, mode, domainEnrollment: true, reverseWSS: true,
       files: true, managedProcess: true, processCount: processes.processCount,
-      memoryBytes: status.memory.totalBytes, screenshotBytes, screenTap, adbRequired: false };
+      memoryBytes: status.memory.totalBytes, screenshotBytes, screenTap, adbRequired: false, adbBootstrap: mode === "shell" };
   } finally {
     if (terminalProcess) await invoke("process", { action: "signal", processId: terminalProcess.processId, signal: "SIGTERM" }).catch(()=>{});
     if (created) await invoke("file", { action: "remove", path: directory, recursive: true });

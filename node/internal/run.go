@@ -74,6 +74,9 @@ func runConfigured(ctx context.Context, configuration config, status *desktopSta
 			}
 			continue
 		}
+		if capabilities.shell != nil {
+			capabilities.shell.Start(ctx)
+		}
 		if err := client.heartbeat(ctx); err != nil {
 			Log("initial heartbeat failed", map[string]any{"error": err.Error()})
 		}

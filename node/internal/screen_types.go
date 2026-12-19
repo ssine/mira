@@ -3,6 +3,7 @@ package node
 import (
 	"regexp"
 	"strconv"
+	"strings"
 )
 
 var (
@@ -41,4 +42,16 @@ func parseDisplaySize(output string) (int, int) {
 	width, _ := strconv.Atoi(match[1])
 	height, _ := strconv.Atoi(match[2])
 	return width, height
+}
+
+func requiresAccessibility(text string) bool {
+	if strings.Contains(text, "%s") {
+		return true
+	}
+	for _, c := range text {
+		if c < 0x20 || c > 0x7e {
+			return true
+		}
+	}
+	return false
 }

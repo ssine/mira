@@ -210,8 +210,8 @@ func loadConfigArgs(args []string) (config, error) {
 	if privilegeMode == "" {
 		privilegeMode = "auto"
 	}
-	if privilegeMode != "auto" && privilegeMode != "root" && privilegeMode != "app" {
-		return config{}, fmt.Errorf("privilegeMode must be auto, root, or app")
+	if privilegeMode != "auto" && privilegeMode != "root" && privilegeMode != "app" && !(runtime.GOOS == "android" && privilegeMode == "shell") {
+		return config{}, fmt.Errorf("privilegeMode must be auto, root, app or Android shell")
 	}
 	bridgeURL := strings.TrimRight(stored.BridgeURL, "/")
 	if value := firstEnv("MIRA_NODE_ANDROID_BRIDGE_URL", "ANDROID_NATIVE_BRIDGE_URL"); value != "" {

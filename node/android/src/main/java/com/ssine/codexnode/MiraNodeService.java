@@ -32,6 +32,15 @@ public final class MiraNodeService extends Service {
     private static final String CHANNEL = "mira_node";
     private static final int NOTIFICATION_ID = 7101;
     private static volatile boolean running;
+    private static volatile WirelessShell wirelessShell;
+
+    static WirelessShell shell() { return wirelessShell; }
+
+    private void clearShell() {
+        WirelessShell old = wirelessShell;
+        wirelessShell = null;
+        if (old != null) old.close();
+    }
 
     private final ExecutorService workers = Executors.newCachedThreadPool();
     private final AtomicInteger generation = new AtomicInteger();
@@ -182,7 +191,10 @@ public final class MiraNodeService extends Service {
                 if (!desired || currentGeneration != generation.get()) {
                     return;
                 }
+                clearShell();
+                WirelessShell next = "shell".equals(effectiveMode) ? new WirelessShell(this) : null;
                 process = builder.start();
+                wirelessShell = next;
                 nodeProcess = process;
             }
             publishStatus(this, "Running and connecting to " + config.serverUrl, effectiveMode);
@@ -206,6 +218,7 @@ public final class MiraNodeService extends Service {
             int exitCode = process.waitFor();
             synchronized (nodeLifecycleLock) {
                 if (nodeProcess == process) {
+                    clearShell();
                     nodeProcess = null;
                 }
             }
@@ -228,6 +241,7 @@ public final class MiraNodeService extends Service {
     }
 
     private String determineMode(String requestedMode) throws Exception {
+        if (requestedMode.equals("shell")) return "shell";
         if (requestedMode.equals("app")) {
             return "app";
         }
@@ -278,6 +292,7 @@ public final class MiraNodeService extends Service {
     private void stopNodeProcess() {
         Process process;
         synchronized (nodeLifecycleLock) {
+            clearShell();
             process = nodeProcess;
             nodeProcess = null;
         }

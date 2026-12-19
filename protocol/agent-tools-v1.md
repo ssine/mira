@@ -89,6 +89,24 @@ Transfer timeouts apply per request, and caller cancellation stops subsequent
 chunks. Managed-runtime instructions direct Agents to these adapters for large
 files instead of exposing chunk management to the user.
 
+## Android ADB Shell mode
+
+Only local app settings select `privilegeMode: "shell"`. This adds no caller-selectable
+execution context or ADB endpoint. The Android Node reports its own app UID in `native.uid`,
+the worker's target UID in `androidShell.targetUid` and availability in `androidShell.state`.
+The capability advertisement includes `screenBackend: "adb-shell"` and `androidShellState`.
+
+When ready, the worker handles `file`, preview streams, managed `process` and system
+`screen` operations. File and managed process execution metadata report
+`executionContext: "shell"` and `osIdentity: "uid:2000"`. The same roots, limits and
+validation apply. Unicode, control characters and literal `%s` text continue through
+the app's granted accessibility service. SSH, SCP and SFTP retain the app UID.
+
+Wireless debugging is used for local startup. The Node and worker share one authenticated
+loopback connection across Server reconnects. Worker loss invalidates managed process IDs.
+Calls requiring the worker fail while unavailable. Never retry an interrupted operation
+automatically or silently substitute an app-UID process. See the [Android guide](../node/android/README.md#adb-shell-on-android-11-and-later).
+
 ## Windows execution context
 
 For `file` and managed `process/start`, a LocalSystem Node defaults to the

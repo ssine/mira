@@ -177,6 +177,9 @@ func (runtime *capabilityRuntime) serveFileContent(ctx context.Context, w http.R
 	if p.Method != "GET" && p.Method != "HEAD" {
 		return fmt.Errorf("read-only method required")
 	}
+	if runtime.shell != nil {
+		return runtime.shellContent(ctx, w, p)
+	}
 	target, err := runtime.authorize(p.Path, true)
 	if err != nil {
 		return err

@@ -21,7 +21,7 @@ executable. The application packages it as a native asset and starts it as a chi
 separation is intentional: the same executable can run under the application UID or under a root
 UID granted by KernelSU, Magisk or APatch.
 
-In non-root mode, Android framework operations flow through a token-protected loopback bridge:
+In **App only** mode, Android framework operations flow through a token-protected loopback bridge:
 
 ```text
 Mira Control Server
@@ -39,13 +39,13 @@ Java app layer
 ```
 
 In root mode, the Java service launches the same Go executable through `su`. File, process and
-system screen operations then execute directly under the granted root identity. Both modes retain
+system screen operations then execute directly under the granted root identity. All modes retain
 the token-protected app bridge for Android APIs and Unicode text input.
 
 `screen text` sets the focused editable field through accessibility in app mode and for
-Unicode, control characters or literal `%s` in root mode. Enable Mira's **non-root UI control**
-accessibility service for those text requests, including when running as root. This sets the
-field's whole value; printable ASCII in root mode uses system key input at the current cursor.
+Unicode, control characters or literal `%s` in root and ADB Shell modes. Enable Mira's **non-root UI control**
+accessibility service for those text requests. This sets the field's whole value.
+Printable ASCII in root and ADB Shell modes uses system key input at the current cursor.
 Missing grants, a missing focused editable field and rejected text actions return an error.
 Mira cannot repair Android's `/system/bin/input text` implementation when invoked as a raw process.
 
@@ -54,8 +54,8 @@ the granted accessibility service. Unavailable fields are omitted and reported u
 `telemetryErrors`. Storage telemetry reports the volume containing app data rather than the
 read-only `/` system image. These telemetry paths do not require root.
 
-The file browser starts at `/` in both modes. Android's application UID still receives permission
-errors outside files made visible by Android grants; root mode can traverse the complete filesystem.
+The file browser starts at `/` in every mode. Each identity is subject to Android permissions
+and SELinux. Shell generally cannot access app-private files, including Mira's own data.
 
 The APK does not need a shared Server token. Before its first request the embedded Node creates and
 persists its own credential, submits only the credential hash with an enrollment request, and
@@ -64,8 +64,47 @@ request, the same credential becomes usable and the returned Node ID is atomical
 identity in the application's no-backup directory. `Reset identity and enroll again` deletes it;
 the Server-side Node record remains revoked or historical until the administrator manages it.
 
+## ADB Shell on Android 11 and later
+
+This optional mode grants every trusted Mira Node the ability to use this phone's shell
+privileges. Select it only on a trusted installation. **Auto** continues to try root then app.
+Mira includes a Go ADB client. Pairing needs no computer, Shizuku or separate ADB app.
+The isolated debug APK and the signed release have separate app data. Pair the release
+once even if you already paired the debug package. Updates of the same app retain its key.
+
+1. Select **ADB Shell (UID 2000)** and tap **Save and start**. Complete normal Mira enrollment
+   if required. The Mira Server verification code is separate from the Android pairing code.
+2. On a trusted Wi-Fi network, open Android **Developer options → Wireless debugging**.
+   Enable it and choose **Pair device with pairing code**. Keep the dialog visible in split screen.
+3. In Mira tap **Pair this phone**. Enter the port in that dialog and its six-digit code.
+   Mira keeps the code in memory for one pairing attempt. The reusable key stays in app-private
+   no-backup storage. Android lists the paired client as `Mira@Android`.
+4. Mira discovers the local connection port with Android NSD. If discovery fails, tap
+   **Enter connection port** and use the port next to the IP address on the main Wireless
+   debugging page. It differs from the pairing port and can change on each activation.
+5. Wait for **Ready · UID 2000**. You can now switch off Wireless debugging. The worker
+   stays connected to the app over loopback. **Stop** in Mira or saving a different mode
+   ends the worker. To remove future access, also forget the paired client in Android settings.
+
+Wireless debugging starts a second copy of the APK's native executable as Android shell.
+The app-UID Go Node owns the Server connection and credentials. It checks a one-time launch
+proof via a Binder call from UID 2000 before using the local worker connection. ADB carries
+no file operations, managed jobs or screen traffic after launch. SSH, SCP and SFTP retain
+the Node's app identity. System screenshots, hierarchy and gestures in shell mode do not
+need a MediaProjection session or Mira accessibility grant. Android can still restrict
+secure windows, input or UI automation on a particular device.
+
+Switching networks can interrupt the Server connection. A surviving worker keeps its jobs
+through reconnects. A reboot, app restart, OS cleanup or some vendor debugging policies can
+end the worker. Re-enable Wireless debugging to start another one. Pair again only if the
+key was forgotten or expired. Mira never changes Android's debugging setting itself.
+While the worker is unavailable, shell operations fail without replay or an automatic
+change to app privileges. **App only** remains available as an explicit choice.
+
+## Build and operation
+
 Build from this directory with Android SDK 35, the NDK version pinned in `NDK_VERSION`,
-JDK 17+, Gradle 8.13+, Node.js 22 and Go 1.26.6+:
+JDK 17+, Gradle 8.13+, Node.js 22 and Go 1.27+:
 
 ```bash
 sdkmanager "ndk;$(cat NDK_VERSION)"
@@ -111,7 +150,7 @@ an explicit **Stop** remains stopped. The UI must not display a persisted "Conne
 the service no longer exists. **Android app settings** opens the platform configuration page.
 This is not a promise that every OEM will keep an app alive indefinitely.
 
-On Android 11+, non-root screen capture prefers the enabled Mira accessibility
+On Android 11+, app-mode screen capture prefers the enabled Mira accessibility
 service's on-demand screenshot API. Enable **non-root UI control** once; no
 screen-sharing grant or continuous recording session is needed for this path.
 After upgrading, Android may require toggling the accessibility service off/on

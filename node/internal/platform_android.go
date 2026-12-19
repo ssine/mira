@@ -4,6 +4,7 @@ package node
 
 import (
 	"context"
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -110,7 +111,7 @@ func (runtimeValue *capabilityRuntime) machineStatus(ctx context.Context) (map[s
 		"networks": strings.TrimSpace(networks), "allowedRoots": runtimeValue.roots,
 		"rootEnabled": os.Geteuid() == 0, "processCount": processCount, "managedProcesses": managedProcessCount, "processLimit": maxProcessCount,
 	}
-	// Use the APK's app-accessible APIs in both modes. An unprivileged Node
+	// Use the APK's app-accessible APIs in every mode. An unprivileged Node
 	// must not probe inaccessible battery/window Binder services, even when
 	// dumpsys exits successfully with an error message in stdout.
 	if runtimeValue.bridge != nil {
@@ -162,6 +163,31 @@ func (runtimeValue *capabilityRuntime) machineStatus(ctx context.Context) (map[s
 		}
 		status["disk"] = diskStatus([]string{storage})
 	}
+	if s := runtimeValue.shell; s != nil {
+		state := s.State()
+		status["androidShell"] = map[string]any{"state": state, "targetUid": 2000}
+		if state == "ready" {
+			// Counts must describe the worker's process table and jobs.
+			countCtx, cancel := context.WithTimeout(ctx, time.Second)
+			raw, err := runtimeValue.shellCall(countCtx, "process", json.RawMessage(`{"action":"count"}`))
+			cancel()
+			var counts struct{ ProcessCount, ManagedRetained int }
+			if err == nil && json.Unmarshal(raw, &counts) == nil {
+				status["processCount"] = counts.ProcessCount
+				status["managedProcesses"] = counts.ManagedRetained
+			} else {
+				delete(status, "processCount")
+				delete(status, "managedProcesses")
+			}
+		}
+		if permissions, ok := status["androidPermissions"].(map[string]any); ok {
+			if state == "ready" {
+				permissions["screenCapture"] = "ready"
+			} else {
+				permissions["screenCapture"] = "shell_unavailable"
+			}
+		}
+	}
 	return status, nil
 }
 
@@ -173,7 +199,7 @@ func commandOutputLimitedStatus(ctx context.Context, name string, args ...string
 func (runtimeValue *capabilityRuntime) advertisedCapabilities(context.Context) map[string]any {
 	rootEnabled := os.Geteuid() == 0
 	bridgeEnabled := runtimeValue.bridge != nil
-	return map[string]any{
+	result := map[string]any{
 		"appServer": false, "shell": false, "files": true, "processes": true, "pty": false,
 		"filePreviewV1":    true,
 		"fileProbeV1":      true,
@@ -187,6 +213,12 @@ func (runtimeValue *capabilityRuntime) advertisedCapabilities(context.Context) m
 		"screenBackend":   map[bool]string{true: "android-api", false: "system"}[bridgeEnabled && !rootEnabled],
 		"permissionModel": map[bool]string{true: "android-user-grants", false: "root-provider"}[!rootEnabled],
 	}
+	if s := runtimeValue.shell; s != nil {
+		result["screenBackend"] = "adb-shell"
+		result["permissionModel"] = "wireless-debugging"
+		result["androidShellState"] = s.State()
+	}
+	return result
 }
 
 func systemProcessList(ctx context.Context) (any, error) {
