@@ -1,0 +1,15 @@
+<resources>
+    <style name="DeviceSettingsTheme" parent="android:style/Theme.Material.NoActionBar">
+        <item name="android:colorAccent">@color/device_accent</item>
+        <item name="android:windowBackground">@color/device_background</item>
+        <item name="android:navigationBarColor">@color/device_background</item>
+        <item name="android:statusBarColor">@color/device_background</item>
+    </style>
+    <color name="device_background">#171526</color>
+    <color name="device_surface">#28253E</color>
+    <color name="device_accent">#C0B2FF</color>
+    <color name="device_muted">#BCB8D1</color>
+    <color name="device_success">#62E1C6</color>
+    <color name="device_warning">#FFBC82</color>
+    <color name="device_danger">#FF92A8</color>
+</resources>

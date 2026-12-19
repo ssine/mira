@@ -28,6 +28,7 @@ android {
         manifestPlaceholders = [miraAppLabel: testApplicationId != null ? "Mira OpenSSH Test" : "@string/app_name"]
     }
     buildFeatures { buildConfig true }
+    testOptions { unitTests.includeAndroidResources = true }
 
     signingConfigs {
         if (System.getenv("MIRA_ANDROID_KEYSTORE")) {
@@ -87,4 +88,8 @@ tasks.named("preBuild").configure {
 }
 
 // Origin-scoped main-frame messages avoid exposing a JavascriptInterface to frames.
-dependencies { implementation "androidx.webkit:webkit:1.12.1" }
+dependencies {
+    implementation "androidx.webkit:webkit:1.12.1"
+    testImplementation "junit:junit:4.13.2"
+    testImplementation "org.robolectric:robolectric:4.14.1"
+}

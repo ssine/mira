@@ -31,7 +31,7 @@
             </intent-filter>
         </activity>
 
-        <activity android:name=".MainActivity" android:exported="false" />
+        <activity android:name=".MainActivity" android:exported="false" android:theme="@style/DeviceSettingsTheme" />
         <activity android:name=".FilePreviewActivity" android:exported="false" />
 
         <!-- This endpoint only accepts one-way launch digests from Binder UID 2000. -->

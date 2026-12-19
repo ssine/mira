@@ -274,7 +274,7 @@ func prepareAndStartRootd(ctx context.Context, runtime *capabilityRuntime) (map[
 		return nil, err
 	}
 	if exitCodeFromView(check) != 0 {
-		return nil, fmt.Errorf("check failed: %s", processOutput(check))
+		return nil, fmt.Errorf("maintenance check failed: %s", processOutput(check))
 	}
 
 	var scan map[string]any
@@ -289,7 +289,7 @@ func prepareAndStartRootd(ctx context.Context, runtime *capabilityRuntime) (map[
 		if attempt == 0 {
 			continue
 		}
-		return nil, fmt.Errorf("scan failed: %s", processOutput(scan))
+		return nil, fmt.Errorf("maintenance scan failed: %s", processOutput(scan))
 	}
 
 	if err := writeShellFile(ctx, runtime, "/data/local/tmp/mira-rootd.attempt", bootID+"\n"); err != nil {

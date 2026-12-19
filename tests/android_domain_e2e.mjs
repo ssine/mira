@@ -21,7 +21,9 @@ export async function verifyAndroidDomainNode({ request, serverUrl, nodeKey, exp
     capability, params, timeoutMs: 45000,
   })).result;
   const status = await invoke("status", {});
-  assert.equal(status.rootEnabled, mode === "root" || mode === "rootd");
+  // rootEnabled describes the main process. A maintenance worker has a separate UID.
+  assert.equal(status.rootEnabled, mode === "root");
+  assert.equal(node.capabilities.rootAvailable, mode === "root" || mode === "rootd");
   assert.ok(status.memory.totalBytes > 0);
   const processes = await invoke("process", { action: "count" });
   assert.ok(processes.processCount > 0);
@@ -87,16 +89,17 @@ export async function verifyAndroidDomainNode({ request, serverUrl, nodeKey, exp
       const hierarchy = await invoke("screen", { action: "hierarchy" });
       assert.ok(hierarchy.content.includes(appId), "leave Mira foreground for safe UI acceptance");
       const tag = [...hierarchy.content.matchAll(/<node\b((?:"[^"]*"|[^">])*)>/g)]
-        .find(match => /class="android.widget.Spinner"/.test(match[1]));
+        .find(match => /text="运行模式"/.test(match[1]));
       const bounds = tag?.[1].match(/bounds="\[(\d+),(\d+)\]\[(\d+),(\d+)\]"/);
       assert.ok(bounds, "Mira privilege-mode selector must be visible");
       const [, x1, y1, x2, y2] = bounds.map(Number);
       await invoke("screen", { action: "tap", x: Math.floor((x1+x2)/2), y: Math.floor((y1+y2)/2) });
       try {
         const menu = await invoke("screen", { action: "hierarchy" });
-        assert.ok(menu.content.includes("Root only") && menu.content.includes("App only"), "tap must open the actual selector");
-        if (mode === "shell") assert.ok(menu.content.includes("Service interface (ADB Shell · UID 2000)"));
-        if (mode === "rootd") assert.ok(menu.content.includes("Maintenance service (rootd · UID 0)"));
+        assert.ok(menu.content.includes("系统 Root") && menu.content.includes("普通应用"), "tap must open the mode selector");
+        if (status.device.sdk >= 30) assert.ok(menu.content.includes("ADB Shell"));
+        assert.doesNotMatch(menu.content, /Auto \(|维护服务/);
+        if (mode === "rootd") assert.ok(hierarchy.content.includes("使用维护服务"));
         screenTap = true;
       } finally { await invoke("screen", { action: "key", keyCode: "KEYCODE_BACK" }); }
     }

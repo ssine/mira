@@ -22,7 +22,7 @@ final class RootdControlClient {
             socket.connect(new LocalSocketAddress(
                     socketPath.getAbsolutePath(),
                     LocalSocketAddress.Namespace.FILESYSTEM));
-            socket.setSoTimeout(180_000);
+            socket.setSoTimeout("status".equals(request.optString("action")) ? 1500 : 180_000);
             OutputStream output = socket.getOutputStream();
             output.write((request.toString() + "\n").getBytes(StandardCharsets.UTF_8));
             output.flush();

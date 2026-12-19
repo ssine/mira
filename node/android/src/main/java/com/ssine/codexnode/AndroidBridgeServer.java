@@ -61,7 +61,7 @@ final class AndroidBridgeServer {
                 clients.execute(() -> handle(socket));
             } catch (Exception error) {
                 if (server != null && !server.isClosed()) {
-                    MiraNodeService.publishStatus(context, "Android bridge failed: " + error.getMessage(), null);
+                    MiraNodeService.reportDiagnostic("Android 接口异常，" + error.getMessage());
                 }
             }
         }

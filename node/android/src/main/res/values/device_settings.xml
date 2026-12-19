@@ -1,0 +1,16 @@
+<resources>
+    <style name="DeviceSettingsTheme" parent="DeviceSettingsBase" />
+    <style name="DeviceSettingsBase" parent="android:style/Theme.Material.Light.NoActionBar">
+        <item name="android:colorAccent">@color/device_accent</item>
+        <item name="android:windowBackground">@color/device_background</item>
+        <item name="android:statusBarColor">@color/device_background</item>
+        <item name="android:windowLightStatusBar">true</item>
+    </style>
+    <color name="device_background">#FAFAFE</color>
+    <color name="device_surface">#EFEEFA</color>
+    <color name="device_accent">#5642B5</color>
+    <color name="device_muted">#5F5D70</color>
+    <color name="device_success">#007365</color>
+    <color name="device_warning">#A14915</color>
+    <color name="device_danger">#B32748</color>
+</resources>

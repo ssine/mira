@@ -1,0 +1,6 @@
+<resources>
+    <style name="DeviceSettingsTheme" parent="DeviceSettingsBase">
+        <item name="android:navigationBarColor">@color/device_background</item>
+        <item name="android:windowLightNavigationBar">true</item>
+    </style>
+</resources>

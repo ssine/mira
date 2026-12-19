@@ -1,7 +1,7 @@
 # Mira Node for Android
 
 Users should install the signed APK from [GitHub Releases](https://github.com/ssine/mira/releases/latest).
-The app displays its unified Mira version and provides **Check for updates**. Android confirms
+The app displays its unified Mira version and provides **检查更新**. Android confirms
 installation and verifies the existing signing identity; official upgrades retain app data and Node
 userentials. Migrating from a debug-signed APK requires a one-time reinstall and enrollment.
 See [INSTALL.md](../../INSTALL.md) for the complete installation and update flow.
@@ -21,7 +21,7 @@ executable. The application packages it as a native asset and starts it as a chi
 separation is intentional: the same executable can run under the application UID or under a root
 UID granted by KernelSU, Magisk or APatch.
 
-In **App only** mode, Android framework operations flow through a token-protected loopback bridge:
+In **普通应用** mode, Android framework operations flow through a token-protected loopback bridge:
 
 ```text
 Mira Control Server
@@ -45,7 +45,7 @@ local maintenance service. All modes retain the token-protected app bridge for A
 Unicode text input.
 
 `screen text` sets the focused editable field through accessibility in app mode and for
-Unicode, control characters or literal `%s` in root and ADB Shell modes. Enable Mira's **non-root UI control**
+Unicode, control characters or literal `%s` in root and ADB Shell modes. Enable Mira's **Mira Node**
 accessibility service for those text requests. This sets the field's whole value.
 Printable ASCII in root and ADB Shell modes uses system key input at the current cursor.
 Missing grants, a missing focused editable field and rejected text actions return an error.
@@ -63,32 +63,44 @@ The APK does not need a shared Server token. Before its first request the embedd
 persists its own userential, submits only the userential hash with an enrollment request, and
 reports the six-digit verification code in the app status. After an administrator approves the
 request, the same userential becomes usable and the returned Node ID is atomically added to the
-identity in the application's no-backup directory. `Reset identity and enroll again` deletes it;
-the Server-side Node record remains revoked or historical until the administrator manages it.
+identity in the application's no-backup directory. **高级设置 → 重置节点身份** requires confirmation before deleting it.
+The Server-side Node record remains revoked or historical until the administrator manages it.
+
+## Device settings
+
+**设备设置** is a native screen that also works offline. For a new installation use **配置服务器**
+to enter the server address and node key, then approve the request in the console.
+**运行模式** offers **普通应用** (the default), **ADB Shell** (Android 11+) and **系统 Root**
+(requires explicit su authorization). Legacy Auto settings migrate to the app UID without an su
+check. Explicit choices, enrollment and automatic startup preferences are retained. Changing the
+mode of a running Node requires confirmation and interrupts active jobs. Changing the startup
+preference alone leaves the running worker intact.
+
+The top of the screen reflects the live connection and execution identity. App-only grants are
+under **应用权限**. **运行诊断** contains technical details and **高级设置** keeps identity reset
+separate from routine operations.
 
 ## Service interface on Android 11 and later
 
 The service interface uses Android's ADB Shell provider as a local maintenance endpoint.
 It grants every trusted Mira Node the ability to use the phone's UID 2000 service identity.
-Select it only on a trusted installation. **Auto** continues to try root then app.
+Select it only on a trusted installation. ADB Shell is a complete standalone mode.
 Mira includes a Go ADB client. Pairing needs no computer, Shizuku or separate ADB app.
 The isolated debug APK and the signed release have separate app data. Pair the release
 once even if you already paired the debug package. Updates of the same app retain its key.
 
-1. Select **Service interface (ADB Shell · UID 2000)** or
-   **Maintenance service (rootd · UID 0)** and tap **Save and start**.
-   Complete normal Mira enrollment
-   if required. The Mira Server verification code is separate from the Android pairing code.
+1. Select **运行模式 → ADB Shell**. If stopped, tap **启动节点**.
+   Complete normal Mira enrollment if required. The Mira Server verification code is separate from the Android pairing code.
 2. On a trusted Wi-Fi network, open Android **Developer options → Wireless debugging**.
    Enable it and choose **Pair device with pairing code**. Keep the dialog visible in split screen.
-3. In Mira tap **Pair this phone**. Enter the port in that dialog and its six-digit code.
+3. In Mira tap **配对本机**. Enter the port in that dialog and its six-digit code.
    Mira keeps the code in memory for one pairing attempt. The reusable key stays in app-private
    no-backup storage. Android lists the paired client as `Mira@Android`.
 4. Mira discovers the local connection port with Android NSD. If discovery fails, tap
-   **Enter connection port** and use the port next to the IP address on the main Wireless
+   **手动输入连接端口** and use the port next to the IP address on the main Wireless
    debugging page. It differs from the pairing port and can change on each activation.
-5. Wait for **Service interface ready · UID 2000**. You can now switch off Wireless debugging. The worker
-   stays connected to the app over loopback. **Stop** in Mira or saving a different mode
+5. Wait for **已配对 · Shell 已就绪**. You can now switch off Wireless debugging. The worker
+   stays connected to the app over loopback. **停止节点** in Mira or saving a different mode
    ends the worker. To remove future access, also forget the paired client in Android settings.
 
 Wireless debugging starts a second copy of the APK's native executable as Android shell.
@@ -104,7 +116,7 @@ through reconnects. A reboot, app restart, OS cleanup or some vendor debugging p
 end the worker. Re-enable Wireless debugging to start another one. Pair again only if the
 key was forgotten or expired. Mira never changes Android's debugging setting itself.
 While the worker is unavailable, shell operations fail without replay or an automatic
-change to app privileges. **App only** remains available as an explicit choice.
+change to app privileges. **普通应用** remains available as an explicit choice.
 
 ### Service mode
 
@@ -119,19 +131,21 @@ file/process/screen handler. It never reads the Node config, enrolls as a second
 Server userential. `rootdctl` is not required by the APK; it remains only a standalone diagnostic
 client in the separate component archive.
 
-Select **Maintenance service (rootd · UID 0)** and save. If rootd is already running, the worker starts
+The optional **使用维护服务** switch appears under **ADB Shell** only on the supported
+vivo X Fold5 model. The saved mode remains `rootd`. An unsupported device with a stale
+maintenance configuration requires explicit mode selection. If rootd is already running, the worker starts
 automatically. If rootd is absent, the Node remains online and reports `waiting_for_rootd`; after
 the provider becomes available, the worker starts without re-enrolling the Node. The bootstrap
 file is removed after the launcher reads it, and stopping the Node closes the root worker.
 
 The UI describes this as a boot-scoped maintenance session. The main Node remains at app identity,
-only the worker uses service identity, and reboot ends the session. Low-level kernel details stay
-out of the normal status view; they are available under **Show diagnostics**.
+only the worker uses service identity, and reboot ends the session. Maintenance-component internals
+stay out of the normal status view; they are available under **运行诊断**.
 
 ### Maintenance service initialization
 
 When the service interface is ready and Service mode is selected, the settings page exposes
-**Start maintenance service**. The signed release APK includes the maintenance components under
+**启动维护服务**. The signed release APK includes the maintenance components under
 `assets/rootd/`; debug and release use the same bootstrap path.
 
 The flow is:
@@ -146,7 +160,8 @@ The flow is:
 The Go Node delegates all privileged operations to the existing shell worker; the
 Java UI never executes a local process as shell. A failed initialization is not automatically
 retried in the same boot. The packaged assets are checked against `assets/rootd/SHA256SUMS` before
-installation.
+installation. `scripts/neutralize-maintenance-assets.py` applies deterministic, byte-length
+preserving labels to refreshed binaries so command names and runtime paths remain maintenance-oriented.
 
 ## Build and operation
 
@@ -155,8 +170,11 @@ JDK 17+, Gradle 8.13+, Node.js 22 and Go 1.27+:
 
 ```bash
 sdkmanager "ndk;$(cat NDK_VERSION)"
-ANDROID_HOME=/path/to/android-sdk gradle :assembleDebug
+ANDROID_HOME=/path/to/android-sdk gradle :assembleDebug :testDebugUnitTest
 ```
+
+The Robolectric settings tests run the actual Activity and dialogs with simulated Android
+versions and worker states. They neither connect to a device nor request elevated permissions.
 
 The Gradle `preBuild` dependency compiles the shared Go module automatically and includes the
 resulting ARM64 binary in the APK. Build outputs under `build/`, `.gradle/` and
@@ -190,18 +208,18 @@ Root-created Node identities inherit the app-private directory's owner and SELin
 ownership failures by making userentials world-readable or disabling SELinux. A root launch also
 repairs identities created by earlier builds without replacing their content.
 
-Enable **Start after reboot or app upgrade** to opt into recovery. Some OEMs (including the tested
+Enable **开机或更新后自动启动** to opt into recovery. Some OEMs (including the tested
 ColorOS device) block the package-replaced broadcast unless Auto-launch/background activity is
 allowed in system app settings. Opening Mira resumes an opted-in node when the service is absent;
-an explicit **Stop** remains stopped. The UI must not display a persisted "Connected" status when
-the service no longer exists. **Android app settings** opens the platform configuration page.
+an explicit **停止节点** remains stopped. The UI must not display a persisted "Connected" status when
+the service no longer exists. **后台运行与系统设置 → 应用设置** opens the platform configuration page.
 This is not a promise that every OEM will keep an app alive indefinitely.
 
 On Android 11+, app-mode screen capture prefers the enabled Mira accessibility
-service's on-demand screenshot API. Enable **non-root UI control** once; no
+service's on-demand screenshot API. Enable **Mira Node** once; no
 screen-sharing grant or continuous recording session is needed for this path.
 After upgrading, Android may require toggling the accessibility service off/on
-to refresh its screenshot capability. The app reports **ready (on demand)** when
+to refresh its screenshot capability. The app reports **已就绪** when
 the connected service actually advertises that capability. Screenshot requests
 are serialized, spaced to respect Android's rate limit, and have a bounded wait.
 Hardware buffers are closed before PNG encoding; late callbacks also release
@@ -209,7 +227,7 @@ their buffers. Screenshot dimensions come from the captured bitmap, including
 after rotation or folding. Secure content remains subject to Android restrictions.
 
 On older Android versions, or when accessibility capture is unavailable, the
-**Grant screen sharing (fallback capture)** button enables a user-authorized
+**应用权限 → 应用截屏** button enables a user-authorized
 MediaProjection session owned by the foreground service. There is no Mira inactivity timer for this grant.
 Android can end it when the screen locks, the user stops sharing, another
 projection takes over, or the application process exits. Reconnection cannot

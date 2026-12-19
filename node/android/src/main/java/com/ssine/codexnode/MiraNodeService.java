@@ -31,6 +31,16 @@ public final class MiraNodeService extends Service {
     private static final String EXTRA_RESULT_DATA = "result_data";
     private static final String CHANNEL = "mira_node";
     private static final int NOTIFICATION_ID = 7101;
+    // Only the current service instance can report a connection. Never restore "connected"
+    // from preferences after a process death, or let a permission check replace it.
+    enum Phase { STOPPED, STARTING, CONNECTING, APPROVAL, CONNECTED, RETRYING, FAILED }
+    record Status(Phase phase, String mode, String detail) {}
+    private static volatile Status status = new Status(Phase.STOPPED, "none", "");
+    private static volatile String diagnostic = "";
+    static Status status() { return status; }
+    static String diagnostic() { return diagnostic; }
+    static void reportDiagnostic(String message) { diagnostic = message; }
+
     private static volatile boolean running;
     private static volatile WirelessShell wirelessShell;
 
@@ -65,7 +75,7 @@ public final class MiraNodeService extends Service {
     public static void stop(Context context) {
         NodeConfig.setUserStopped(context, true);
         context.stopService(new Intent(context, MiraNodeService.class));
-        publishStatus(context, "Stopped by user", "none");
+        status = new Status(Phase.STOPPED, "none", "");
     }
 
     public static void requestRootProbe(Context context) {
@@ -79,14 +89,10 @@ public final class MiraNodeService extends Service {
         context.startForegroundService(intent);
     }
 
-    static void publishStatus(Context context, String status, String mode) {
-        android.content.SharedPreferences.Editor edit = context
-                .getSharedPreferences(NodeConfig.PREFS, Context.MODE_PRIVATE).edit()
-                .putString(NodeConfig.KEY_STATUS, status);
-        if (mode != null) {
-            edit.putString(NodeConfig.KEY_EFFECTIVE_MODE, mode);
+    private void report(int task, Phase phase, String mode, String detail) {
+        synchronized (nodeLifecycleLock) {
+            if (desired && task == generation.get()) status = new Status(phase, mode, detail);
         }
-        edit.apply();
     }
 
     @Override public void onCreate() {
@@ -99,7 +105,7 @@ public final class MiraNodeService extends Service {
             bridge = new AndroidBridgeServer(this, capture, bridgeToken);
             bridgePort = bridge.start();
         } catch (Exception error) {
-            publishStatus(this, "Could not start Android API bridge: " + error.getMessage(), "none");
+            status = new Status(Phase.FAILED, "none", "无法启动 Android 接口，" + error.getMessage());
             stopSelf();
         }
     }
@@ -120,16 +126,16 @@ public final class MiraNodeService extends Service {
                     throw new Exception("screen capture result was empty");
                 }
                 capture.configure(this, code, data);
-                publishStatus(this, "Screen capture ready; Mira Node continues running", null);
+                reportDiagnostic("屏幕共享已授权");
             } catch (Exception error) {
-                publishStatus(this, "Screen capture failed: " + error.getMessage(), null);
+                reportDiagnostic("屏幕共享失败，" + error.getMessage());
             }
             return START_STICKY;
         }
         if (ACTION_PROBE_ROOT.equals(action)) {
             workers.execute(() -> {
                 boolean root = probeRoot();
-                publishStatus(this, root ? "Root authorization works" : "Root unavailable or denied", null);
+                reportDiagnostic(root ? "系统 Root 已授权" : "系统 Root 不可用或未授权");
             });
             return START_NOT_STICKY;
         }
@@ -140,6 +146,8 @@ public final class MiraNodeService extends Service {
 
     private void restartNode() {
         int currentGeneration = generation.incrementAndGet();
+        status = new Status(Phase.STARTING, "none", "");
+        diagnostic = "";
         stopNodeProcess();
         workers.execute(() -> runNode(currentGeneration));
     }
@@ -148,11 +156,15 @@ public final class MiraNodeService extends Service {
         NodeConfig config = NodeConfig.load(this);
         String validation = config.validate();
         if (validation != null) {
-            publishStatus(this, validation, "none");
+            report(currentGeneration, Phase.FAILED, "none", validation);
             return;
         }
         try {
-            String effectiveMode = determineMode(config.requestedMode);
+            String effectiveMode = config.requestedMode;
+            if ("root".equals(effectiveMode) && !probeRoot()) {
+                report(currentGeneration, Phase.FAILED, "none", "系统 Root 不可用或未获授权");
+                return;
+            }
             File configFile = config.writeRuntimeFile(this, effectiveMode, bridgePort, bridgeToken);
             File executable = nativeNodePath();
             File openSSH;
@@ -192,27 +204,28 @@ public final class MiraNodeService extends Service {
                     return;
                 }
                 clearShell();
-                WirelessShell next = "shell".equals(effectiveMode) || "rootd".equals(effectiveMode)
+                WirelessShell next = config.usesShell()
                         ? new WirelessShell(this) : null;
                 process = builder.start();
                 wirelessShell = next;
                 nodeProcess = process;
             }
-            publishStatus(this, "Running and connecting to " + config.serverUrl, effectiveMode);
+            report(currentGeneration, Phase.CONNECTING, effectiveMode, "");
             startForegroundForNode("Running in " + effectiveMode + " mode");
             try (BufferedReader lines = new BufferedReader(new InputStreamReader(process.getInputStream()))) {
                 String line;
                 while ((line = lines.readLine()) != null) {
                     if (line.contains("connected reverse capability channel")) {
-                        publishStatus(this, "Connected as " + config.nodeKey, effectiveMode);
+                        report(currentGeneration, Phase.CONNECTED, effectiveMode, "");
                     } else if (line.contains("registered Mira Node")) {
-                        publishStatus(this, "Registered; opening reverse connection", effectiveMode);
+                        report(currentGeneration, Phase.CONNECTING, effectiveMode, "");
                     } else if (line.contains("registration failed") || line.contains("reverse channel disconnected")
                             || line.contains("initial heartbeat failed") || line.contains("heartbeat failed")) {
                         String message = line;
                         try { message = new org.json.JSONObject(line).optString("error", line); }
                         catch (org.json.JSONException ignored) { }
-                        publishStatus(this, abbreviate(message), effectiveMode);
+                        report(currentGeneration, message.contains("waiting for administrator approval")
+                                ? Phase.APPROVAL : Phase.RETRYING, effectiveMode, abbreviate(message));
                     }
                 }
             }
@@ -224,7 +237,7 @@ public final class MiraNodeService extends Service {
                 }
             }
             if (desired && currentGeneration == generation.get()) {
-                publishStatus(this, "Mira Node exited with " + exitCode + "; reconnecting", effectiveMode);
+                report(currentGeneration, Phase.RETRYING, "none", "节点进程已退出，退出码 " + exitCode);
                 workers.execute(() -> {
                     try {
                         Thread.sleep(3000);
@@ -237,24 +250,8 @@ public final class MiraNodeService extends Service {
                 });
             }
         } catch (Exception error) {
-            publishStatus(this, "Mira Node start failed: " + error.getMessage(), "none");
+            report(currentGeneration, Phase.FAILED, "none", "启动失败，" + error.getMessage());
         }
-    }
-
-    private String determineMode(String requestedMode) throws Exception {
-        if (requestedMode.equals("shell")) return "shell";
-        if (requestedMode.equals("rootd")) return "rootd";
-        if (requestedMode.equals("app")) {
-            return "app";
-        }
-        boolean root = probeRoot();
-        if (root) {
-            return "root";
-        }
-        if (requestedMode.equals("root")) {
-            throw new Exception("root was denied or no su provider is installed");
-        }
-        return "app";
     }
 
     private boolean probeRoot() {
@@ -401,7 +398,7 @@ public final class MiraNodeService extends Service {
         }
         capture.close();
         workers.shutdownNow();
-        publishStatus(this, "Stopped", "none");
+        if (status.phase() != Phase.FAILED) status = new Status(Phase.STOPPED, "none", "");
         super.onDestroy();
     }
 

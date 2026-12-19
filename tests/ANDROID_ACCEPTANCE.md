@@ -2,7 +2,7 @@
 
 ## Service interface device checks (Android 11+)
 
-During development of 1.0.188 the isolated debug APK was exercised on an Android 17
+During development of 1.0.189 the isolated debug APK was exercised on an Android 17
 ARM64 foldable. The app-UID Node launched a UID 2000 worker. After an in-place test APK
 update the same enrollment and pairing worked again. Switching Wireless debugging off
 kept the worker PID unchanged. Managed commands, file metadata, hierarchy and a PNG with
@@ -11,13 +11,12 @@ still enabled. This check did not cover reboot, prolonged idle or other vendors.
 
 The release build must contain `assets/rootd/mira-maintd`, `assets/rootd/mira-rootd` and
 `assets/rootd/SHA256SUMS`. `node/android/verify-maintenance-assets.sh` verifies the packaged bytes
-against the manifest. The maintenance control is visible in release builds, not only debug builds.
+against the manifest. The optional switch is limited to the supported vivo X Fold5 model in both build types.
 
 ### Repeatable test plan
 
 Use a test Node with explicit device-owner approval. Follow the [pairing guide](../node/android/README.md#service-interface-on-android-11-and-later).
-For the isolated debug APK pass `appId: "com.ssine.mira.opensshpoc"`. Keep the Mira settings
-screen and mode selector visible, with accessibility and screen sharing disabled.
+For the isolated debug APK pass `appId: "com.ssine.mira.opensshpoc"`. Keep **设备设置 → 运行模式** visible, with accessibility and screen sharing disabled.
 
 1. Run `verifyAndroidDomainNode` in `android_domain_e2e.mjs` with `mode: "shell", screen: true`.
    Confirm the Node has the app UID, files report shell ownership, and `id` prints UID 2000.
@@ -29,12 +28,15 @@ screen and mode selector visible, with accessibility and screen sharing disabled
 4. Re-enable debugging and test automatic recovery with the saved key, then the manual port
    path. Repeat with a revoked pairing and confirm that a fresh pairing is needed.
    Verify a Server revocation ends the worker. Do not log pairing codes or device identifiers.
-5. Verify a switch back to App only retains enrollment and the original app permission rules.
+5. Verify a switch back to **普通应用** retains enrollment and the original app permission rules.
    Record OS and OEM behavior separately, including any cleanup on debugging shutdown.
-6. On a clean boot, select Maintenance service and start it. Confirm the main Node and SSH retain
-   the app UID, managed `id` reports UID 0 through the worker, the status reaches
-   `Maintenance service ready`, and diagnostics are hidden until requested. Kill the worker and
-   confirm it is relaunched. Repeat Start in the same boot and confirm the reboot guard.
+6. On supported hardware with an approved maintenance session, verify that **使用维护服务**
+   appears inside the Shell section. Check that the main Node and SSH retain the app UID and
+   **已连接** shows the correct execution identity. Verify that a missing worker is never displayed
+   as ready, diagnostics are hidden until requested and disabling maintenance restores Shell mode.
+7. On other phones, confirm that standalone Shell has no maintenance controls. Verify that an
+   upgrade from Auto selects **普通应用**, cancelling a mode change preserves the running session
+   and cancelling **重置节点身份** preserves enrollment.
 
 ## Mira 0.9.4 — physical Android 15 / arm64 device
 

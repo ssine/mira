@@ -90,19 +90,9 @@ final class WirelessShell {
         return result;
     }
 
-    synchronized String description() {
-        if (code != null && SystemClock.elapsedRealtime() < expires) return "Pairing requested";
-        switch (state) {
-            case "ready": return "Service interface ready · UID 2000 · Wireless debugging can now be turned off";
-            case "waiting_for_approval": return "Waiting for Mira Server approval";
-            case "stopped": return "Service interface stopped. Check Mira Server approval.";
-            case "pair_required": return "Pair this phone to open the service interface";
-            case "pairing": return "Pairing with this phone…";
-            case "pair_failed": return "Pairing failed. Use a new pairing code and its pairing port.";
-            case "starting": return "Opening the service interface…";
-            case "start_failed": return "Service interface unavailable. Check the connection port or pair again.";
-            default: return "Waiting for the system service interface. Enter the connection port if discovery fails.";
-        }
+    synchronized String state() {
+        if (code != null && SystemClock.elapsedRealtime() < expires) return "pairing";
+        return state;
     }
 
     synchronized boolean ready() { return "ready".equals(state) && !closed; }

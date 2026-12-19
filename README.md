@@ -5,7 +5,7 @@ Mira 把 Windows、WSL、Linux、NAS 和 Android 组织成一个由用户批准�
 `home_nodes` dynamicTools 或 `mira` CLI 操作其他在线设备。PostgreSQL 保存全部 thread 元数据、
 顺序和热历史。可选的对象存储保存按哈希校验的[冷历史](docs/cold-history.md)和[媒体对象](docs/media-storage.md)。
 
-1.0.188 在 Android 11 及以上设备加入 [Service Mode](node/android/README.md#service-interface-on-android-11-and-later)。Mira 通过系统维护接口建立当前启动周期内的维护会话，主进程保持 App 身份，由独立的 UID 0 Worker 提供文件、进程和屏幕能力；重启后会话结束。维护组件随正式 APK 分发，并支持诊断详情和启动周期保护。升级 Android APK 即可使用，无数据库迁移。
+1.0.189 重构 Android 设备设置：改为中文化原生界面并支持深浅色，运行模式收敛为普通应用、ADB Shell 和系统 Root，维护服务改为 ADB Shell 下仅受支持设备可见的增强开关。页面按实时状态收起已完成步骤，增加模式切换与身份重置确认，并将维护组件的实现日志统一成维护会话语义。升级 Android APK 即可使用，无数据库迁移。
 
 1.0.186 支持在对话菜单安排一次性或定期唤醒。升级 Server 后可在网页管理计划，升级执行节点后可使用 [conversation wake](docs/conversation-wakes.md)。
 
@@ -344,13 +344,13 @@ Supervisor 和 Web 已合并进同一个原生 Mira 镜像，运行时不需要 
 Linux（也适用于 WSL，支持 amd64/arm64）：
 
 ```sh
-curl -fsSL https://raw.githubusercontent.com/ssine/mira/main/scripts/install.sh | sh -s -- --role node --server https://mira.example.com --version 1.0.188
+curl -fsSL https://raw.githubusercontent.com/ssine/mira/main/scripts/install.sh | sh -s -- --role node --server https://mira.example.com --version 1.0.189
 ```
 
 Windows x64（在管理员 PowerShell 中运行）：
 
 ```powershell
-powershell.exe -NoProfile -ExecutionPolicy Bypass -Command "& ([scriptblock]::Create((irm 'https://raw.githubusercontent.com/ssine/mira/main/scripts/install.ps1'))) -Role node -Server 'https://mira.example.com' -Version '1.0.188'"
+powershell.exe -NoProfile -ExecutionPolicy Bypass -Command "& ([scriptblock]::Create((irm 'https://raw.githubusercontent.com/ssine/mira/main/scripts/install.ps1'))) -Role node -Server 'https://mira.example.com' -Version '1.0.189'"
 ```
 
 命令会下载并校验指定 Release、安装并启动 Node，然后向 Server 提交注册申请。显式版本可以避免查询
@@ -640,17 +640,15 @@ PostgreSQL 历史保持不变。
 
 ## Android APK
 
-APK 内嵌相同 Go `mira` 程序并以 `node-worker` 启动。Java 负责 Activity、前台服务、Android 权限和子进程生命周期，Go 负责共同协议和数据面。默认的 Auto 模式依次尝试 root 和普通应用身份。root 必须由用户通过 KernelSU、Magisk 或 APatch 明确授权。
+APK 内嵌相同 Go `mira` 程序并以 `node-worker` 启动。Java 负责 Activity、前台服务、Android 权限和子进程生命周期，Go 负责共同协议和数据面。设备设置提供 **普通应用**、**ADB Shell**（Android 11 及以上）和 **系统 Root**。新安装和旧版 Auto 配置使用普通应用，不会探测 su。已明确选择的模式继续保留。系统 Root 需要用户在已有的 Root 管理器中授权。
 
-Android 11 及以上可以在设备设置中选择 **Service interface (ADB Shell · UID 2000)**，点 **Save and start**。
-用分屏打开系统的「无线调试 → 使用配对码配对设备」，在 Mira 点 **Pair this phone** 并输入弹窗中的端口和六位配对码。
-内置 Go 客户端会自动查找本机连接端口。若发现失败，点 **Enter connection port**，填写无线调试主页的端口。
-看到 **Service interface ready** 后可关闭无线调试。重启手机或 Worker 退出后，需要再次开启无线调试，配对记录有效时无需重新配对。
+首次打开 **设备设置** 时，点 **配置服务器**，填写服务器地址和节点标识，保存并启动后在控制台核对验证码、批准设备。页面顶部显示当前连接和实际执行权限，点 **运行模式** 可以切换。切换会重启运行中的节点，中断当前任务。
 
-选择 **Maintenance service (rootd · UID 0)** 后，可以点 **Start maintenance service** 建立当前启动周期的维护会话。Mira 主进程和 SSH 保持 App 身份，只有独立 Worker 使用服务身份。原始实现日志默认收起，可在 **Show diagnostics** 查看。
+ADB Shell 可独立使用。首次配对时，在系统的「无线调试 → 使用配对码配对设备」中查看端口和六位配对码，在 Mira 中点 **配对本机**。若自动发现失败，点 **手动输入连接端口**，填写无线调试主页的端口。Shell 就绪后可以关闭无线调试。重启手机或 Worker 退出后，若系统未自动恢复无线调试，需要重新开启，配对记录有效时无需重新配对。
 
-启用后，受信任的 Mira Node 可以使用该手机的 Shell 权限。点 **Stop** 可结束会话。
-SSH、SCP 和 SFTP 仍使用应用身份，中文等文本输入仍需要无障碍授权。详见 [Android 使用说明](node/android/README.md)。
+vivo X Fold5 的 ADB Shell 分组额外提供 **使用维护服务** 开关。维护服务依赖 Shell，重启手机后会话结束。仅当独立 Worker 就绪时，顶部才显示 Root。服务不可用时任务不会自动降级，关闭开关可明确改回 Shell。详细状态见 **运行诊断**。
+
+受信任的 Mira Node 可使用所选权限。点 **停止节点** 结束节点会话。ADB Shell 和维护模式下 SSH、SCP 和 SFTP 仍使用应用身份，中文等文本输入仍需要无障碍授权。详见 [Android 使用说明](node/android/README.md)。
 
 ```bash
 cd node/android

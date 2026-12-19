@@ -21,43 +21,50 @@ final class NodeConfig {
     static final String KEY_MODE = "privilege_mode";
     static final String KEY_AUTO_START = "auto_start";
     static final String KEY_USER_STOPPED = "user_stopped";
-    static final String KEY_STATUS = "agent_status";
-    static final String KEY_EFFECTIVE_MODE = "effective_mode";
 
     final String serverUrl;
     final String nodeKey;
     final String requestedMode;
     final boolean autoStart;
 
-    private NodeConfig(String serverUrl, String nodeKey, String requestedMode,
-                        boolean autoStart) {
-        this.serverUrl = serverUrl;
-        this.nodeKey = nodeKey;
+    NodeConfig(String serverUrl, String nodeKey, String requestedMode, boolean autoStart) {
+        this.serverUrl = serverUrl.trim().replaceAll("/+$", "");
+        this.nodeKey = nodeKey.trim();
         this.requestedMode = requestedMode;
         this.autoStart = autoStart;
     }
 
     static NodeConfig load(Context context) {
         SharedPreferences prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE);
+        String mode = prefs.getString(KEY_MODE, "app");
+        // Retire the implicit su probe. Keep the key, approval and start policy intact.
+        if ("auto".equals(mode)) {
+            mode = "app";
+            prefs.edit().putString(KEY_MODE, mode).apply();
+        }
         return new NodeConfig(
                 prefs.getString(KEY_SERVER, "http://127.0.0.1:8787"),
                 prefs.getString(KEY_NODE, defaultNodeKey()),
-                prefs.getString(KEY_MODE, "auto"),
+                mode,
                 prefs.getBoolean(KEY_AUTO_START, false));
     }
 
-    static NodeConfig save(Context context, String serverUrl, String nodeKey,
-                            String requestedMode, boolean autoStart) {
-        String normalizedServer = serverUrl.trim().replaceAll("/+$", "");
-        String normalizedNode = nodeKey.trim();
+    void save(Context context) {
         context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
-                .putString(KEY_SERVER, normalizedServer)
-                .putString(KEY_NODE, normalizedNode)
+                .putString(KEY_SERVER, serverUrl)
+                .putString(KEY_NODE, nodeKey)
                 .putString(KEY_MODE, requestedMode)
                 .putBoolean(KEY_AUTO_START, autoStart)
                 .apply();
-        return new NodeConfig(normalizedServer, normalizedNode, requestedMode,
-                autoStart);
+    }
+
+    static boolean supportsMaintenance() {
+        return Build.VERSION.SDK_INT >= 30 && "vivo".equalsIgnoreCase(Build.MANUFACTURER)
+                && "V2436A".equalsIgnoreCase(Build.MODEL);
+    }
+
+    boolean usesShell() {
+        return "shell".equals(requestedMode) || "rootd".equals(requestedMode);
     }
 
     static boolean isUserStopped(Context context) {
@@ -73,14 +80,17 @@ final class NodeConfig {
 
     String validate() {
         if (!(serverUrl.startsWith("http://") || serverUrl.startsWith("https://"))) {
-            return "Server URL must start with http:// or https://";
+            return "服务器地址须以 http:// 或 https:// 开头";
         }
         if (nodeKey.isEmpty() || nodeKey.length() > 200) {
-            return "Node key must contain between 1 and 200 characters";
+            return "节点标识须为 1 到 200 个字符";
         }
-        if (!(requestedMode.equals("auto") || requestedMode.equals("root") || requestedMode.equals("app")
-                || requestedMode.equals("shell") || requestedMode.equals("rootd"))) {
-            return "Unknown privilege mode";
+        if (usesShell() && Build.VERSION.SDK_INT < 30) return "ADB Shell 需要 Android 11 或更高版本";
+        if ("rootd".equals(requestedMode) && !supportsMaintenance()) {
+            return "此设备不支持已保存的配置，请重新选择运行模式";
+        }
+        if (!usesShell() && !"root".equals(requestedMode) && !"app".equals(requestedMode)) {
+            return "请重新选择运行模式";
         }
         return null;
     }
