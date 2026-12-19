@@ -25,10 +25,25 @@ type shellBackend interface {
 const shellFrameLimit = 16 << 20
 
 func (r *capabilityRuntime) shellCall(ctx context.Context, op string, raw json.RawMessage) (json.RawMessage, error) {
+	return shellCallBackend(ctx, r.capabilityBackend(), op, raw)
+}
+
+func (r *capabilityRuntime) providerCall(ctx context.Context, op string, value any) (json.RawMessage, error) {
+	raw, err := json.Marshal(value)
+	if err != nil {
+		return nil, err
+	}
+	return shellCallBackend(ctx, r.shell, op, raw)
+}
+
+func shellCallBackend(ctx context.Context, backend shellBackend, op string, raw json.RawMessage) (json.RawMessage, error) {
 	if len(raw) > shellFrameLimit {
 		return nil, errors.New("shell request too large")
 	}
-	res, err := r.shell.Request(ctx, op, raw)
+	if backend == nil {
+		return nil, errors.New("Android shell is not ready")
+	}
+	res, err := backend.Request(ctx, op, raw)
 	if err != nil {
 		return nil, err
 	}
@@ -50,11 +65,18 @@ func (r *capabilityRuntime) shellCall(ctx context.Context, op string, raw json.R
 }
 
 func (r *capabilityRuntime) shellContent(ctx context.Context, w http.ResponseWriter, p resourcewire.Request) error {
+	return shellContentBackend(ctx, r.capabilityBackend(), w, p)
+}
+
+func shellContentBackend(ctx context.Context, backend shellBackend, w http.ResponseWriter, p resourcewire.Request) error {
 	raw, err := json.Marshal(p)
 	if err != nil {
 		return err
 	}
-	res, err := r.shell.Request(ctx, "content", raw)
+	if backend == nil {
+		return errors.New("Android shell is not ready")
+	}
+	res, err := backend.Request(ctx, "content", raw)
 	if err != nil {
 		return err
 	}
@@ -69,6 +91,13 @@ func (r *capabilityRuntime) shellContent(ctx context.Context, w http.ResponseWri
 	w.WriteHeader(res.StatusCode)
 	_, err = io.Copy(w, res.Body)
 	return err
+}
+
+func (r *capabilityRuntime) capabilityBackend() shellBackend {
+	if r.rootd != nil {
+		return r.rootd
+	}
+	return r.shell
 }
 
 type shellHandler struct {

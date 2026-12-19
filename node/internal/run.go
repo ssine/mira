@@ -49,6 +49,8 @@ func runConfigured(ctx context.Context, configuration config, status *desktopSta
 		return err
 	}
 	defer capabilities.close()
+	stopRootdControl := startRootdControl(ctx, capabilities, configuration.RootdControlSocket)
+	defer stopRootdControl()
 
 	client := newControlClient(configuration, capabilities)
 	client.desktop = status
@@ -76,6 +78,9 @@ func runConfigured(ctx context.Context, configuration config, status *desktopSta
 		}
 		if capabilities.shell != nil {
 			capabilities.shell.Start(ctx)
+		}
+		if capabilities.rootd != nil {
+			capabilities.rootd.Start(ctx)
 		}
 		if err := client.heartbeat(ctx); err != nil {
 			Log("initial heartbeat failed", map[string]any{"error": err.Error()})

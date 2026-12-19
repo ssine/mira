@@ -78,7 +78,8 @@ final class NodeConfig {
         if (nodeKey.isEmpty() || nodeKey.length() > 200) {
             return "Node key must contain between 1 and 200 characters";
         }
-        if (!(requestedMode.equals("auto") || requestedMode.equals("root") || requestedMode.equals("app") || requestedMode.equals("shell"))) {
+        if (!(requestedMode.equals("auto") || requestedMode.equals("root") || requestedMode.equals("app")
+                || requestedMode.equals("shell") || requestedMode.equals("rootd"))) {
             return "Unknown privilege mode";
         }
         return null;
@@ -101,6 +102,8 @@ final class NodeConfig {
         // telemetry. The bridge retains its per-launch token in both modes.
         value.put("bridgeUrl", "http://127.0.0.1:" + bridgePort);
         value.put("bridgeToken", bridgeToken);
+        value.put("rootdControlSocket",
+                new File(context.getNoBackupFilesDir(), "rootd-control.sock").getAbsolutePath());
 
         File destination = new File(context.getNoBackupFilesDir(), "node-config.json");
         File temporary = new File(context.getNoBackupFilesDir(), "node-config.json.tmp");

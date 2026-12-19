@@ -226,7 +226,8 @@ GO_STUBS = r'''
 package node
 import("context";"encoding/json";"fmt";"os";"strings";"sync";"time")
 type config struct {NodeKey,PrivilegeMode,IdentityFile string}
-type capabilityRuntime struct {shell interface{State()string};bridge *androidBridge;configuration config;realRoots,roots []string;processMu sync.Mutex;processes map[string]any}
+type rootdState interface{State()string;LastError()string}
+type capabilityRuntime struct {shell interface{State()string};rootd rootdState;bridge *androidBridge;configuration config;realRoots,roots []string;processMu sync.Mutex;processes map[string]any}
 type shellState string
 func(s shellState)State()string{return string(s)}
 func(r *capabilityRuntime)shellCall(ctx context.Context, op string, p json.RawMessage)(json.RawMessage,error){

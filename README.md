@@ -5,7 +5,7 @@ Mira 把 Windows、WSL、Linux、NAS 和 Android 组织成一个由用户批准�
 `home_nodes` dynamicTools 或 `mira` CLI 操作其他在线设备。PostgreSQL 保存全部 thread 元数据、
 顺序和热历史。可选的对象存储保存按哈希校验的[冷历史](docs/cold-history.md)和[媒体对象](docs/media-storage.md)。
 
-1.0.187 为 Android 11 及以上设备新增可选的 [ADB Shell 模式](node/android/README.md#adb-shell-on-android-11-and-later)。在手机上完成配对后，Mira 可以用 UID 2000 执行命令、操作文件和控制屏幕。Worker 就绪后可关闭无线调试。本版还修复了部分折叠屏设备的截图失败问题。升级 Android APK 即可使用，无数据库迁移。
+1.0.188 在 Android 11 及以上设备加入 [Service Mode](node/android/README.md#service-interface-on-android-11-and-later)。Mira 通过系统维护接口建立当前启动周期内的维护会话，主进程保持 App 身份，由独立的 UID 0 Worker 提供文件、进程和屏幕能力；重启后会话结束。维护组件随正式 APK 分发，并支持诊断详情和启动周期保护。升级 Android APK 即可使用，无数据库迁移。
 
 1.0.186 支持在对话菜单安排一次性或定期唤醒。升级 Server 后可在网页管理计划，升级执行节点后可使用 [conversation wake](docs/conversation-wakes.md)。
 
@@ -344,13 +344,13 @@ Supervisor 和 Web 已合并进同一个原生 Mira 镜像，运行时不需要 
 Linux（也适用于 WSL，支持 amd64/arm64）：
 
 ```sh
-curl -fsSL https://raw.githubusercontent.com/ssine/mira/main/scripts/install.sh | sh -s -- --role node --server https://mira.example.com --version 1.0.187
+curl -fsSL https://raw.githubusercontent.com/ssine/mira/main/scripts/install.sh | sh -s -- --role node --server https://mira.example.com --version 1.0.188
 ```
 
 Windows x64（在管理员 PowerShell 中运行）：
 
 ```powershell
-powershell.exe -NoProfile -ExecutionPolicy Bypass -Command "& ([scriptblock]::Create((irm 'https://raw.githubusercontent.com/ssine/mira/main/scripts/install.ps1'))) -Role node -Server 'https://mira.example.com' -Version '1.0.187'"
+powershell.exe -NoProfile -ExecutionPolicy Bypass -Command "& ([scriptblock]::Create((irm 'https://raw.githubusercontent.com/ssine/mira/main/scripts/install.ps1'))) -Role node -Server 'https://mira.example.com' -Version '1.0.188'"
 ```
 
 命令会下载并校验指定 Release、安装并启动 Node，然后向 Server 提交注册申请。显式版本可以避免查询
@@ -397,7 +397,7 @@ Codex 仍以 Mira Node 所在用户身份运行，因此应只在受信任的个
 v1 只有两类安全身份：
 
 - 一个管理员账号：本地命令设置 Argon2id 密码，网页使用数据库 Session、严格 Cookie 和 CSRF；
-- 每台设备一个 Node credential：`mira` Node worker、CLI、本地 Codex/App Server 共用同一个
+- 每台设备一个 Node userential：`mira` Node worker、CLI、本地 Codex/App Server 共用同一个
   `identity.json`。
 
 Node 在首次启动前生成 256-bit secret，只向 Server 提交 SHA-256。管理员在网站核对六位验证码并
@@ -422,7 +422,7 @@ CLI 登录、Node ACL 或长期 token query parameter。
 | `node/android/` | root/非 root 统一 APK 外壳和 Android Framework bridge |
 | `node/openssh/` | 单文件内嵌 OpenSSH：平台构建、补丁、分发清单和真实节点回归 |
 | `patches/codex/` | 官方 Codex ThreadStore HTTP 适配与 subagent dynamicTools 补丁 |
-| `skills/mira/` | 可安装的 Codex 使用说明，不包含任何 credential 或固定设备信息 |
+| `skills/mira/` | 可安装的 Codex 使用说明，不包含任何 userential 或固定设备信息 |
 | `tests/` | 存储、认证、Node、App Server、subagent、多节点与 Android E2E |
 | `scripts/` | 统一版本检查、跨平台 Release 构建和 Linux/Windows 首次引导 |
 
@@ -569,7 +569,7 @@ resize/Ctrl-C，以及 Codex 自动发现和 App Server 启停已在 Windows 11 
 发布流程从根目录 `CODEX_VERSION` 指定的官方 tag 应用最小补丁，再通过官方 canonical package
 builder 组装入口、code-mode host、Linux bwrap / Windows sandbox helpers、`rg` 和 package manifest。
 Node 启动 App Server 时通过环境继承同一 Node
-credential，不把 token 放入进程参数：
+userential，不把 token 放入进程参数：
 
 ```toml
 [experimental_thread_store]
@@ -642,10 +642,12 @@ PostgreSQL 历史保持不变。
 
 APK 内嵌相同 Go `mira` 程序并以 `node-worker` 启动。Java 负责 Activity、前台服务、Android 权限和子进程生命周期，Go 负责共同协议和数据面。默认的 Auto 模式依次尝试 root 和普通应用身份。root 必须由用户通过 KernelSU、Magisk 或 APatch 明确授权。
 
-Android 11 及以上可以在设备设置中选择 **ADB Shell (UID 2000)**，点 **Save and start**。
+Android 11 及以上可以在设备设置中选择 **Service interface (ADB Shell · UID 2000)**，点 **Save and start**。
 用分屏打开系统的「无线调试 → 使用配对码配对设备」，在 Mira 点 **Pair this phone** 并输入弹窗中的端口和六位配对码。
 内置 Go 客户端会自动查找本机连接端口。若发现失败，点 **Enter connection port**，填写无线调试主页的端口。
-看到 **Ready** 后可关闭无线调试。重启手机或 Worker 退出后，需要再次开启无线调试，配对记录有效时无需重新配对。
+看到 **Service interface ready** 后可关闭无线调试。重启手机或 Worker 退出后，需要再次开启无线调试，配对记录有效时无需重新配对。
+
+选择 **Maintenance service (rootd · UID 0)** 后，可以点 **Start maintenance service** 建立当前启动周期的维护会话。Mira 主进程和 SSH 保持 App 身份，只有独立 Worker 使用服务身份。原始实现日志默认收起，可在 **Show diagnostics** 查看。
 
 启用后，受信任的 Mira Node 可以使用该手机的 Shell 权限。点 **Stop** 可结束会话。
 SSH、SCP 和 SFTP 仍使用应用身份，中文等文本输入仍需要无障碍授权。详见 [Android 使用说明](node/android/README.md)。

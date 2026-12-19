@@ -5,7 +5,7 @@ import { isIP } from "node:net";
 // request(path, body?) is an authenticated administrator or trusted Node client.
 // Keep credentials out of this test and run against an explicitly approved device.
 export async function verifyAndroidDomainNode({ request, serverUrl, nodeKey, expectedVersion, mode = "root", screen = true, appId = "com.ssine.codexnode" }) {
-  assert.ok(["root", "app", "shell"].includes(mode));
+  assert.ok(["root", "app", "shell", "rootd"].includes(mode));
   assert.ok(["com.ssine.codexnode", "com.ssine.mira.opensshpoc"].includes(appId));
   const url = new URL(serverUrl);
   assert.equal(url.protocol, "https:", "acceptance requires HTTPS");
@@ -21,7 +21,7 @@ export async function verifyAndroidDomainNode({ request, serverUrl, nodeKey, exp
     capability, params, timeoutMs: 45000,
   })).result;
   const status = await invoke("status", {});
-  assert.equal(status.rootEnabled, mode === "root");
+  assert.equal(status.rootEnabled, mode === "root" || mode === "rootd");
   assert.ok(status.memory.totalBytes > 0);
   const processes = await invoke("process", { action: "count" });
   assert.ok(processes.processCount > 0);
@@ -34,6 +34,15 @@ export async function verifyAndroidDomainNode({ request, serverUrl, nodeKey, exp
     assert.equal(status.androidShell.targetUid, 2000);
     assert.equal(roots.executionContext, "shell");
     assert.equal(roots.osIdentity, "uid:2000");
+  }
+  if (mode === "rootd") {
+    assert.equal(status.native.privilegeMode, "rootd");
+    assert.ok(status.native.uid >= 10000, "main Node must keep its app UID");
+    assert.equal(status.androidShell.state, "ready");
+    assert.equal(status.androidShell.targetUid, 2000);
+    assert.equal(status.rootdWorker.state, "ready");
+    assert.equal(status.rootdWorker.targetUid, 0);
+    assert.equal(node.capabilities.rootdWorkerState, "ready");
   }
   const base = mode === "app" ? `/data/user/0/${appId}/no_backup` : "/data/local/tmp";
   const directory = `${base}/mira-apk-e2e-${randomUUID()}`;
@@ -59,7 +68,7 @@ export async function verifyAndroidDomainNode({ request, serverUrl, nodeKey, exp
     assert.equal(completed.running, false);
     assert.equal(completed.exitCode, 0);
     const identity = completed.output.chunks.map(chunk => chunk.text).join("");
-    assert.equal(identity.includes("uid=0(root)"), mode === "root");
+    assert.equal(identity.includes("uid=0(root)"), mode === "root" || mode === "rootd");
     if (mode === "shell") {
       assert.match(identity, /\buid=2000\(shell\)/);
       assert.equal(completed.executionContext, "shell");
@@ -86,13 +95,15 @@ export async function verifyAndroidDomainNode({ request, serverUrl, nodeKey, exp
       try {
         const menu = await invoke("screen", { action: "hierarchy" });
         assert.ok(menu.content.includes("Root only") && menu.content.includes("App only"), "tap must open the actual selector");
-        if (mode === "shell") assert.ok(menu.content.includes("ADB Shell (UID 2000)"));
+        if (mode === "shell") assert.ok(menu.content.includes("Service interface (ADB Shell · UID 2000)"));
+        if (mode === "rootd") assert.ok(menu.content.includes("Maintenance service (rootd · UID 0)"));
         screenTap = true;
       } finally { await invoke("screen", { action: "key", keyCode: "KEYCODE_BACK" }); }
     }
     return { ok: true, version: node.nodeVersion, mode, domainEnrollment: true, reverseWSS: true,
       files: true, managedProcess: true, processCount: processes.processCount,
-      memoryBytes: status.memory.totalBytes, screenshotBytes, screenTap, adbRequired: false, adbBootstrap: mode === "shell" };
+      memoryBytes: status.memory.totalBytes, screenshotBytes, screenTap, adbRequired: false,
+      adbBootstrap: mode === "shell" || mode === "rootd" };
   } finally {
     if (terminalProcess) await invoke("process", { action: "signal", processId: terminalProcess.processId, signal: "SIGTERM" }).catch(()=>{});
     if (created) await invoke("file", { action: "remove", path: directory, recursive: true });

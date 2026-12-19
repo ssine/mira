@@ -29,6 +29,11 @@ import android.widget.Spinner;
 import android.widget.TextView;
 import android.widget.Toast;
 
+import org.json.JSONArray;
+import org.json.JSONObject;
+
+import java.io.File;
+
 @SuppressLint("SetTextI18n")
 public final class MainActivity extends Activity {
     private static final int REQUEST_CAPTURE = 1001;
@@ -94,7 +99,7 @@ public final class MainActivity extends Activity {
         content.addView(version);
 
         TextView explanation = new TextView(this);
-        explanation.setText("Enter your Mira Server URL, then Save and start. Approve this device on the Server website after checking its verification code. Auto mode uses authorized root when available, otherwise Android app permissions.");
+        explanation.setText("Enter your Mira Server URL, then Save and start. Approve this device on the Server website after checking its verification code. Service mode uses the phone's maintenance interface to start a local privileged worker. Mira keeps its app identity; the maintenance session ends on reboot.");
         explanation.setPadding(0, dp(8), 0, dp(16));
         content.addView(explanation);
 
@@ -103,7 +108,11 @@ public final class MainActivity extends Activity {
 
         label(content, "Privilege mode");
         modeInput = new Spinner(this);
-        String[] modes = new String[] {"Auto (root, then app)", "Root only", "App only", "ADB Shell (UID 2000)"};
+        String[] modes = new String[] {
+                "Auto (root, then app)", "Root only", "App only",
+                "Service interface (ADB Shell · UID 2000)",
+                "Maintenance service (rootd · UID 0)"
+        };
         modeInput.setAdapter(new ArrayAdapter<>(this, android.R.layout.simple_spinner_dropdown_item, modes));
         content.addView(modeInput);
 
@@ -121,7 +130,7 @@ public final class MainActivity extends Activity {
         LinearLayout shellControls = new LinearLayout(this);
         shellControls.setOrientation(LinearLayout.VERTICAL);
         content.addView(shellControls);
-        label(shellControls, "Android 11+ · Save and start, then pair in split screen with Developer options → Wireless debugging. Trusted Mira Nodes can run commands, access files and control the screen as shell. Turning off debugging leaves the worker running. Stop Mira to end it. SSH stays in app mode.");
+        label(shellControls, "Android 11+ · Open the system maintenance interface, then pair this phone in split screen with Developer options → Wireless debugging. The interface runs at UID 2000. Turning off debugging leaves it running; Stop Mira ends it. SSH stays in app mode.");
         button(shellControls, "Open developer options", view -> {
             try { startActivity(new Intent(Settings.ACTION_APPLICATION_DEVELOPMENT_SETTINGS)); }
             catch (RuntimeException error) {
@@ -130,10 +139,34 @@ public final class MainActivity extends Activity {
         });
         button(shellControls, "Pair this phone", view -> configureShell(true));
         button(shellControls, "Enter connection port", view -> configureShell(false));
+        LinearLayout maintenanceControls = new LinearLayout(this);
+        maintenanceControls.setOrientation(LinearLayout.VERTICAL);
+        content.addView(maintenanceControls);
+        TextView maintenanceStatus = new TextView(this);
+        maintenanceStatus.setTextIsSelectable(true);
+        maintenanceStatus.setText("Maintenance service not started.");
+        maintenanceStatus.setPadding(0, dp(10), 0, 0);
+        maintenanceControls.addView(maintenanceStatus);
+        TextView maintenanceDiagnostics = new TextView(this);
+        maintenanceDiagnostics.setTypeface(Typeface.MONOSPACE);
+        maintenanceDiagnostics.setTextSize(11);
+        maintenanceDiagnostics.setTextIsSelectable(true);
+        maintenanceDiagnostics.setVisibility(View.GONE);
+        maintenanceControls.addView(maintenanceDiagnostics);
+        Button maintenanceButton = button(maintenanceControls, "Start maintenance service", null);
+        maintenanceButton.setOnClickListener(view -> startRootd(
+                maintenanceStatus, maintenanceDiagnostics, maintenanceButton));
+        button(maintenanceControls, "Show diagnostics", view -> {
+            boolean show = maintenanceDiagnostics.getVisibility() != View.VISIBLE;
+            maintenanceDiagnostics.setVisibility(show ? View.VISIBLE : View.GONE);
+            ((Button) view).setText(show ? "Hide diagnostics" : "Show diagnostics");
+        });
+        maintenanceControls.setVisibility(View.GONE);
         shellControls.setVisibility(View.GONE);
         modeInput.setOnItemSelectedListener(new AdapterView.OnItemSelectedListener() {
             @Override public void onItemSelected(AdapterView<?> parent, View view, int position, long id) {
-                shellControls.setVisibility(position == 3 ? View.VISIBLE : View.GONE);
+                shellControls.setVisibility(position == 3 || position == 4 ? View.VISIBLE : View.GONE);
+                maintenanceControls.setVisibility(position == 4 ? View.VISIBLE : View.GONE);
             }
             @Override public void onNothingSelected(AdapterView<?> parent) {}
         });
@@ -204,7 +237,10 @@ public final class MainActivity extends Activity {
         NodeConfig value = NodeConfig.load(this);
         serverInput.setText(value.serverUrl);
         nodeInput.setText(value.nodeKey);
-        modeInput.setSelection(value.requestedMode.equals("root") ? 1 : value.requestedMode.equals("app") ? 2 : value.requestedMode.equals("shell") ? 3 : 0);
+        modeInput.setSelection(value.requestedMode.equals("root") ? 1
+                : value.requestedMode.equals("app") ? 2
+                : value.requestedMode.equals("shell") ? 3
+                : value.requestedMode.equals("rootd") ? 4 : 0);
         autoStartInput.setChecked(value.autoStart);
         updateStatus();
     }
@@ -212,8 +248,9 @@ public final class MainActivity extends Activity {
     private void saveAndStart() {
         String mode = modeInput.getSelectedItemPosition() == 1 ? "root"
                 : modeInput.getSelectedItemPosition() == 2 ? "app"
-                : modeInput.getSelectedItemPosition() == 3 ? "shell" : "auto";
-        if ("shell".equals(mode) && Build.VERSION.SDK_INT < 30) {
+                : modeInput.getSelectedItemPosition() == 3 ? "shell"
+                : modeInput.getSelectedItemPosition() == 4 ? "rootd" : "auto";
+        if (("shell".equals(mode) || "rootd".equals(mode)) && Build.VERSION.SDK_INT < 30) {
             Toast.makeText(this, "Wireless debugging requires Android 11 or later", Toast.LENGTH_LONG).show();
             return;
         }
@@ -227,7 +264,7 @@ public final class MainActivity extends Activity {
             return;
         }
         WirelessShell activeShell = MiraNodeService.shell();
-        if (mode.equals("shell") && mode.equals(before.requestedMode)
+        if ((mode.equals("shell") || mode.equals("rootd")) && mode.equals(before.requestedMode)
                 && value.nodeKey.equals(before.nodeKey) && value.serverUrl.equals(before.serverUrl)
                 && activeShell != null && activeShell.ready()) {
             // Re-saving unchanged settings must not tear down a detached worker.
@@ -239,8 +276,8 @@ public final class MainActivity extends Activity {
     private void configureShell(boolean pair) {
         WirelessShell shell = MiraNodeService.shell();
         if (shell == null || shell.ready()) {
-            Toast.makeText(this, shell == null ? "Select ADB Shell and Save and start first"
-                    : "The shell worker is already running", Toast.LENGTH_LONG).show();
+            Toast.makeText(this, shell == null ? "Select the service interface and Save and start first"
+                    : "The service interface is already ready", Toast.LENGTH_LONG).show();
             return;
         }
         LinearLayout fields = new LinearLayout(this);
@@ -273,12 +310,86 @@ public final class MainActivity extends Activity {
                         return;
                     }
                     if (!shell.submit(pair ? 0 : number, pair ? number : 0, code)) {
-                        Toast.makeText(this, "Check the current shell status", Toast.LENGTH_SHORT).show();
+                        Toast.makeText(this, "Check the current service interface status", Toast.LENGTH_SHORT).show();
                     }
                     dialog.dismiss();
                 }));
         dialog.setOnDismissListener(ignored -> { if (pin != null) pin.setText(""); });
         dialog.show();
+    }
+
+    private void startRootd(TextView status, TextView diagnostics, Button button) {
+        button.setEnabled(false);
+        status.setText("Preparing maintenance components…");
+        diagnostics.setText("");
+        new Thread(() -> {
+            StringBuilder log = new StringBuilder();
+            try {
+                File assets = RootdAssets.install(this);
+                runOnUiThread(() -> status.setText("Opening service interface…"));
+                RootdControlClient.request(this, new JSONObject()
+                        .put("action", "install")
+                        .put("source", assets.getAbsolutePath()));
+                runOnUiThread(() -> status.setText("Establishing maintenance session…"));
+                JSONObject started = RootdControlClient.request(this,
+                        new JSONObject().put("action", "start"));
+                String processId = started.optString("processId", "");
+                if (processId.isEmpty()) throw new Exception("maintenance process id missing");
+                long cursor = 0;
+                while (true) {
+                    JSONObject view = RootdControlClient.request(this, new JSONObject()
+                            .put("action", "poll")
+                            .put("processId", processId)
+                            .put("cursor", cursor));
+                    JSONObject output = view.optJSONObject("output");
+                    if (output != null) {
+                        cursor = output.optLong("cursor", cursor);
+                        JSONArray chunks = output.optJSONArray("chunks");
+                        if (chunks != null) {
+                            for (int i = 0; i < chunks.length(); i++) {
+                                JSONObject chunk = chunks.optJSONObject(i);
+                                if (chunk != null) log.append(chunk.optString("text", ""));
+                            }
+                        }
+                    }
+                    if (log.length() > 12_000) log.delete(0, log.length() - 12_000);
+                    String text = log.toString();
+                    runOnUiThread(() -> diagnostics.setText(text));
+                    if (!view.optBoolean("running", false)) break;
+                    Thread.sleep(500);
+                }
+                boolean ready = false;
+                for (int attempt = 0; attempt < 20; attempt++) {
+                    JSONObject state = RootdControlClient.request(this,
+                            new JSONObject().put("action", "status"));
+                    if ("ready".equals(state.optString("rootd"))) {
+                        ready = true;
+                        break;
+                    }
+                    Thread.sleep(250);
+                }
+                boolean serviceReady = ready;
+                runOnUiThread(() -> {
+                    status.setText(serviceReady ? "Maintenance service ready"
+                            : "Maintenance session ended");
+                    button.setEnabled(true);
+                });
+            } catch (Exception error) {
+                String rawMessage = error.getMessage() == null ? error.toString() : error.getMessage();
+                String statusMessage;
+                if (rawMessage.contains("already attempted")) {
+                    statusMessage = "This boot already has a maintenance session attempt. Reboot before retrying.";
+                } else {
+                    statusMessage = "Maintenance service unavailable.";
+                }
+                String detail = log + "\n" + rawMessage;
+                runOnUiThread(() -> {
+                    status.setText(statusMessage);
+                    diagnostics.setText(detail);
+                    button.setEnabled(true);
+                });
+            }
+        }, "mira-rootd-start").start();
     }
 
     private void requestScreenCapture() {
@@ -365,11 +476,12 @@ public final class MainActivity extends Activity {
         content.addView(label);
     }
 
-    private void button(LinearLayout content, String label, View.OnClickListener listener) {
+    private Button button(LinearLayout content, String label, View.OnClickListener listener) {
         Button button = new Button(this);
         button.setText(label);
         button.setOnClickListener(listener);
         content.addView(button);
+        return button;
     }
 
     private int dp(int value) {

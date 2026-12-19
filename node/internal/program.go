@@ -35,6 +35,10 @@ func RunSystemRole(ctx context.Context, args []string, stdin io.Reader, stdout, 
 		err = accountegress.ProbeGuard(args[1:])
 	case "android-shell-launch", "android-shell-worker":
 		err = runAndroidShell(ctx, args, stdin)
+	case "android-root-worker":
+		err = runAndroidRootWorker(ctx, args, stdin)
+	case "android-rootd-launch":
+		err = runAndroidRootdLaunch(ctx, args, stdin)
 	case "node-worker":
 		err = RunNodeWorker(ctx, args[1:])
 	case "server-worker":
@@ -63,7 +67,8 @@ func isSystemRole(args []string) bool {
 	if len(args) == 0 {
 		return false
 	}
-	if args[0] == "android-shell-launch" || args[0] == "android-shell-worker" {
+	if args[0] == "android-shell-launch" || args[0] == "android-shell-worker" ||
+		args[0] == "android-root-worker" || args[0] == "android-rootd-launch" {
 		return true
 	}
 	if args[0] == "egress-guard-setup" || args[0] == "egress-guard-probe" || args[0] == "node-worker" || args[0] == "server-worker" || args[0] == "supervisor" || args[0] == "supervisor-check" || args[0] == "ssh-worker" || args[0] == "--internal-ssh-worker" || args[0] == "ssh-command-worker" || args[0] == "antigravity-worker" || args[0] == "claude-worker" {

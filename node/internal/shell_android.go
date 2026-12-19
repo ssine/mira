@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/ssine/mira/node/internal/androidshell"
+	"github.com/ssine/mira/node/internal/privilegedworker"
 )
 
 func newShellBackend(r *capabilityRuntime) (shellBackend, error) {
@@ -99,4 +100,27 @@ func runAndroidShell(ctx context.Context, args []string, stdin io.Reader) error 
 		}
 		return nil
 	}, handler)
+}
+
+// runAndroidRootWorker is the UID 0 side of the rootd bridge. It receives the
+// one-shot loopback secret over the rootd pipe, then serves the same bounded
+// capability handler used by the ADB shell worker. It deliberately never loads
+// the Node configuration or connects to Mira Server.
+func runAndroidRootWorker(ctx context.Context, args []string, stdin io.Reader) error {
+	if os.Getuid() != 0 || os.Geteuid() != 0 || len(args) != 1 {
+		return errors.New("Android root worker role requires UID 0")
+	}
+	var boot privilegedworker.Bootstrap
+	if err := json.NewDecoder(io.LimitReader(stdin, 64<<10)).Decode(&boot); err != nil ||
+		boot.Port < 1 || boot.Port > 65535 || boot.Secret == [32]byte{} || len(boot.Roots) == 0 {
+		return errors.New("invalid root worker launch request")
+	}
+	r, err := newCapabilityRuntime(config{AllowedRoots: boot.Roots})
+	if err != nil {
+		return err
+	}
+	defer r.close()
+	handler := &shellHandler{runtime: r}
+	defer handler.shutdown()
+	return privilegedworker.Serve(ctx, boot, handler)
 }

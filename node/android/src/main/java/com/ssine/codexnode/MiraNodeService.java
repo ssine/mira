@@ -192,7 +192,8 @@ public final class MiraNodeService extends Service {
                     return;
                 }
                 clearShell();
-                WirelessShell next = "shell".equals(effectiveMode) ? new WirelessShell(this) : null;
+                WirelessShell next = "shell".equals(effectiveMode) || "rootd".equals(effectiveMode)
+                        ? new WirelessShell(this) : null;
                 process = builder.start();
                 wirelessShell = next;
                 nodeProcess = process;
@@ -242,6 +243,7 @@ public final class MiraNodeService extends Service {
 
     private String determineMode(String requestedMode) throws Exception {
         if (requestedMode.equals("shell")) return "shell";
+        if (requestedMode.equals("rootd")) return "rootd";
         if (requestedMode.equals("app")) {
             return "app";
         }

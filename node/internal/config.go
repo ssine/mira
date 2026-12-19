@@ -25,6 +25,7 @@ type config struct {
 	PrivilegeMode      string
 	BridgeURL          string
 	BridgeToken        string
+	RootdControlSocket string
 	ExitWithParent     bool
 	CodexBinary        string
 	CodexAccountID     string // local derived-state scope; never a Mira credential
@@ -48,6 +49,7 @@ type fileConfig struct {
 	PrivilegeMode      string   `json:"privilegeMode"`
 	BridgeURL          string   `json:"bridgeUrl"`
 	BridgeToken        string   `json:"bridgeToken"`
+	RootdControlSocket string   `json:"rootdControlSocket"`
 	ExitWithParent     bool     `json:"exitWithParent"`
 	CodexBinary        string   `json:"codexBinary"`
 	AppServerAutoStart *bool    `json:"appServerAutoStart"`
@@ -210,8 +212,9 @@ func loadConfigArgs(args []string) (config, error) {
 	if privilegeMode == "" {
 		privilegeMode = "auto"
 	}
-	if privilegeMode != "auto" && privilegeMode != "root" && privilegeMode != "app" && !(runtime.GOOS == "android" && privilegeMode == "shell") {
-		return config{}, fmt.Errorf("privilegeMode must be auto, root, app or Android shell")
+	if privilegeMode != "auto" && privilegeMode != "root" && privilegeMode != "app" &&
+		!(runtime.GOOS == "android" && (privilegeMode == "shell" || privilegeMode == "rootd")) {
+		return config{}, fmt.Errorf("privilegeMode must be auto, root, app, Android shell or Android rootd")
 	}
 	bridgeURL := strings.TrimRight(stored.BridgeURL, "/")
 	if value := firstEnv("MIRA_NODE_ANDROID_BRIDGE_URL", "ANDROID_NATIVE_BRIDGE_URL"); value != "" {
@@ -229,6 +232,13 @@ func loadConfigArgs(args []string) (config, error) {
 		if bridgeToken == "" {
 			return config{}, fmt.Errorf("bridgeToken is required when bridgeUrl is set")
 		}
+	}
+	rootdControlSocket := stored.RootdControlSocket
+	if value := firstEnv("MIRA_NODE_ROOTD_CONTROL_SOCKET", "ANDROID_NATIVE_ROOTD_CONTROL_SOCKET"); value != "" {
+		rootdControlSocket = value
+	}
+	if rootdControlSocket != "" && !filepath.IsAbs(rootdControlSocket) {
+		return config{}, fmt.Errorf("rootdControlSocket must be an absolute path")
 	}
 	exitWithParent := stored.ExitWithParent
 	if value := firstEnv("MIRA_NODE_EXIT_WITH_PARENT", "ANDROID_NATIVE_EXIT_WITH_PARENT"); value != "" {
@@ -321,7 +331,8 @@ func loadConfigArgs(args []string) (config, error) {
 		Transport: transportMode, ServerURL: serverURL, Token: token, IdentityFile: identityFile, NodeKey: nodeKey, AllowedRoots: roots,
 		HeartbeatInterval: time.Duration(heartbeatSeconds) * time.Second,
 		PrivilegeMode:     privilegeMode, BridgeURL: bridgeURL, BridgeToken: bridgeToken,
-		ExitWithParent: exitWithParent, CodexBinary: codexBinary,
+		RootdControlSocket: rootdControlSocket,
+		ExitWithParent:     exitWithParent, CodexBinary: codexBinary,
 		AppServerAutoStart: autoStart, AppServerListenURL: listenURL,
 		AppServerCodexHome: codexHome, ConfigOverrides: overrides,
 		CodexMemoryBudget: parsedBudget,

@@ -74,6 +74,7 @@ jobs:
           sdkmanager "platforms;android-35" "build-tools;35.0.0" "ndk;${ndk_version}"
           export ANDROID_NDK_HOME="$ANDROID_HOME/ndk/$ndk_version"
           gradle -p node/android --no-daemon assembleRelease
+          bash node/android/verify-maintenance-assets.sh node/android/build/outputs/apk/release/mira-node-release.apk
           mkdir -p dist/android-acceptance
           cp node/android/build/outputs/apk/release/mira-node-release.apk dist/android-acceptance/mira-screen-capture.apk
           git rev-parse HEAD > dist/android-acceptance/SOURCE_COMMIT
@@ -137,6 +138,7 @@ jobs:
           ndk_version=$(<node/android/NDK_VERSION)
           sdkmanager "platforms;android-35" "build-tools;35.0.0" "ndk;${ndk_version}"
           gradle -p node/android --no-daemon assembleRelease
+          bash node/android/verify-maintenance-assets.sh node/android/build/outputs/apk/release/mira-node-release.apk
           version=$(<VERSION)
           apk="mira_${version}_android_arm64.apk"
           mkdir -p "$RUNNER_TEMP/android"

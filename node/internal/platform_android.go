@@ -130,8 +130,9 @@ func (runtimeValue *capabilityRuntime) machineStatus(ctx context.Context) (map[s
 			status["androidPermissions"] = map[string]any{"error": err.Error()}
 		} else {
 			if fields, ok := permissions.(map[string]any); ok {
-				fields["root"] = os.Geteuid() == 0
-				if os.Geteuid() == 0 {
+				root := os.Geteuid() == 0 || (runtimeValue.rootd != nil && runtimeValue.rootd.State() == "ready")
+				fields["root"] = root
+				if root {
 					fields["screenCapture"] = "ready"
 				}
 			}
@@ -188,6 +189,13 @@ func (runtimeValue *capabilityRuntime) machineStatus(ctx context.Context) (map[s
 			}
 		}
 	}
+	if r := runtimeValue.rootd; r != nil {
+		worker := map[string]any{"state": r.State(), "targetUid": 0}
+		if detail := r.LastError(); detail != "" {
+			worker["error"] = detail
+		}
+		status["rootdWorker"] = worker
+	}
 	return status, nil
 }
 
@@ -197,7 +205,8 @@ func commandOutputLimitedStatus(ctx context.Context, name string, args ...string
 }
 
 func (runtimeValue *capabilityRuntime) advertisedCapabilities(context.Context) map[string]any {
-	rootEnabled := os.Geteuid() == 0
+	rootWorkerReady := runtimeValue.rootd != nil && runtimeValue.rootd.State() == "ready"
+	rootEnabled := os.Geteuid() == 0 || rootWorkerReady
 	bridgeEnabled := runtimeValue.bridge != nil
 	result := map[string]any{
 		"appServer": false, "shell": false, "files": true, "processes": true, "pty": false,
@@ -217,6 +226,13 @@ func (runtimeValue *capabilityRuntime) advertisedCapabilities(context.Context) m
 		result["screenBackend"] = "adb-shell"
 		result["permissionModel"] = "wireless-debugging"
 		result["androidShellState"] = s.State()
+	}
+	if runtimeValue.rootd != nil {
+		result["rootdWorkerState"] = runtimeValue.rootd.State()
+		if rootWorkerReady {
+			result["screenBackend"] = "root-worker"
+			result["permissionModel"] = "root-provider"
+		}
 	}
 	return result
 }

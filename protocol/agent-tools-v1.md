@@ -4,8 +4,8 @@ The engine-independent tool catalog and invocation API reuse Mira's existing
 CapabilityService. These are HTTP JSON endpoints, not an MCP transport. A runtime
 adapter exposes the catalog through its own tool protocol, such as Claude's MCP.
 
-Authentication is the existing approved Node Bearer credential or administrator
-cookie. Every browser POST requires `X-Mira-CSRF`. No new identity or credential
+Authentication is the existing approved Node Bearer userential or administrator
+cookie. Every browser POST requires `X-Mira-CSRF`. No new identity or userential
 is introduced. Revocation, allowed roots, operation bounds, execution-context
 selection, output cursors and capability audit behavior remain unchanged.
 
@@ -89,9 +89,10 @@ Transfer timeouts apply per request, and caller cancellation stops subsequent
 chunks. Managed-runtime instructions direct Agents to these adapters for large
 files instead of exposing chunk management to the user.
 
-## Android ADB Shell mode
+## Android service interface mode
 
-Only local app settings select `privilegeMode: "shell"`. This adds no caller-selectable
+The service interface is carried by Android's ADB Shell provider. Only local app settings
+select `privilegeMode: "shell"`. This adds no caller-selectable
 execution context or ADB endpoint. The Android Node reports its own app UID in `native.uid`,
 the worker's target UID in `androidShell.targetUid` and availability in `androidShell.state`.
 The capability advertisement includes `screenBackend: "adb-shell"` and `androidShellState`.
@@ -105,7 +106,17 @@ the app's granted accessibility service. SSH, SCP and SFTP retain the app UID.
 Wireless debugging is used for local startup. The Node and worker share one authenticated
 loopback connection across Server reconnects. Worker loss invalidates managed process IDs.
 Calls requiring the worker fail while unavailable. Never retry an interrupted operation
-automatically or silently substitute an app-UID process. See the [Android guide](../node/android/README.md#adb-shell-on-android-11-and-later).
+automatically or silently substitute an app-UID process. See the [Android guide](../node/android/README.md#service-interface-on-android-11-and-later).
+
+`privilegeMode: "rootd"` is the public Service Mode variant. It uses the same shell provider only
+as a maintenance-session bootstrap path. The
+app-UID Node writes a one-time bootstrap, the shell worker runs the Mira
+`android-rootd-launch` role, and rootd starts a separate UID 0
+`android-root-worker`. The worker proves a one-time loopback secret and serves the same
+bounded `file`, preview, managed `process` and system `screen` handler. It has no Node
+identity and never connects to the Server. Capability status reports
+`rootdWorkerState`, `screenBackend: "root-worker"` and `osIdentity: "uid:0"` for
+operations routed to it. The main Node and SSH remain at the app UID.
 
 ## Windows execution context
 

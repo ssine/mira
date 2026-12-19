@@ -57,6 +57,7 @@ jobs:
           ndk_version=$(<node/android/NDK_VERSION)
           sdkmanager "platforms;android-35" "build-tools;35.0.0" "ndk;${ndk_version}"
           gradle -p node/android --no-daemon assembleRelease
+          bash node/android/verify-maintenance-assets.sh node/android/build/outputs/apk/release/mira-node-release.apk
           version=$(<VERSION)
           mkdir -p dist
           cp node/android/build/outputs/apk/release/mira-node-release.apk "dist/mira_${version}_android_arm64.apk"

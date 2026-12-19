@@ -3,7 +3,7 @@
 Users should install the signed APK from [GitHub Releases](https://github.com/ssine/mira/releases/latest).
 The app displays its unified Mira version and provides **Check for updates**. Android confirms
 installation and verifies the existing signing identity; official upgrades retain app data and Node
-credentials. Migrating from a debug-signed APK requires a one-time reinstall and enrollment.
+userentials. Migrating from a debug-signed APK requires a one-time reinstall and enrollment.
 See [INSTALL.md](../../INSTALL.md) for the complete installation and update flow.
 
 The APK also opens the Server console and supports native completion notifications without Google push. See [Android console](../../docs/android-console.md) for setup, authentication, notification delivery and background limits.
@@ -39,8 +39,10 @@ Java app layer
 ```
 
 In root mode, the Java service launches the same Go executable through `su`. File, process and
-system screen operations then execute directly under the granted root identity. All modes retain
-the token-protected app bridge for Android APIs and Unicode text input.
+system screen operations then execute directly under the granted root identity. Rootd mode keeps
+the main Go Node at the app identity and starts a separate UID 0 capability worker through a
+local maintenance service. All modes retain the token-protected app bridge for Android APIs and
+Unicode text input.
 
 `screen text` sets the focused editable field through accessibility in app mode and for
 Unicode, control characters or literal `%s` in root and ADB Shell modes. Enable Mira's **non-root UI control**
@@ -58,21 +60,24 @@ The file browser starts at `/` in every mode. Each identity is subject to Androi
 and SELinux. Shell generally cannot access app-private files, including Mira's own data.
 
 The APK does not need a shared Server token. Before its first request the embedded Node creates and
-persists its own credential, submits only the credential hash with an enrollment request, and
+persists its own userential, submits only the userential hash with an enrollment request, and
 reports the six-digit verification code in the app status. After an administrator approves the
-request, the same credential becomes usable and the returned Node ID is atomically added to the
+request, the same userential becomes usable and the returned Node ID is atomically added to the
 identity in the application's no-backup directory. `Reset identity and enroll again` deletes it;
 the Server-side Node record remains revoked or historical until the administrator manages it.
 
-## ADB Shell on Android 11 and later
+## Service interface on Android 11 and later
 
-This optional mode grants every trusted Mira Node the ability to use this phone's shell
-privileges. Select it only on a trusted installation. **Auto** continues to try root then app.
+The service interface uses Android's ADB Shell provider as a local maintenance endpoint.
+It grants every trusted Mira Node the ability to use the phone's UID 2000 service identity.
+Select it only on a trusted installation. **Auto** continues to try root then app.
 Mira includes a Go ADB client. Pairing needs no computer, Shizuku or separate ADB app.
 The isolated debug APK and the signed release have separate app data. Pair the release
 once even if you already paired the debug package. Updates of the same app retain its key.
 
-1. Select **ADB Shell (UID 2000)** and tap **Save and start**. Complete normal Mira enrollment
+1. Select **Service interface (ADB Shell · UID 2000)** or
+   **Maintenance service (rootd · UID 0)** and tap **Save and start**.
+   Complete normal Mira enrollment
    if required. The Mira Server verification code is separate from the Android pairing code.
 2. On a trusted Wi-Fi network, open Android **Developer options → Wireless debugging**.
    Enable it and choose **Pair device with pairing code**. Keep the dialog visible in split screen.
@@ -82,12 +87,12 @@ once even if you already paired the debug package. Updates of the same app retai
 4. Mira discovers the local connection port with Android NSD. If discovery fails, tap
    **Enter connection port** and use the port next to the IP address on the main Wireless
    debugging page. It differs from the pairing port and can change on each activation.
-5. Wait for **Ready · UID 2000**. You can now switch off Wireless debugging. The worker
+5. Wait for **Service interface ready · UID 2000**. You can now switch off Wireless debugging. The worker
    stays connected to the app over loopback. **Stop** in Mira or saving a different mode
    ends the worker. To remove future access, also forget the paired client in Android settings.
 
 Wireless debugging starts a second copy of the APK's native executable as Android shell.
-The app-UID Go Node owns the Server connection and credentials. It checks a one-time launch
+The app-UID Go Node owns the Server connection and userentials. It checks a one-time launch
 proof via a Binder call from UID 2000 before using the local worker connection. ADB carries
 no file operations, managed jobs or screen traffic after launch. SSH, SCP and SFTP retain
 the Node's app identity. System screenshots, hierarchy and gestures in shell mode do not
@@ -100,6 +105,48 @@ end the worker. Re-enable Wireless debugging to start another one. Pair again on
 key was forgotten or expired. Mira never changes Android's debugging setting itself.
 While the worker is unavailable, shell operations fail without replay or an automatic
 change to app privileges. **App only** remains available as an explicit choice.
+
+### Service mode
+
+Service mode keeps the split-identity boundary. The app-UID Node owns the Server connection,
+userentials and control-plane state. It starts the existing ADB Shell provider only to reach the
+shell-domain rootd socket. That shell provider launches the same immutable Mira native image with
+the `android-rootd-launch` role; rootd then starts `android-root-worker` as UID 0.
+
+The launcher sends a one-time bootstrap over rootd's pipe. The root worker connects back to a
+loopback HTTP/2 listener and proves the one-time secret before serving the existing bounded
+file/process/screen handler. It never reads the Node config, enrolls as a second Node or carries a
+Server userential. `rootdctl` is not required by the APK; it remains only a standalone diagnostic
+client in the separate component archive.
+
+Select **Maintenance service (rootd · UID 0)** and save. If rootd is already running, the worker starts
+automatically. If rootd is absent, the Node remains online and reports `waiting_for_rootd`; after
+the provider becomes available, the worker starts without re-enrolling the Node. The bootstrap
+file is removed after the launcher reads it, and stopping the Node closes the root worker.
+
+The UI describes this as a boot-scoped maintenance session. The main Node remains at app identity,
+only the worker uses service identity, and reboot ends the session. Low-level kernel details stay
+out of the normal status view; they are available under **Show diagnostics**.
+
+### Maintenance service initialization
+
+When the service interface is ready and Service mode is selected, the settings page exposes
+**Start maintenance service**. The signed release APK includes the maintenance components under
+`assets/rootd/`; debug and release use the same bootstrap path.
+
+The flow is:
+
+1. verify and copy the packaged `mira-maintd` and `mira-rootd` assets into app-private storage;
+2. ask the app-UID Go Node over its private control socket to install them into
+   `/data/local/tmp` through the authenticated shell worker;
+3. run `mira-maintd check` and `mira-maintd scan --cpu 0` (one retry);
+4. run `mira-maintd run-rootd --cpu 0 --burst 4096` once;
+5. wait for rootd, launch the UID 0 Mira worker, and report the session state.
+
+The Go Node delegates all privileged operations to the existing shell worker; the
+Java UI never executes a local process as shell. A failed initialization is not automatically
+retried in the same boot. The packaged assets are checked against `assets/rootd/SHA256SUMS` before
+installation.
 
 ## Build and operation
 
@@ -139,8 +186,8 @@ Android signing identity, uploads `mira-android-acceptance`, and skips all relea
 draft, tag and container publication steps.
 
 Root-created Node identities inherit the app-private directory's owner and SELinux label, retaining
-0600 permissions. Switching root/app mode must keep the same credential and approval; never solve
-ownership failures by making credentials world-readable or disabling SELinux. A root launch also
+0600 permissions. Switching root/app mode must keep the same userential and approval; never solve
+ownership failures by making userentials world-readable or disabling SELinux. A root launch also
 repairs identities created by earlier builds without replacing their content.
 
 Enable **Start after reboot or app upgrade** to opt into recovery. Some OEMs (including the tested

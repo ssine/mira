@@ -16,6 +16,7 @@ type capabilityRuntime struct {
 	realRoots       []string
 	bridge          *androidBridge
 	shell           shellBackend
+	rootd           *rootdBackend
 	processMu       sync.Mutex
 	processes       map[string]*managedProcess
 	ptyMu           sync.Mutex
@@ -82,12 +83,19 @@ func newCapabilityRuntime(configuration config) (*capabilityRuntime, error) {
 		value.roots = append(value.roots, cleaned)
 		value.realRoots = append(value.realRoots, resolved)
 	}
-	if configuration.PrivilegeMode == "shell" {
+	if configuration.PrivilegeMode == "shell" || configuration.PrivilegeMode == "rootd" {
 		shell, err := newShellBackend(value)
 		if err != nil {
 			return nil, err
 		}
 		value.shell = shell
+		if configuration.PrivilegeMode == "rootd" {
+			rootd, err := newRootdBackend(value, shell)
+			if err != nil {
+				return nil, err
+			}
+			value.rootd = rootd
+		}
 	}
 	return value, nil
 }
@@ -100,7 +108,8 @@ func (runtime *capabilityRuntime) execute(
 	if len(params) == 0 {
 		params = json.RawMessage(`{}`)
 	}
-	if runtime.shell != nil && (capability == "file" || capability == "process" || capability == "screen") {
+	if backend := runtime.capabilityBackend(); backend != nil &&
+		(capability == "file" || capability == "process" || capability == "screen") {
 		// The system input utility cannot represent Unicode. Only the
 		// already-authorized Android accessibility path can set these fields.
 		if capability == "screen" {
@@ -112,7 +121,7 @@ func (runtime *capabilityRuntime) execute(
 				return runtime.screen(ctx, p)
 			}
 		}
-		return runtime.shellCall(ctx, capability, params)
+		return shellCallBackend(ctx, backend, capability, params)
 	}
 	switch capability {
 	case "status":
@@ -176,6 +185,9 @@ func commandOutputLimited(ctx context.Context, maximum int, name string, args ..
 }
 
 func (runtime *capabilityRuntime) close() {
+	if runtime.rootd != nil {
+		runtime.rootd.Stop()
+	}
 	if runtime.shell != nil {
 		runtime.shell.Stop()
 	}
