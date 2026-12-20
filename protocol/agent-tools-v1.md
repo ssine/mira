@@ -85,8 +85,8 @@ use offset-checked append after the first chunk and require the existing
 `fileChunkedWrite` advertisement for multi-chunk inputs; they never retry lost
 write responses. Downloads publish their local output only after all chunks
 succeed. Explicit CLI read lengths select a total byte range across chunks.
-Transfer timeouts apply per request, and caller cancellation stops subsequent
-chunks. Managed-runtime instructions direct Agents to these adapters for large
+Legacy transfer timeouts apply per request. Negotiated binary transfers use
+progress deadlines. Caller cancellation stops subsequent chunks. Managed-runtime instructions direct Agents to these adapters for large
 files instead of exposing chunk management to the user.
 
 ## Android service interface mode
@@ -136,3 +136,53 @@ roots apply in both contexts.
 SSH, PTY, App Server, Supervisor and Node worker identities are independent of
 this selection. The administrator-only `reveal` action can show an authorized
 path in the interactive desktop file manager. [File preview protocol](file-preview-v1.md)
+
+## File transfer and control health
+
+A capable Node sends a fresh random `sessionId` and `fileTransferV1: true` in
+its control hello. The resolver returns top-level `fileTransferV1` only for a
+Server and current control connection supporting that transport. Legacy clients
+keep the JSON API. The Server also isolates JSON file reads and writes on the
+target leg when negotiated. An older target continues to use control RPC.
+Negotiation happens before the first write. Never fall back after submission.
+
+The native CLI opens one `mira-file-transfer-v1` connection to
+`/v1/nodes/<id>/file-transfer` as an approved Node, using the existing WebSocket
+subprotocol or HTTPS transport authentication. A transfer holds one of four
+slots per target and 32 globally, also counted against the preview stream
+budget. After validation of the first operation the Server sends only
+`file.transfer` and a transient session ID over the control channel. The
+target connects outbound to `/v1/file-streams/<sessionId>` with the same
+transfer protocol. The approved target identity, exact control socket and
+one-time stream reservation must all match. Preview sockets remain read-only
+and use their own protocol. Queued commands and checks take precedence over
+file session signals.
+
+Each operation starts with a JSON text message carrying `params`, `timeoutMs`
+and optional `size`. The result has `result` and optional `size` or an error.
+Metadata is bounded to 256 KiB. A nonzero size declares exactly that many
+binary bytes, up to 4 MiB, in 64 KiB messages with a final short remainder.
+Only write requests and read results carry data. Every operation goes through
+the existing file authorization, validation, execution identity and audit
+path. The Server buffers at most one operation per transfer in each direction.
+The Node finishes receiving the operation before writing. A dropped reply is
+ambiguous. Only a matching write result advances the confirmed offset.
+
+Each hop renews the inactivity deadline per completed frame or batch. While
+waiting for the result, strictly increasing `progress` records can extend it
+only as the transfer advances. These records never acknowledge a disk write.
+A stalled operation, caller cancellation, disconnect, revocation or control
+replacement closes the stream. Between operations an idle stream expires
+after two minutes. No file bytes, paths or command output enter diagnostics.
+
+The Node includes `controlSession` on existing HTTP heartbeats. A missing or
+mismatched link returns `reconnectControl` to that caller only. The Server
+sends a correlated `control.ping` on the control link roughly every six seconds
+at the default heartbeat interval, sooner on a reported network change.
+The Node echoes the request ID in `control.pong`. A missing reply after eight
+seconds or a failed write retires that exact socket, fails waiting requests
+and triggers reconnect. Cleanup completes before publishing a replacement.
+Older peers omit these fields. Node detail includes transient `controlHealth`
+with online, degraded, reconnecting or offline state, last read/write times,
+check RTT, write queue delay, reconnection statistics and bounded per-transfer
+counters. The existing online/offline filter still works.

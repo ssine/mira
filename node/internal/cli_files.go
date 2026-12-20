@@ -46,7 +46,6 @@ func (client *cliClient) writeFileChunks(ctx context.Context, selector string, p
 	if err != nil {
 		return nil, err
 	}
-	nodeID := selectorValue(node, "nodeId")
 	capabilities, _ := node["capabilities"].(map[string]any)
 	chunked := capabilities["fileChunkedWrite"] == true
 	// Look ahead by one byte so an older Node rejects a large input before we
@@ -66,6 +65,8 @@ func (client *cliClient) writeFileChunks(ctx context.Context, selector string, p
 		}
 		reader = buffered
 	}
+	transfer := cliTransfer{client: client, node: node}
+	defer transfer.close()
 	progress := cliFileProgress{writer: writer, label: "Uploaded"}
 	defer progress.finish()
 	buffer := make([]byte, maxFileBytes)
@@ -83,10 +84,9 @@ func (client *cliClient) writeFileChunks(ctx context.Context, selector string, p
 			break
 		}
 		params["encoding"] = "base64"
-		params["content"] = base64.StdEncoding.EncodeToString(buffer[:count])
 		params["append"], params["offset"] = total > 0, total
 		// Never retry a lost response: the remote write may already have happened.
-		value, err := client.invokeNode(ctx, nodeID, "file", params)
+		value, _, err := transfer.call(ctx, params, buffer[:count])
 		if err != nil {
 			return nil, fmt.Errorf("upload failed after %d confirmed bytes; remote file may be incomplete: %w", total, err)
 		}
@@ -131,6 +131,8 @@ func (client *cliClient) readFileChunks(ctx context.Context, selector string, pa
 	}
 	defer os.Remove(file.Name())
 	defer file.Close()
+	transfer := cliTransfer{client: client, node: node}
+	defer transfer.close()
 	progress := cliFileProgress{writer: writer, label: "Downloaded"}
 	defer progress.finish()
 	var total, size int64
@@ -144,7 +146,7 @@ func (client *cliClient) readFileChunks(ctx context.Context, selector string, pa
 			chunkLength = length - total
 		}
 		params["encoding"], params["offset"], params["length"] = "base64", offset+total, chunkLength
-		value, err := client.invokeNode(ctx, selectorValue(node, "nodeId"), "file", params)
+		value, content, err := transfer.call(ctx, params, nil)
 		if err != nil {
 			return nil, err
 		}
@@ -169,9 +171,11 @@ func (client *cliClient) readFileChunks(ctx context.Context, selector string, pa
 		} else if size != chunkSize {
 			return nil, fmt.Errorf("remote file size changed during download")
 		}
-		content, err := base64.StdEncoding.DecodeString(selectorValue(view, "content"))
-		if err != nil {
-			return nil, err
+		if transfer.wire.Conn == nil {
+			content, err = base64.StdEncoding.DecodeString(selectorValue(view, "content"))
+			if err != nil {
+				return nil, err
+			}
 		}
 		eof, ok := view["eof"].(bool)
 		if !ok || count != int64(len(content)) || count > chunkLength || (count == 0 && !eof) || eof != (chunkOffset+count >= size) {

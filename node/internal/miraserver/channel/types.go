@@ -14,6 +14,7 @@ import (
 	"log/slog"
 	"net/http"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/gorilla/websocket"
@@ -85,16 +86,22 @@ type Result struct {
 }
 
 type socket struct {
+	health        linkHealth
+	failed        func()
 	internalWrite func([]byte) error
 	internalClose func()
 	connection    transport.Conn
 	writeMu       sync.Mutex
+	commands      atomic.Int64
+	drained       *sync.Cond
 	closeOnce     sync.Once
 }
 
 func newSocket(connection transport.Conn, limit int64) *socket {
 	connection.SetReadLimit(limit)
-	return &socket{connection: connection}
+	s := &socket{connection: connection}
+	s.drained = sync.NewCond(&s.writeMu)
+	return s
 }
 
 func (socket *socket) writeJSON(value any) error {
@@ -110,7 +117,42 @@ func (socket *socket) writeText(payload []byte) error {
 }
 
 func (socket *socket) write(messageType int, payload []byte) error {
+	return socket.writeFrame(messageType, payload, false)
+}
+
+// A burst of file opens or closes yields to queued commands and probes.
+// Only small session signals use this lock. File bytes have their own sockets.
+func (socket *socket) fileSignal(value any) error {
+	b, err := json.Marshal(value)
+	if err != nil {
+		return err
+	}
+	return socket.writeFrame(websocket.TextMessage, b, true)
+}
+
+func (socket *socket) writeFrame(messageType int, payload []byte, file bool) (err error) {
+	start := time.Now()
+	defer func() {
+		if err != nil && socket.failed != nil {
+			socket.failed()
+		} else if err == nil {
+			socket.health.lastWrite.Store(time.Now().UnixMilli())
+		}
+	}()
+	if !file {
+		socket.commands.Add(1)
+	}
 	socket.writeMu.Lock()
+	if !file {
+		if socket.commands.Add(-1) == 0 && socket.drained != nil {
+			socket.drained.Broadcast()
+		}
+	} else {
+		for socket.commands.Load() > 0 && socket.drained != nil {
+			socket.drained.Wait()
+		}
+	}
+	socket.health.queueMS.Store(time.Since(start).Milliseconds())
 	defer socket.writeMu.Unlock()
 	if socket.internalWrite != nil {
 		return socket.internalWrite(payload)

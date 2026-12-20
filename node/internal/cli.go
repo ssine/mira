@@ -281,10 +281,14 @@ func (client *cliClient) resolveNode(ctx context.Context, selector string) (map[
 		return nil, fmt.Errorf("--node is required")
 	}
 	var resolved struct {
-		Node map[string]any `json:"node"`
+		FileTransfer bool           `json:"fileTransferV1"`
+		Node         map[string]any `json:"node"`
 	}
 	err := client.request(ctx, http.MethodGet, "/v1/nodes/resolve?"+url.Values{"selector": []string{selector}}.Encode(), nil, &resolved)
 	if err == nil {
+		if resolved.FileTransfer && resolved.Node != nil {
+			resolved.Node["fileTransferV1"] = true
+		}
 		return resolved.Node, nil
 	}
 	var httpError *cliHTTPError

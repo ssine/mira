@@ -85,3 +85,13 @@ for explicit local development endpoints; production endpoints use HTTPS.
 
 Engine.IO's GET/POST separation informed this design, but Mira does not use
 Socket.IO event envelopes, Base64 binary polling or its recovery protocol.
+
+## Binary file transfers
+
+The negotiated `mira-file-transfer-v1` sessions use the existing sequence,
+deduplication and lease rules on both legs. Native senders pack consecutive
+64 KiB binary messages into a single POST, starting at 256 KiB and adapting
+between 64 KiB and 1 MiB based on completed batch duration. A transport retry
+uses the identical encoded batch within the same live session. Commands and
+heartbeats never wait for these batches on the file connection. See the
+[file transfer contract](agent-tools-v1.md#file-transfer-and-control-health).

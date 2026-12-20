@@ -59,6 +59,7 @@ func (service *CapabilityService) SetSiteHandler(handler func(context.Context, *
 }
 
 type InvokeContext struct {
+	transfer      *fileExchange
 	Timeout       time.Duration
 	ThreadID      string
 	RequestID     string
@@ -96,6 +97,9 @@ func (service *CapabilityService) List(ctx context.Context, actor *foundation.Pr
 	}
 	result := make([]map[string]any, 0, len(values))
 	for _, value := range values {
+		if value.Status == "online" && !service.channel.IsConnected(value.NodeID) {
+			value.Status = "offline"
+		}
 		result = append(result, nodes.Summary(value))
 	}
 	return result, nil
@@ -163,7 +167,13 @@ func (service *CapabilityService) Invoke(ctx context.Context, actor *foundation.
 	if timeout > MaximumCapabilityTimeout {
 		timeout = MaximumCapabilityTimeout
 	}
-	result, invokeErr := service.channel.Invoke(ctx, target.NodeID, capability, validated, timeout)
+	var result any
+	var invokeErr error
+	if options.transfer != nil {
+		result, invokeErr = options.transfer.call(ctx, target.NodeID, validated, timeout)
+	} else {
+		result, invokeErr = service.channel.Invoke(ctx, target.NodeID, capability, validated, timeout)
+	}
 	metadata := map[string]any{"capability": capability, "action": "get"}
 	if action, ok := validated["action"].(string); ok {
 		metadata["action"] = action

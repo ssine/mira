@@ -63,6 +63,13 @@ heartbeat refreshes the snapshot after a screen, permission, default-network or 
 state change. A fresh control connection starts with a full sample. Failed uploads do
 not advance the sampling schedule.
 
+The HTTP heartbeat carries the live control session ID. On a default-network
+change it requests an early round-trip check over that same control connection.
+An expired session or repeated failed heartbeats trigger reconnect with bounded
+backoff. Reconnection keeps the local capability worker. Binary file transfers
+open separate, temporary outbound connections and retain the configured file
+execution identity. See the [transfer protocol](../../protocol/agent-tools-v1.md#file-transfer-and-control-health).
+
 Boot properties are cached in the Node process. When the default-network callback is
 available, background interface listings are reused for up to five minutes and invalidated
 by network changes. An explicit device status request always reads live network, process

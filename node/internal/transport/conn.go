@@ -391,3 +391,26 @@ type httpAddr string
 
 func (a httpAddr) Network() string { return "https" }
 func (a httpAddr) String() string  { return string(a) }
+
+// WriteBinaryBatch preserves individual record sequence numbers. A failed HTTP
+// exchange may only resend the same encoded records within this session.
+func (c *clientConn) WriteBinaryBatch(data []byte, frameBytes int) error {
+	if len(data) == 0 || len(data) > 1<<20 || frameBytes <= 0 || (len(data)-1)/frameBytes >= 64 {
+		return fmt.Errorf("invalid binary batch")
+	}
+	c.writeMu.Lock()
+	defer c.writeMu.Unlock()
+	var frames []frame
+	for len(data) > 0 {
+		n := min(frameBytes, len(data))
+		frames = append(frames, frame{2, c.sent + uint64(len(frames)) + 1, data[:n]})
+		data = data[n:]
+	}
+	ctx, done, _ := c.operationContext(false)
+	defer done()
+	if _, err := c.exchange(ctx, "POST", "/send", encode(frames)); err != nil {
+		return err
+	}
+	c.sent += uint64(len(frames))
+	return nil
+}

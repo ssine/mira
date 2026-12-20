@@ -49,12 +49,22 @@ func (client *controlClient) startFileStream(ctx context.Context, message contro
 		u.Path = "/v1/file-streams/" + message.SessionID
 		u.RawQuery = ""
 		u.Fragment = ""
-		dialer := websocket.Dialer{HandshakeTimeout: 15 * time.Second, ReadBufferSize: resourcewire.FrameBytes, WriteBufferSize: resourcewire.FrameBytes, TLSClientConfig: &tls.Config{MinVersion: tls.VersionTLS12, RootCAs: platformCertificatePool()}, Subprotocols: []string{resourcewire.Protocol, "auth." + base64.RawURLEncoding.EncodeToString([]byte(client.token))}}
+		protocol := resourcewire.Protocol
+		if message.Type == "file.transfer" {
+			protocol = resourcewire.TransferProtocol
+		}
+		dialer := websocket.Dialer{HandshakeTimeout: 15 * time.Second, ReadBufferSize: resourcewire.FrameBytes, WriteBufferSize: resourcewire.FrameBytes, TLSClientConfig: &tls.Config{MinVersion: tls.VersionTLS12, RootCAs: platformCertificatePool()}, Subprotocols: []string{protocol, "auth." + base64.RawURLEncoding.EncodeToString([]byte(client.token))}}
 		ws, _, err := transport.Dial(ctx, &dialer, u.String(), nil, client.controlTransportMode())
 		if err != nil {
 			return
 		}
 		defer ws.Close()
+		if message.Type == "file.transfer" {
+			stop := context.AfterFunc(ctx, func() { _ = ws.Close() })
+			defer stop()
+			client.runtime.serveTransfer(ctx, ws)
+			return
+		}
 		ws.SetReadLimit(4096)
 		go func() {
 			defer cancel()

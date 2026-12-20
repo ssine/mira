@@ -96,6 +96,7 @@ type Channel struct {
 	upgrader           websocket.Upgrader
 	detachGrace        time.Duration
 
+	history      map[string]linkHistory
 	mu           sync.Mutex
 	nodeSockets  map[string]*socket
 	pending      map[string]pendingCall
@@ -136,7 +137,7 @@ func New(options Options) (*Channel, error) {
 		db: options.Database, nodes: options.Nodes, auth: options.Auth, audit: audit,
 		logger: logger, detachGrace: detachGrace, trustProxy: options.TrustProxyHeaders, webRouting: options.WebRouting,
 		siteStreamBudget: options.SiteStreamBudget,
-		nodeSockets:      map[string]*socket{}, pending: map[string]pendingCall{}, proxies: map[string]*proxy{},
+		history:          map[string]linkHistory{}, nodeSockets: map[string]*socket{}, pending: map[string]pendingCall{}, proxies: map[string]*proxy{},
 		threadStarts: map[string]*activeThreadStart{}, statusWrites: map[string]chan struct{}{},
 		upgrader: websocket.Upgrader{ReadBufferSize: 4096, WriteBufferSize: 4096,
 			EnableCompression: false, CheckOrigin: func(*http.Request) bool { return true }},
@@ -196,12 +197,16 @@ func (channel *Channel) Handles(request *http.Request) bool {
 		return false
 	}
 	path := request.URL.Path
-	return strings.HasPrefix(path, transport.Prefix) || fileStreamPattern.MatchString(path) || siteStreamPattern.MatchString(path) || nodeConnectPattern.MatchString(path) || appServerPattern.MatchString(path) || sshSessionPattern.MatchString(path)
+	return strings.HasPrefix(path, transport.Prefix) || transferPattern.MatchString(path) || fileStreamPattern.MatchString(path) || siteStreamPattern.MatchString(path) || nodeConnectPattern.MatchString(path) || appServerPattern.MatchString(path) || sshSessionPattern.MatchString(path)
 }
 
 func (channel *Channel) ServeHTTP(response http.ResponseWriter, request *http.Request) {
 	if strings.HasPrefix(request.URL.Path, transport.Prefix) {
 		channel.transports.ServeHTTP(response, request)
+		return
+	}
+	if match := transferPattern.FindStringSubmatch(request.URL.Path); match != nil {
+		channel.serveTransfer(response, request, strings.ToLower(match[1]))
 		return
 	}
 	if match := fileStreamPattern.FindStringSubmatch(request.URL.Path); match != nil {
@@ -347,30 +352,42 @@ func sameBrowserOrigin(request *http.Request, trustProxy bool) bool {
 }
 
 func (channel *Channel) attachNode(nodeID string, connection *socket) {
-	channel.mu.Lock()
-	previous := channel.nodeSockets[nodeID]
-	channel.nodeSockets[nodeID] = connection
-	channel.mu.Unlock()
-	if previous != nil {
-		channel.rejectNodeWork(nodeID)
-		previous.close(websocket.CloseServiceRestart, "replaced")
+	// Only publish after prior session teardown. Teardown may itself notify a
+	// different Node, so never hold a lifecycle lock across that work.
+	for {
+		channel.mu.Lock()
+		if previous := channel.nodeSockets[nodeID]; previous != nil {
+			channel.mu.Unlock()
+			channel.detach(nodeID, previous, "replaced")
+			continue
+		}
+		if retiring := channel.history[nodeID].retiring; retiring != nil {
+			channel.mu.Unlock()
+			<-retiring
+			continue
+		}
+		break
 	}
-	channel.writeNodeStatus(nodeID, map[string]any{"connected": true, "connectedAt": channelTimestamp(), "protocolVersion": 1})
+	if channel.closed {
+		channel.mu.Unlock()
+		connection.connection.Close()
+		return
+	}
+	h := channel.history[nodeID]
+	if !h.lost.IsZero() {
+		h.reconnects++
+		h.recovered = time.Since(h.lost)
+		channel.history[nodeID] = h
+	}
+	connection.failed = func() { channel.detach(nodeID, connection, "write_failed") }
+	channel.nodeSockets[nodeID] = connection
+	channel.writeNodeStatusLocked(nodeID, map[string]any{"connected": true, "connectedAt": channelTimestamp(), "protocolVersion": 1})
+	channel.mu.Unlock()
 	go channel.readNode(nodeID, connection)
 }
 
 func (channel *Channel) readNode(nodeID string, connection *socket) {
-	defer func() {
-		channel.mu.Lock()
-		if channel.nodeSockets[nodeID] != connection {
-			channel.mu.Unlock()
-			return
-		}
-		delete(channel.nodeSockets, nodeID)
-		channel.mu.Unlock()
-		channel.writeNodeStatus(nodeID, map[string]any{"connected": false, "disconnectedAt": channelTimestamp(), "protocolVersion": 1})
-		channel.rejectNodeWork(nodeID)
-	}()
+	defer channel.detach(nodeID, connection, "read_failed")
 	for {
 		_, payload, err := connection.connection.ReadMessage()
 		if err != nil {
@@ -380,6 +397,9 @@ func (channel *Channel) readNode(nodeID string, connection *socket) {
 		if err != nil {
 			connection.close(websocket.CloseInvalidFramePayloadData, "invalid JSON")
 			return
+		}
+		if channel.observeControl(nodeID, connection, message) {
+			continue
 		}
 		if err := channel.handleNodeMessage(nodeID, connection, message); err != nil {
 			channel.logger.Error("Node channel message failed", "nodeId", nodeID, "error", err)
@@ -492,6 +512,9 @@ func (channel *Channel) TrySendToNode(nodeID string, message any) bool {
 }
 
 func (channel *Channel) Invoke(ctx context.Context, nodeID, capability string, params map[string]any, timeout time.Duration) (any, error) {
+	if capability == "file" && (params["action"] == "read" || params["action"] == "write") && channel.FileTransferAvailable(nodeID) {
+		return channel.binaryFileCall(ctx, nodeID, params, timeout)
+	}
 	return channel.invokeControl(ctx, nodeID, "request", capability, params, timeout)
 }
 
@@ -511,17 +534,18 @@ func (channel *Channel) invokeControl(ctx context.Context, nodeID, messageType, 
 	}
 	done := make(chan invocationResult, 1)
 	channel.mu.Lock()
-	if channel.closed {
+	epoch := channel.nodeSockets[nodeID]
+	if channel.closed || epoch == nil {
 		channel.mu.Unlock()
 		return nil, channelError("target Node is offline", 503, "node_offline")
 	}
 	channel.pending[requestID] = pendingCall{nodeID: nodeID, done: done}
 	channel.mu.Unlock()
-	if err := channel.SendToNode(nodeID, map[string]any{"type": messageType, "requestId": requestID, "capability": capability, "params": params}); err != nil {
+	if err := epoch.writeJSON(map[string]any{"type": messageType, "requestId": requestID, "capability": capability, "params": params}); err != nil {
 		channel.mu.Lock()
 		delete(channel.pending, requestID)
 		channel.mu.Unlock()
-		return nil, err
+		return nil, channelError("target Node is offline", 503, "node_offline")
 	}
 	timer := time.NewTimer(timeout)
 	defer timer.Stop()
@@ -541,12 +565,10 @@ func (channel *Channel) invokeControl(ctx context.Context, nodeID, messageType, 
 	}
 }
 
-func (channel *Channel) writeNodeStatus(nodeID string, status any) {
-	channel.mu.Lock()
+func (channel *Channel) writeNodeStatusLocked(nodeID string, status any) {
 	previous := channel.statusWrites[nodeID]
 	done := make(chan struct{})
 	channel.statusWrites[nodeID] = done
-	channel.mu.Unlock()
 	go func() {
 		if previous != nil {
 			<-previous
@@ -564,10 +586,6 @@ func (channel *Channel) writeNodeStatus(nodeID string, status any) {
 }
 
 func (channel *Channel) rejectNodeWork(nodeID string) {
-	channel.CloseSiteStreams(nodeID, "")
-	channel.accounts.CloseNode(nodeID)
-	channel.ssh.DisconnectNode(nodeID)
-	channel.closeFileStreams(nodeID)
 	channel.mu.Lock()
 	for requestID, pending := range channel.pending {
 		if pending.nodeID == nodeID {
@@ -582,6 +600,10 @@ func (channel *Channel) rejectNodeWork(nodeID string) {
 		}
 	}
 	channel.mu.Unlock()
+	channel.CloseSiteStreams(nodeID, "")
+	channel.accounts.CloseNode(nodeID)
+	channel.ssh.DisconnectNode(nodeID)
+	channel.closeFileStreams(nodeID)
 	for _, proxy := range affected {
 		proxy.socket.close(websocket.CloseInternalServerErr, "node disconnected")
 		channel.markProxyClientClosed(proxy, true)

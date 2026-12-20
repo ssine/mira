@@ -67,12 +67,19 @@ func runConfigured(ctx context.Context, configuration config, status *desktopSta
 	}
 	stopResidency := client.startCodexResidency(ctx)
 	defer stopResidency()
+	backoff := 2 * time.Second
 	for ctx.Err() == nil {
 		if err := client.register(ctx); err != nil {
 			client.updateDesktopRegistration()
 			Log("Mira Node registration failed", map[string]any{"error": err.Error()})
-			if !sleepContext(ctx, 3*time.Second) {
+			if !sleepContext(ctx, backoff) {
 				break
+			}
+			if client.nodeID != "" {
+				backoff = min(30*time.Second, backoff*2)
+			} else {
+				// Keep first enrollment responsive while awaiting approval.
+				backoff = 3 * time.Second
 			}
 			continue
 		}
@@ -98,15 +105,20 @@ func runConfigured(ctx context.Context, configuration config, status *desktopSta
 			}
 			client.syncAccountConnections(syncCtx)
 		}()
+		start := time.Now()
 		err := client.serve(ctx, sampler)
+		if time.Since(start) >= time.Minute {
+			backoff = 2 * time.Second
+		}
 		stopSync()
 		<-syncDone
 		if err != nil && ctx.Err() == nil {
 			Log("reverse channel disconnected", map[string]any{"error": err.Error()})
 		}
-		if !sleepContext(ctx, 2*time.Second) {
+		if !sleepContext(ctx, backoff) {
 			break
 		}
+		backoff = min(30*time.Second, backoff*2)
 	}
 	return ctx.Err()
 }

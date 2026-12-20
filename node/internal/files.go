@@ -15,6 +15,8 @@ const maxFileBytes = 4 * 1024 * 1024
 
 type fileParams struct {
 	operationContext context.Context
+	binaryContent    []byte
+	binaryTransfer   bool
 	ArchiveVersion   string  `json:"archiveVersion"`
 	Archive          bool    `json:"archive"`
 	ArchiveEntry     string  `json:"archiveEntry"`
@@ -261,10 +263,15 @@ func (runtime *capabilityRuntime) readFile(target string, params fileParams) (an
 	}
 	content = content[:count]
 	encoding := "utf8"
-	encoded := string(content)
-	if params.Encoding == "base64" {
+	var encoded any
+	if params.binaryTransfer {
+		encoding = "base64" // Preserve the API metadata when adapted back to JSON.
+		encoded = content
+	} else if params.Encoding == "base64" {
 		encoding = "base64"
 		encoded = base64.StdEncoding.EncodeToString(content)
+	} else {
+		encoded = string(content)
 	}
 	return map[string]any{
 		"path": target, "offset": params.Offset, "bytesRead": count, "size": value.Size(),
@@ -275,7 +282,9 @@ func (runtime *capabilityRuntime) readFile(target string, params fileParams) (an
 func (runtime *capabilityRuntime) writeFile(target string, params fileParams) (any, error) {
 	content := []byte(params.Content)
 	var err error
-	if params.Encoding == "base64" {
+	if params.binaryTransfer {
+		content = params.binaryContent
+	} else if params.Encoding == "base64" {
 		content, err = base64.StdEncoding.DecodeString(params.Content)
 		if err != nil {
 			return nil, fmt.Errorf("decode base64 content: %w", err)

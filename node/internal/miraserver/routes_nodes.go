@@ -114,6 +114,7 @@ func (server *Server) routeNodes(ctx context.Context, response http.ResponseWrit
 		}
 		data := []any{}
 		for _, item := range items {
+			server.checkOnline(&item)
 			if capability != "" && item.Capabilities[capability] != true {
 				continue
 			}
@@ -144,6 +145,15 @@ func (server *Server) routeNodes(ctx context.Context, response http.ResponseWrit
 			return true, err
 		}
 		result, err := server.nodes.ResolveNode(ctx, request.URL.Query().Get("selector"), principal.Kind == "admin")
+		if err == nil && result.Status == 200 {
+			if body, ok := result.Body.(map[string]any); ok {
+				if n, ok := body["node"].(miranodes.Node); ok {
+					server.checkOnline(&n)
+					body["node"] = server.nodeView(n)
+					body["fileTransferV1"] = server.channel.FileTransferAvailable(n.NodeID)
+				}
+			}
+		}
 		return true, writeNodeResult(response, result, err)
 	}
 	if match := nodePattern.FindStringSubmatch(path); request.Method == http.MethodGet && match != nil {
@@ -187,6 +197,11 @@ func (server *Server) routeNodes(ctx context.Context, response http.ResponseWrit
 			return true, err
 		}
 		result, err := server.nodes.HeartbeatNode(ctx, match[1], body)
+		if session, _ := body["controlSession"].(string); session != "" && err == nil && result.Status == 200 {
+			if view, ok := result.Body.(map[string]any); ok {
+				view["reconnectControl"] = !server.channel.CheckControl(principal.NodeID, session, body["networkChanged"] == true, body["heartbeatRttMs"])
+			}
+		}
 		return true, writeNodeResult(response, result, err)
 	}
 	if match := desiredPattern.FindStringSubmatch(path); request.Method == http.MethodPut && match != nil {
@@ -285,7 +300,15 @@ func (server *Server) routeNodes(ctx context.Context, response http.ResponseWrit
 	return false, nil
 }
 
+// A persisted connected flag may outlive its socket (e.g. during restart).
+func (server *Server) checkOnline(n *miranodes.Node) {
+	if n.Status == "online" && !server.channel.IsConnected(n.NodeID) {
+		n.Status = "offline"
+	}
+}
+
 func (server *Server) nodeView(node miranodes.Node) map[string]any {
+	server.checkOnline(&node)
 	raw, err := json.Marshal(node)
 	if err != nil {
 		return map[string]any{"nodeId": node.NodeID}
@@ -294,6 +317,7 @@ func (server *Server) nodeView(node miranodes.Node) map[string]any {
 	if err != nil {
 		return map[string]any{"nodeId": node.NodeID}
 	}
+	result["controlHealth"] = server.channel.LinkStatus(node.NodeID, node.Status == "online")
 	result["sshSessionCount"] = server.channel.SSH().SessionCount(node.NodeID)
 	return result
 }

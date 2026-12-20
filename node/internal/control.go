@@ -75,6 +75,7 @@ type registrationResponse struct {
 }
 
 type heartbeatResponse struct {
+	ReconnectControl    bool                  `json:"reconnectControl"`
 	DesiredAppServer    desiredAppServer      `json:"desiredAppServer"`
 	CodexAccounts       []desiredCodexAccount `json:"codexAccounts"`
 	ClaudeAccounts      *[]localClaudeLabel   `json:"claudeAccounts"`
@@ -414,11 +415,23 @@ func (client *controlClient) heartbeat(ctx context.Context, sampler *heartbeatTe
 		body["capabilities"] = client.runtime.advertisedCapabilities(ctx)
 		body["machineStatus"] = status
 	}
+	if sampler.session != "" {
+		body["controlSession"] = sampler.session
+		body["heartbeatRttMs"] = sampler.lastRTT.Milliseconds()
+		if next.signals.networkRevision != sampler.signals.networkRevision {
+			body["networkChanged"] = true
+		}
+	}
 	var response heartbeatResponse
+	started := time.Now()
 	if err := client.postJSON(ctx, "/v1/nodes/"+client.nodeID+"/heartbeat", body, &response); err != nil {
 		client.stopDeniedShell(err)
 		return err
 	}
+	if response.ReconnectControl && sampler.session != "" {
+		return errReconnectControl
+	}
+	next.lastRTT = time.Since(started)
 	*sampler = next
 	client.desired = response.DesiredAppServer
 	client.setLauncherLabels(response.ClaudeAccounts, response.AntigravityAccounts)
@@ -492,8 +505,12 @@ func (client *controlClient) serve(ctx context.Context, sampler heartbeatTelemet
 		connection.Close()
 	}()
 	connection.SetReadLimit(16 * 1024 * 1024)
+	sampler.session, err = randomUUID()
+	if err != nil {
+		return err
+	}
 	if err := client.writeControl(map[string]any{
-		"type": "hello", "nodeId": client.nodeID, "nodeVersion": Version, "protocolVersion": ProtocolVersion,
+		"type": "hello", "sessionId": sampler.session, "fileTransferV1": true, "nodeId": client.nodeID, "nodeVersion": Version, "protocolVersion": ProtocolVersion,
 	}); err != nil {
 		if ctx.Err() == nil {
 			client.failServerEndpoint(server)
@@ -504,8 +521,9 @@ func (client *controlClient) serve(ctx context.Context, sampler heartbeatTelemet
 	client.desktop.update("online", "")
 
 	loopCtx, cancel := context.WithCancel(ctx)
-	defer cancel()
-	go client.heartbeatLoop(loopCtx, sampler)
+	beatDone := make(chan struct{})
+	defer func() { cancel(); <-beatDone }()
+	go func() { defer close(beatDone); client.heartbeatLoop(loopCtx, sampler, connection) }()
 	for {
 		var message controlMessage
 		if err := connection.ReadJSON(&message); err != nil {
@@ -528,7 +546,10 @@ func (client *controlClient) controlTransportMode() string {
 	return mode
 }
 
-func (client *controlClient) heartbeatLoop(ctx context.Context, sampler heartbeatTelemetry) {
+var errReconnectControl = errors.New("control channel expired")
+
+func (client *controlClient) heartbeatLoop(ctx context.Context, sampler heartbeatTelemetry, connection transport.Conn) {
+	failures := 0
 	ticker := time.NewTicker(client.configuration.HeartbeatInterval)
 	defer ticker.Stop()
 	for {
@@ -536,12 +557,21 @@ func (client *controlClient) heartbeatLoop(ctx context.Context, sampler heartbea
 		case <-ctx.Done():
 			return
 		case <-ticker.C:
-			if err := client.heartbeat(ctx, &sampler); err != nil {
+			beatCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
+			err := client.heartbeat(beatCtx, &sampler)
+			cancel()
+			if err != nil {
+				failures++
+				if errors.Is(err, errReconnectControl) || failures >= 3 {
+					_ = connection.Close()
+					return
+				}
 				if ctx.Err() == nil {
 					Log("heartbeat failed", map[string]any{"error": err.Error()})
 				}
 				continue
 			}
+			failures = 0
 			if err := client.reconcile(ctx); err != nil && ctx.Err() == nil {
 				Log("App Server reconciliation failed", map[string]any{"error": err.Error()})
 			}
@@ -551,6 +581,8 @@ func (client *controlClient) heartbeatLoop(ctx context.Context, sampler heartbea
 
 func (client *controlClient) handleMessage(ctx context.Context, message controlMessage) {
 	switch message.Type {
+	case "control.ping":
+		_ = client.writeControl(map[string]any{"type": "control.pong", "requestId": message.RequestID})
 	case "account.retire":
 		manager, err := client.accountManager(message.NodeAccountID)
 		if err == nil {
@@ -575,7 +607,7 @@ func (client *controlClient) handleMessage(ctx context.Context, message controlM
 			response["error"] = err.Error()
 		}
 		_ = client.writeControl(response)
-	case "file.open":
+	case "file.open", "file.transfer":
 		client.startFileStream(ctx, message)
 	case "file.close":
 		client.stopFileStream(message.SessionID)
@@ -686,7 +718,14 @@ func (client *controlClient) writeControl(value any) error {
 	}
 	client.writeMu.Lock()
 	defer client.writeMu.Unlock()
-	return connection.WriteJSON(value)
+	err := connection.SetWriteDeadline(time.Now().Add(15 * time.Second))
+	if err == nil {
+		err = connection.WriteJSON(value)
+	}
+	if err != nil {
+		_ = connection.Close()
+	}
+	return err
 }
 
 func (client *controlClient) openAppServerTunnel(ctx context.Context, sessionID string) error {

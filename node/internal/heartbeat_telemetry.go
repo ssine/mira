@@ -5,6 +5,8 @@ import "time"
 // One sampler per control connection. Only commit a new sample after the
 // heartbeat succeeds, so a failed POST cannot hide a state change.
 type heartbeatTelemetry struct {
+	lastRTT         time.Duration
+	session         string
 	lastFull        time.Time
 	signals         heartbeatSignals
 	networks        string
