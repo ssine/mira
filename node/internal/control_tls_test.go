@@ -51,7 +51,7 @@ func TestReverseChannelAfterHTTP2Registration(t *testing.T) {
 	if protocol := <-httpsProtocol; protocol != 2 {
 		t.Fatalf("test must negotiate HTTP/2 first, got HTTP/%d", protocol)
 	}
-	_ = client.serve(ctx)
+	_ = client.serve(ctx, heartbeatTelemetry{})
 	select {
 	case message := <-hello:
 		if message["type"] != "hello" {

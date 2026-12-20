@@ -1,7 +1,11 @@
 package com.ssine.codexnode;
 
 import android.content.Context;
+import android.net.ConnectivityManager;
+import android.net.LinkProperties;
+import android.net.Network;
 import android.os.Build;
+import android.os.PowerManager;
 import android.os.Environment;
 import android.util.Base64;
 import android.util.DisplayMetrics;
@@ -21,6 +25,7 @@ import java.security.MessageDigest;
 import java.util.Locale;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.concurrent.atomic.AtomicLong;
 
 final class AndroidBridgeServer {
     private static final int MAX_REQUEST_BYTES = 1024 * 1024;
@@ -28,6 +33,15 @@ final class AndroidBridgeServer {
     private final ScreenCaptureController capture;
     private final String token;
     private final ExecutorService clients = Executors.newCachedThreadPool();
+    private final AtomicLong networkRevision = new AtomicLong();
+    private final ConnectivityManager.NetworkCallback networkCallback = new ConnectivityManager.NetworkCallback() {
+        @Override public void onAvailable(Network network) { networkRevision.incrementAndGet(); }
+        @Override public void onLost(Network network) { networkRevision.incrementAndGet(); }
+        @Override public void onLinkPropertiesChanged(Network network, LinkProperties properties) {
+            networkRevision.incrementAndGet();
+        }
+    };
+    private ConnectivityManager connectivity;
     private ServerSocket server;
     private Thread acceptThread;
 
@@ -39,6 +53,14 @@ final class AndroidBridgeServer {
 
     int start() throws Exception {
         server = new ServerSocket(0, 16, InetAddress.getByName("127.0.0.1"));
+        try {
+            ConnectivityManager manager = context.getSystemService(ConnectivityManager.class);
+            manager.registerDefaultNetworkCallback(networkCallback);
+            connectivity = manager;
+            networkRevision.incrementAndGet();
+        } catch (RuntimeException ignored) {
+            // No callback: the Node refreshes network data on every full sample.
+        }
         acceptThread = new Thread(this::acceptLoop, "mira-android-bridge");
         acceptThread.start();
         return server.getLocalPort();
@@ -50,6 +72,12 @@ final class AndroidBridgeServer {
                 server.close();
             }
         } catch (Exception ignored) {
+        }
+        if (connectivity != null) {
+            try {
+                connectivity.unregisterNetworkCallback(networkCallback);
+            } catch (RuntimeException ignored) { }
+            connectivity = null;
         }
         clients.shutdownNow();
     }
@@ -122,7 +150,7 @@ final class AndroidBridgeServer {
                 } else if (requestParts[1].equals("/v1/notification")) {
                     result = CompletionNotifications.deliver(context, params);
                 } else if (requestParts[1].equals("/v1/status")) {
-                    result = AndroidStatusReader.read(context);
+                    result = status(params.optBoolean("probe"));
                 } else {
                     result = screen(params);
                 }
@@ -134,6 +162,26 @@ final class AndroidBridgeServer {
             }
         } catch (Exception ignored) {
         }
+    }
+
+    private JSONObject status(boolean probe) throws Exception {
+        JSONObject result = probe ? new JSONObject() : AndroidStatusReader.read(context);
+        try {
+            result.put("androidPermissions", screen(new JSONObject().put("action", "permissions")));
+        } catch (Exception error) {
+            result.put("androidPermissions", new JSONObject().put("error", error.getMessage()));
+        }
+        if (probe) {
+            PowerManager power = context.getSystemService(PowerManager.class);
+            return result.put("interactive", power == null || power.isInteractive())
+                    .put("networkRevision", networkRevision.get());
+        }
+        try {
+            JSONObject display = screen(new JSONObject().put("action", "display"));
+            display.remove("action");
+            result.put("display", display);
+        } catch (Exception ignored) { }
+        return result;
     }
 
     private JSONObject screen(JSONObject params) throws Exception {

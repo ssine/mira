@@ -398,23 +398,28 @@ func nullableString(value string) any {
 	return value
 }
 
-func (client *controlClient) heartbeat(ctx context.Context) error {
-	status, err := client.runtime.machineStatus(ctx)
+func (client *controlClient) heartbeat(ctx context.Context, sampler *heartbeatTelemetry) error {
+	next := *sampler
+	status, err := client.runtime.heartbeatStatus(ctx, &next)
 	if err != nil {
 		return err
 	}
 	body := map[string]any{
-		"reportedAppServer":  client.appServer.report(),
-		"codexAccounts":      client.accountReports(),
-		"codexInstallations": client.appServer.installationsView(),
-		"capabilities":       client.runtime.advertisedCapabilities(ctx),
-		"machineStatus":      status,
+		"reportedAppServer": client.appServer.report(),
+		"codexAccounts":     client.accountReports(),
+	}
+	// The Server retains omitted fields. Never send null or a partial snapshot.
+	if status != nil {
+		body["codexInstallations"] = client.appServer.installationsView()
+		body["capabilities"] = client.runtime.advertisedCapabilities(ctx)
+		body["machineStatus"] = status
 	}
 	var response heartbeatResponse
 	if err := client.postJSON(ctx, "/v1/nodes/"+client.nodeID+"/heartbeat", body, &response); err != nil {
 		client.stopDeniedShell(err)
 		return err
 	}
+	*sampler = next
 	client.desired = response.DesiredAppServer
 	client.setLauncherLabels(response.ClaudeAccounts, response.AntigravityAccounts)
 	client.setDesiredAccounts(response.CodexAccounts)
@@ -431,7 +436,7 @@ func (client *controlClient) websocketURL(ctx context.Context) (string, string, 
 	return endpoint, server, err
 }
 
-func (client *controlClient) serve(ctx context.Context) error {
+func (client *controlClient) serve(ctx context.Context, sampler heartbeatTelemetry) error {
 	defer client.desktop.update("reconnecting", "")
 	endpoint, server, err := client.websocketURL(ctx)
 	if err != nil {
@@ -500,7 +505,7 @@ func (client *controlClient) serve(ctx context.Context) error {
 
 	loopCtx, cancel := context.WithCancel(ctx)
 	defer cancel()
-	go client.heartbeatLoop(loopCtx)
+	go client.heartbeatLoop(loopCtx, sampler)
 	for {
 		var message controlMessage
 		if err := connection.ReadJSON(&message); err != nil {
@@ -523,7 +528,7 @@ func (client *controlClient) controlTransportMode() string {
 	return mode
 }
 
-func (client *controlClient) heartbeatLoop(ctx context.Context) {
+func (client *controlClient) heartbeatLoop(ctx context.Context, sampler heartbeatTelemetry) {
 	ticker := time.NewTicker(client.configuration.HeartbeatInterval)
 	defer ticker.Stop()
 	for {
@@ -531,7 +536,7 @@ func (client *controlClient) heartbeatLoop(ctx context.Context) {
 		case <-ctx.Done():
 			return
 		case <-ticker.C:
-			if err := client.heartbeat(ctx); err != nil {
+			if err := client.heartbeat(ctx, &sampler); err != nil {
 				if ctx.Err() == nil {
 					Log("heartbeat failed", map[string]any{"error": err.Error()})
 				}

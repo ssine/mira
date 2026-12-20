@@ -10,6 +10,7 @@ import (
 	"runtime"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -40,7 +41,18 @@ func getProperty(ctx context.Context, name string) string {
 	return strings.TrimSpace(value)
 }
 
+// ro.* values are immutable for this boot. Do not keep a failed startup read.
+var bootProperties struct {
+	sync.Mutex
+	device *deviceInfo
+}
+
 func (runtimeValue *capabilityRuntime) deviceInfo(ctx context.Context) deviceInfo {
+	bootProperties.Lock()
+	defer bootProperties.Unlock()
+	if bootProperties.device != nil {
+		return *bootProperties.device
+	}
 	serial := getProperty(ctx, "ro.serialno")
 	if serial == "" {
 		serial = getProperty(ctx, "ro.boot.serialno")
@@ -48,16 +60,23 @@ func (runtimeValue *capabilityRuntime) deviceInfo(ctx context.Context) deviceInf
 	if serial == "" {
 		serial, _ = os.Hostname()
 	}
-	return deviceInfo{
+	device := deviceInfo{
 		Serial: serial, Manufacturer: getProperty(ctx, "ro.product.manufacturer"),
 		Model: getProperty(ctx, "ro.product.model"), Device: getProperty(ctx, "ro.product.device"),
 		Release: getProperty(ctx, "ro.build.version.release"), SDK: getProperty(ctx, "ro.build.version.sdk"),
 		Fingerprint: getProperty(ctx, "ro.build.fingerprint"), ABI: getProperty(ctx, "ro.product.cpu.abi"),
 	}
+	if ctx.Err() == nil && device.SDK != "" && device.Model != "" {
+		bootProperties.device = &device
+	}
+	return device
 }
 
 func (runtimeValue *capabilityRuntime) identity(ctx context.Context) nodeIdentity {
-	device := runtimeValue.deviceInfo(ctx)
+	return runtimeValue.deviceIdentity(runtimeValue.deviceInfo(ctx))
+}
+
+func (runtimeValue *capabilityRuntime) deviceIdentity(device deviceInfo) nodeIdentity {
 	hostname := strings.Trim(device.Manufacturer+"-"+device.Model, "-")
 	if hostname == "" {
 		hostname = "android-" + device.Serial
@@ -91,52 +110,87 @@ func memoryValue(memory string, name string) int64 {
 	return 0
 }
 
+func (r *capabilityRuntime) heartbeatStatus(ctx context.Context, sampler *heartbeatTelemetry) (map[string]any, error) {
+	signals := heartbeatSignals{interactive: true}
+	if r.shell != nil {
+		signals.shell = r.shell.State()
+	}
+	if r.rootd != nil {
+		signals.root = r.rootd.State()
+	}
+	if r.bridge != nil {
+		probeCtx, cancel := context.WithTimeout(ctx, 500*time.Millisecond)
+		raw, err := r.bridge.call(probeCtx, "/v1/status", map[string]bool{"probe": true})
+		cancel()
+		if fields, ok := raw.(map[string]any); err == nil && ok {
+			if interactive, ok := fields["interactive"].(bool); ok {
+				signals.interactive = interactive
+			}
+			signals.networkRevision, _ = fields["networkRevision"].(float64)
+			permissions, _ := json.Marshal(fields["androidPermissions"])
+			signals.permissions = string(permissions)
+		}
+	}
+	now := time.Now()
+	if !sampler.due(now, signals) {
+		return nil, nil
+	}
+	sampler.lastFull, sampler.signals = now, signals
+	return r.androidStatus(ctx, sampler)
+}
+
 func (runtimeValue *capabilityRuntime) machineStatus(ctx context.Context) (map[string]any, error) {
+	return runtimeValue.androidStatus(ctx, nil)
+}
+
+func (runtimeValue *capabilityRuntime) androidStatus(ctx context.Context, sampler *heartbeatTelemetry) (map[string]any, error) {
 	device := runtimeValue.deviceInfo(ctx)
 	uptime := platformUptimeSeconds()
 	memory := platformMemoryStatus()
-	display, _ := runtimeValue.displayInfo(ctx)
-	networks, _ := commandOutput(ctx, "sh", "-c", "ip -brief address 2>/dev/null || ip address")
-	runtimeValue.processMu.Lock()
-	managedProcessCount := len(runtimeValue.processes)
-	runtimeValue.processMu.Unlock()
-	processCount, _ := systemProcessCount()
+	var revision float64
+	if sampler != nil {
+		revision = sampler.signals.networkRevision
+	}
+	networks := sampler.networkStatus(time.Now(), revision, func() (string, error) {
+		return commandOutput(ctx, "sh", "-c", "ip -brief address 2>/dev/null || ip address")
+	})
+	var display displayInfo
+	if runtimeValue.bridge == nil {
+		display, _ = runtimeValue.displayInfo(ctx)
+	}
 	status := map[string]any{
-		"sampledAt": time.Now().UTC().Format(time.RFC3339Nano), "hostname": runtimeValue.identity(ctx).Hostname,
+		"sampledAt": time.Now().UTC().Format(time.RFC3339Nano), "hostname": runtimeValue.deviceIdentity(device).Hostname,
 		"platform": "android", "release": device.Release, "architecture": runtime.GOARCH,
 		"uptimeSeconds": uptime, "cpuCount": runtime.NumCPU(), "cpu": runtimeValue.cpuStatus(), "memory": memory,
 		"ssh":    openSSHRuntime(),
 		"native": map[string]any{"pid": os.Getpid(), "uid": os.Getuid(), "gid": os.Getgid(), "transport": "native", "privilegeMode": runtimeValue.configuration.PrivilegeMode, "androidBridge": runtimeValue.bridge != nil},
 		"device": device, "display": display,
 		"networks": strings.TrimSpace(networks), "allowedRoots": runtimeValue.roots,
-		"rootEnabled": os.Geteuid() == 0, "processCount": processCount, "managedProcesses": managedProcessCount, "processLimit": maxProcessCount,
+		"rootEnabled": os.Geteuid() == 0, "processLimit": maxProcessCount,
 	}
 	// Use the APK's app-accessible APIs in every mode. An unprivileged Node
 	// must not probe inaccessible battery/window Binder services, even when
 	// dumpsys exits successfully with an error message in stdout.
 	if runtimeValue.bridge != nil {
-		telemetry, err := runtimeValue.bridge.call(ctx, "/v1/status", map[string]any{})
+		statusCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
+		telemetry, err := runtimeValue.bridge.call(statusCtx, "/v1/status", map[string]any{})
+		cancel()
 		if err != nil {
 			status["telemetryErrors"] = map[string]any{"androidBridge": err.Error()}
+			status["androidPermissions"] = map[string]any{"error": err.Error()}
 		} else if fields, ok := telemetry.(map[string]any); ok {
-			for _, field := range []string{"battery", "focus", "disk", "telemetryErrors"} {
+			for _, field := range []string{"battery", "focus", "disk", "telemetryErrors", "display", "androidPermissions"} {
 				if value, exists := fields[field]; exists {
 					status[field] = value
 				}
 			}
 		}
-		permissions, err := runtimeValue.bridge.screen(ctx, screenParams{Action: "permissions"})
-		if err != nil {
-			status["androidPermissions"] = map[string]any{"error": err.Error()}
-		} else {
-			if fields, ok := permissions.(map[string]any); ok {
-				root := os.Geteuid() == 0 || (runtimeValue.rootd != nil && runtimeValue.rootd.State() == "ready")
-				fields["root"] = root
-				if root {
-					fields["screenCapture"] = "ready"
-				}
+		if fields, ok := status["androidPermissions"].(map[string]any); ok {
+			root := os.Geteuid() == 0 || (runtimeValue.rootd != nil && runtimeValue.rootd.State() == "ready")
+			fields["root"] = root
+			if root {
+				fields["screenCapture"] = "ready"
 			}
-			status["androidPermissions"] = permissions
 		}
 	} else if os.Geteuid() == 0 {
 		if battery, err := commandOutputLimitedStatus(ctx, "dumpsys", "battery"); err == nil {
@@ -164,8 +218,17 @@ func (runtimeValue *capabilityRuntime) machineStatus(ctx context.Context) (map[s
 		}
 		status["disk"] = diskStatus([]string{storage})
 	}
-	if s := runtimeValue.shell; s != nil {
-		state := s.State()
+	var state string
+	if runtimeValue.shell != nil {
+		state = runtimeValue.shell.State()
+	}
+	if state != "ready" {
+		status["processCount"], _ = systemProcessCount()
+		runtimeValue.processMu.Lock()
+		status["managedProcesses"] = len(runtimeValue.processes)
+		runtimeValue.processMu.Unlock()
+	}
+	if runtimeValue.shell != nil {
 		status["androidShell"] = map[string]any{"state": state, "targetUid": 2000}
 		if state == "ready" {
 			// Counts must describe the worker's process table and jobs.
@@ -176,9 +239,6 @@ func (runtimeValue *capabilityRuntime) machineStatus(ctx context.Context) (map[s
 			if err == nil && json.Unmarshal(raw, &counts) == nil {
 				status["processCount"] = counts.ProcessCount
 				status["managedProcesses"] = counts.ManagedRetained
-			} else {
-				delete(status, "processCount")
-				delete(status, "managedProcesses")
 			}
 		}
 		if permissions, ok := status["androidPermissions"].(map[string]any); ok {

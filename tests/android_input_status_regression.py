@@ -249,7 +249,8 @@ func platformUptimeSeconds()float64{return 1}
 func platformMemoryStatus()any{return map[string]any{"totalBytes":1024}}
 func(r *capabilityRuntime)cpuStatus()any{return nil}
 func openSSHRuntime()any{return nil}
-func systemProcessCount()(int,error){return 1,nil}
+var processScans int
+func systemProcessCount()(int,error){processScans++;return 1,nil}
 func sleepContext(ctx context.Context,d time.Duration)bool{return true}
 func usagePercent(a,b int64)float64{return float64(a)/float64(b)*100}
 var _=json.Marshal
@@ -305,7 +306,7 @@ func TestAndroidInputRouting(t *testing.T){
 func TestAppTelemetry(t *testing.T){
  server:=httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter,r *http.Request){
   w.Header().Set("Content-Type","application/json")
-  if r.URL.Path=="/v1/status"{w.Write([]byte(`{"battery":"level: 63","disk":[{"path":"/data/app","usagePercent":60}],"telemetryErrors":{"focus":"accessibility_permission_required"}}`))}else{w.Write([]byte(`{"width":100,"height":200}`))}
+  if r.URL.Path=="/v1/status"{w.Write([]byte(`{"display":{"width":100,"height":200},"androidPermissions":{"root":false},"interactive":false,"networkRevision":1,"battery":"level: 63","disk":[{"path":"/data/app","usagePercent":60}],"telemetryErrors":{"focus":"accessibility_permission_required"}}`))}else{w.Write([]byte(`{"width":100,"height":200}`))}
  }));defer server.Close()
  uid=10000;calls=nil
  runtime:=&capabilityRuntime{bridge:newAndroidBridge(server.URL,"fixture"),configuration:config{IdentityFile:t.TempDir()+"/identity.json"}}
@@ -313,6 +314,16 @@ func TestAppTelemetry(t *testing.T){
  if status["battery"]!="level: 63"{t.Fatal(status)}
  if _,exists:=status["focus"];exists{t.Fatal("invented focus data")}
  for _,call:=range calls{if strings.Contains(call,"dumpsys"){t.Fatal("app performed privileged telemetry",call)}}
+ if status["display"].(map[string]any)["width"]!=float64(100){t.Fatal(status)}
+ runtime.shell=shellState("ready")
+ calls=nil;processScans=0
+ var sampler heartbeatTelemetry
+ if snapshot,err:=runtime.heartbeatStatus(t.Context(),&sampler);err!=nil||snapshot==nil||sampler.signals.interactive{t.Fatal(snapshot,err)}
+ if processScans!=0||len(calls)!=1||!strings.HasPrefix(calls[0],"sh "){t.Fatal("re-read device properties or local process table",calls,processScans)}
+ calls=nil
+ if snapshot,err:=runtime.heartbeatStatus(t.Context(),&sampler);err!=nil||snapshot!=nil||len(calls)!=0{t.Fatal("expected lightweight heartbeat",snapshot,err,calls)}
+ runtime.shell=shellState("waiting_for_debugging")
+ if snapshot,err:=runtime.heartbeatStatus(t.Context(),&sampler);err!=nil||snapshot==nil||len(calls)!=0{t.Fatal("expected shell refresh with cached network",snapshot,err,calls)}
  runtime.shell=shellState("ready")
  status,err=runtime.machineStatus(context.Background())
  if err!=nil||status["processCount"]!=222||status["managedProcesses"]!=2||status["androidPermissions"].(map[string]any)["screenCapture"]!="ready"{t.Fatal(status,err)}
@@ -340,7 +351,7 @@ with tempfile.TemporaryDirectory(prefix="mira-android-input-status-") as temp:
     go = root / "go"
     go.mkdir()
     (go / "go.mod").write_text("module mira-android-regression\n\ngo 1.26.6\n")
-    for name in ["screen.go", "screen_types.go", "platform_android.go", "bridge.go", "disk_unix.go"]:
+    for name in ["screen.go", "screen_types.go", "platform_android.go", "heartbeat_telemetry.go", "bridge.go", "disk_unix.go"]:
         source = (ROOT / "node/internal" / name).read_text()
         source = source.replace("//go:build android\n", "").replace("//go:build !windows\n", "")
         source = source.replace("os.Geteuid()", "effectiveUID()")

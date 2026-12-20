@@ -56,6 +56,18 @@ the granted accessibility service. Unavailable fields are omitted and reported u
 `telemetryErrors`. Storage telemetry reports the volume containing app data rather than the
 read-only `/` system image. These telemetry paths do not require root.
 
+Android sends a heartbeat at the configured interval (normally three seconds). The Server
+keeps the previous complete snapshot between samples. With stable state, the Node samples
+every 15 seconds while interactive and every 60 seconds while non-interactive. The next
+heartbeat refreshes the snapshot after a screen, permission, default-network or worker
+state change. A fresh control connection starts with a full sample. Failed uploads do
+not advance the sampling schedule.
+
+Boot properties are cached in the Node process. When the default-network callback is
+available, background interface listings are reused for up to five minutes and invalidated
+by network changes. An explicit device status request always reads live network, process
+and permission data. Sampling does not alter the control channel or worker checks.
+
 The file browser starts at `/` in every mode. Each identity is subject to Android permissions
 and SELinux. Shell generally cannot access app-private files, including Mira's own data.
 

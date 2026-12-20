@@ -82,7 +82,8 @@ func runConfigured(ctx context.Context, configuration config, status *desktopSta
 		if capabilities.rootd != nil {
 			capabilities.rootd.Start(ctx)
 		}
-		if err := client.heartbeat(ctx); err != nil {
+		var sampler heartbeatTelemetry
+		if err := client.heartbeat(ctx, &sampler); err != nil {
 			Log("initial heartbeat failed", map[string]any{"error": err.Error()})
 		}
 		if err := client.reconcile(ctx); err != nil {
@@ -97,7 +98,7 @@ func runConfigured(ctx context.Context, configuration config, status *desktopSta
 			}
 			client.syncAccountConnections(syncCtx)
 		}()
-		err := client.serve(ctx)
+		err := client.serve(ctx, sampler)
 		stopSync()
 		<-syncDone
 		if err != nil && ctx.Err() == nil {

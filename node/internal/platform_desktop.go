@@ -79,6 +79,10 @@ func networkStatus() map[string]any {
 	return result
 }
 
+func (runtimeValue *capabilityRuntime) heartbeatStatus(ctx context.Context, _ *heartbeatTelemetry) (map[string]any, error) {
+	return runtimeValue.machineStatus(ctx)
+}
+
 func (runtimeValue *capabilityRuntime) machineStatus(ctx context.Context) (map[string]any, error) {
 	identity := runtimeValue.identity(ctx)
 	memory := platformMemoryStatus()
