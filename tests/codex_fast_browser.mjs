@@ -103,7 +103,10 @@ try {
   await submit("/review");
   assert.equal(calls.find(c => c.method === "review/start").params.target.type, "uncommittedChanges");
   await input.fill("/compact");
-  await input.dispatchEvent("beforeinput", { inputType: "insertParagraph" });
+  // Playwright's generic dispatchEvent creates an Event without inputType.
+  await input.evaluate(el => el.dispatchEvent(new InputEvent("beforeinput", {
+    bubbles: true, cancelable: true, inputType: "insertParagraph",
+  })));
   await page.waitForFunction(() => !document.querySelector("#conversationInput").value);
   assert.equal(calls.filter(c => c.method === "thread/compact/start").length, 1);
   assert.equal(turns().length, before + 3, "local actions, compaction and review must not create chat prompts");
@@ -113,5 +116,5 @@ try {
   await page.locator("#conversationAccount").selectOption(custom);
   assert.equal(await fast.isVisible(), false, "custom API providers have no ChatGPT Fast toggle");
   assert.deepEqual(errors, []);
-  console.log("PASS: Fast native start/turn/reset, canonical reload, complete-account defaults, deleted accounts and no implicit Claude entry");
+  console.log("PASS: Fast native start/turn/reset, slash commands, canonical reload, complete-account defaults, deleted accounts and no implicit Claude entry");
 } finally { await browser.close(); }
