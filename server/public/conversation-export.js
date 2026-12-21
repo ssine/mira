@@ -183,6 +183,8 @@ summary { overflow-wrap: anywhere; }
 pre { margin: 6px 0; padding: 10px 12px; overflow-x: auto; border-radius: 6px; background: var(--code); font: 12px/1.5 var(--mono); white-space: pre-wrap; overflow-wrap: anywhere; }
 pre.plain { padding: 0; background: none; font: inherit; }
 .markdown > :first-child { margin-top: 0; } .markdown > :last-child { margin-bottom: 0; }
+.markdown .katex { display: inline-block; max-width: 100%; overflow-x: auto; vertical-align: middle; }
+.markdown .math-display { display: block; margin: 9px 0; text-align: center; }
 .markdown code { padding: 1px 4px; border-radius: 4px; background: var(--code); font: 0.9em var(--mono); }
 .markdown pre code { padding: 0; background: none; }
 .markdown blockquote { margin: 8px 0; padding-left: 12px; border-left: 3px solid var(--line); color: var(--muted); }

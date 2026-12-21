@@ -119,6 +119,7 @@ for (const [pathname, contentType] of [
   ["/vendor/xterm-addon-fit.js", "text/javascript"],
   ["/vendor/xterm.css", "text/css"],
   ["/vendor/marked.js", "text/javascript"],
+  ["/vendor/katex.js", "text/javascript"],
   ["/vendor/marked-cjk-friendly.js", "text/javascript"],
   ["/markdown.js", "text/javascript"],
   ["/vendor/dompurify.js", "text/javascript"],

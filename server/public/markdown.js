@@ -1,6 +1,74 @@
 import { decorateTraceDiagrams } from "./trace-diagrams.js";
+import { renderToString } from "./vendor/katex.js";
 import { Marked } from "./vendor/marked.js";
 import markedCjkFriendly from "./vendor/marked-cjk-friendly.js";
+
+// Tokenize before Markdown consumes TeX escapes, subscripts or line breaks.
+// Backticks and unescaped dollars end the search.
+const inlineMath = /\$(?!\s)((?:\\.|[^\\$`\n])+)\$/;
+const displayMath = /\$\$((?:\\[\s\S]|[^\\$`])+)\$\$/;
+const mathPattern = `${displayMath.source}|${inlineMath.source}`;
+const mathStart = new RegExp(`^(?:${mathPattern})`);
+const mathMask = new RegExp(mathPattern, "g");
+const mathBlock = new RegExp(`^ {0,3}${displayMath.source}[ \\t]*(?:\\n|$)`);
+
+function validInline(text, next) {
+  // Don't pair prices ($5–$10) or variables ($HOME/$USER). A TeX command
+  // makes the intent clear even without spaces, as in A$\rightarrow$B.
+  return !/\s$/.test(text) && (text.includes("\\") || !/[a-zA-Z0-9{\\]/.test(next));
+}
+
+function renderMath({ raw, text, display }) {
+  try {
+    // Keep only presentation MathML. DOMPurify unwraps semantics/annotation,
+    // which would leave a second, visible copy of the TeX in both readers.
+    const html = renderToString(text, {
+      output: "mathml", displayMode: display, trust: false, strict: "ignore", maxSize: 20,
+    }).replace("<semantics>", "").replace(/<annotation [^>]*>[\s\S]*?<\/annotation><\/semantics>/, "");
+    return display ? `<span class="math-display">${html}</span>` : html;
+  } catch {
+    // Preserve malformed formulas as escaped text, including their delimiters.
+    return this.parser.renderer.text({ text: raw });
+  }
+}
+
+const mathExtensions = [
+  {
+    name: "inlineMath", level: "inline",
+    start(src) { return src.indexOf("$"); },
+    tokenizer(src) {
+      // Marked also sets inLink while parsing plain-text image alt attributes.
+      if (src[0] !== "$" || this.lexer.state.inRawBlock || this.lexer.state.inLink) return;
+      const match = mathStart.exec(src);
+      if (!match) {
+        if (src.startsWith("$$")) return { type: "text", raw: "$$", text: "$$" };
+        return;
+      }
+      const [raw, block, inline] = match;
+      if (block ? !block.trim() : !validInline(inline, src.charAt(raw.length))) return;
+      return { type: "inlineMath", raw, text: block ?? inline, display: !!block };
+    },
+    renderer: renderMath,
+  },
+  {
+    name: "blockMath", level: "block",
+    start(src) {
+      // Marked passes the paragraph minus its first character. Only interrupt
+      // at a real newline, never just after an opening backtick or backslash.
+      // Limit the scan to this paragraph, leaving multiline code spans intact.
+      const end = src.indexOf("\n\n");
+      const paragraph = end < 0 ? src : src.slice(0, end);
+      const index = paragraph.search(/\n {0,3}\$\$/);
+      if (index >= 0 && !paragraph.includes("`")) return index + 1;
+    },
+    tokenizer(src) {
+      const match = mathBlock.exec(src);
+      if (!match || !match[1].trim()) return;
+      return { type: "blockMath", raw: match[0], text: match[1], display: true };
+    },
+    renderer: renderMath,
+  },
+];
 
 // Share the same CJK delimiter rules in conversations and Markdown file previews.
 // The tokenizer preserves source text, code spans/fences and normal GFM parsing.
@@ -8,6 +76,14 @@ const { emStrong } = markedCjkFriendly().tokenizer;
 export const marked = new Marked({
   gfm: true,
   breaks: false,
+  extensions: mathExtensions,
+  hooks: {
+    // An asterisk inside $a*b$ must not close emphasis around the formula.
+    emStrongMask(src) {
+      return src.replace(mathMask, (raw, block, inline, offset) =>
+        block || validInline(inline, src.charAt(offset + raw.length)) ? "a".repeat(raw.length) : raw);
+    },
+  },
   tokenizer: {
     emStrong(...args) {
       const token = emStrong.apply(this, args);

@@ -629,6 +629,8 @@ progress { width: 100%; accent-color: var(--accent); }
 .markdown-body > :first-child { margin-top: 0; }
 .markdown-body > :last-child { margin-bottom: 0; }
 .markdown-body p { margin: 0 0 9px; white-space: pre-wrap; }
+.markdown-body .katex { display: inline-block; max-width: 100%; overflow-x: auto; vertical-align: middle; }
+.markdown-body .math-display { display: block; margin: 9px 0; text-align: center; }
 .markdown-body ul, .markdown-body ol { margin: 6px 0 10px; padding-left: var(--markdown-list-padding); }
 .markdown-body li { margin: 2px 0; padding-left: var(--markdown-item-padding); }
 .markdown-body li::marker { color: var(--muted); }

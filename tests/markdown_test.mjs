@@ -3,6 +3,54 @@ import test from 'node:test';
 import { marked } from '../node/internal/webassets/web/markdown.js';
 import { marked as commonmark } from '../node/internal/webassets/web/vendor/marked.js';
 
+test('dollar math in Chinese prose renders once inside Markdown emphasis, headings and lists', () => {
+  const html = marked.parse(String.raw`#### 从甲$\rightarrow$乙
+
+- **输入 $\neq$ 输出**，*乘积 $a*b$* 与 $x_i^2$。`);
+  assert.match(html, /<h4>从甲.*<mo>→<\/mo>.*乙<\/h4>/);
+  assert.match(html, /<strong>输入 .*<mo[^>]*>≠<\/mo>.* 输出<\/strong>/);
+  assert.match(html, /<em>乘积 .*<mi>a<\/mi>.*<mi>b<\/mi>.*<\/em>/);
+  assert.match(html, /<msubsup>/);
+  assert.equal(html.match(/<math /g).length, 4);
+  assert.doesNotMatch(html, /\$|annotation|semantics|\\rightarrow|\\neq/);
+  assert.match(marked.parse(String.raw`价格$5，A$\rightarrow$B`), /价格\$5，A.*<mo>→<\/mo>.*B/);
+});
+
+test('display math protects multiline TeX from Markdown block parsing', () => {
+  const html = marked.parse(String.raw`前文
+$$
+\frac{a_1}{b^2}
+- \sqrt{c}
+$$
+后文
+
+行中$$x+y$$也可以。`);
+  assert.equal(html.match(/display="block"/g).length, 2);
+  assert.match(html, /<mfrac>.*<msub>.*<msup>.*<\/mfrac>.*<msqrt>/);
+  assert.doesNotMatch(html, /<ul>|\$/);
+  assert.match(html, /<p>后文<\/p>/);
+});
+
+test('literal dollars, code, links and unmatched delimiters retain Markdown semantics', () => {
+  for (const source of [
+    '价格 $5、$10 和 $12.50，或 $5–$10。',
+    '$HOME/$USER and ${HOME}/$PATH',
+    String.raw`\$x\$ and \$5`,
+    '$x + 1', '$$x$', '$$\nx + 1', '$ no $', '$x $',
+    '`$x$` and `$$y$$`', '`$$x$$`', '`code\n$$\nx\n$$\nmore`', '    $x$', '<code>$x$</code>',
+    '```tex\n$$\na + b\n$$\n```',
+    '[link](https://example.test/$x$) ![$x$](image.png)',
+  ]) assert.equal(marked.parse(source), commonmark.parse(source), source);
+  assert.match(marked.parse(String.raw`$\text{cost: \$5}$`), /<mtext>.*\$5<\/mtext>/);
+});
+
+test('malformed or untrusted math cannot introduce HTML or external resources', () => {
+  const html = marked.parse(String.raw`$\unknown{<img src=x>}$ 和 $\href{javascript:alert(1)}{click}$ 和 $\includegraphics{https://example.test/x}$ 和 $x$`);
+  assert.match(html, /\$\\unknown\{&lt;img src=x&gt;\}\$/);
+  assert.doesNotMatch(html, /<img|<a |href=|<script|javascript:|https:\/\/example/);
+  assert.match(html, /<mi>x<\/mi>/);
+});
+
 test('Chinese punctuation closes bold before adjacent Chinese or Latin text', () => {
   for (const [label, body] of [
     ['Review 时还需注意一处：', '你贴出的回复尚未明确。'],

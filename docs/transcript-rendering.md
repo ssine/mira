@@ -46,6 +46,19 @@ All reads precede all writes. Code that prepares offscreen rows must not read
 layout per row: one forced layout per card took 10 seconds to open the
 conversation above on a desktop. Use the renderer's cached `width`.
 
+## Math in Markdown
+
+The transcript, Markdown file reader and both HTML export modes share the
+parser in `markdown.js`. It recognizes inline `$...$` and display `$$...$$`
+before Markdown can consume TeX escapes or underscores. Use `\$` for a literal
+dollar and code spans or fences for examples. Copying a message retains its
+original Markdown.
+
+The embedded KaTeX module generates presentation MathML before the usual
+DOMPurify pass. Keep trust disabled and fall back to escaped source on parse
+errors. Exported files use native browser MathML without scripts or downloaded
+fonts. Long formulas scroll inside the message.
+
 ## Copies and projections
 
 - Transcripts above 1 MiB are rewritten to IndexedDB at most every 30 seconds

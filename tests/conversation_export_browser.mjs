@@ -25,7 +25,7 @@ const pages = loaded => ({
     tool(3, loaded),
     { key: "history-3-image-0", kind: "image", title: "图片", body: "", sourceItemSeq: 3, imageIndex: 1, turnId: "t1",
       image: { href: `/v1/codex/threads/${codex}/transcript/image?storeId=personal&generation=1&itemSeq=3&index=0` } },
-    { key: "history-4-agent", kind: "assistant", body: "第一轮回复", sourceItemSeq: 4, turnId: "t1" },
+    { key: "history-4-agent", kind: "assistant", body: "第一轮回复 **输入 $\\rightarrow$ 输出**，甲 $\\neq$ 乙。\n\n$$\\frac{1}{2}$$", sourceItemSeq: 4, turnId: "t1" },
     { key: "history-5-user", kind: "user", body: "第二个问题", sourceItemSeq: 5, turnId: "t2" },
   ], nextCursor: null },
 });
@@ -106,6 +106,18 @@ try {
   assert.match(detailed.html, /REASONING-MARKER/);
   assert.equal(detailed.html.match(/<img (?!class="diagram)/g)?.length, 2);
   assert.deepEqual(requests.images.sort(), ["3", "6"]);
+
+  // The downloaded document must typeset on its own, without the console.
+  const reader = await browser.newPage({ javaScriptEnabled: false, offline: true });
+  for (const { html } of [brief, detailed]) {
+    assert.doesNotMatch(html, /<script|\\rightarrow|\\neq|\\frac/);
+    await reader.setContent(html);
+    assert.deepEqual(await reader.locator(".assistant math mo").allTextContents(), ["→", "≠"]);
+    const fraction = reader.locator('.assistant math[display="block"] mfrac mn');
+    const [top, bottom] = await Promise.all([fraction.first().boundingBox(), fraction.last().boundingBox()]);
+    assert.ok(top.y + top.height <= bottom.y, "offline fraction has a numerator above the denominator");
+  }
+  await reader.close();
 
   // Claude conversations export from their native history.
   const claudeBrief = await exportFrom(page, claude, false);

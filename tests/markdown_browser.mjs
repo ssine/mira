@@ -15,6 +15,9 @@ export async function runMarkdownChecks() {
   const source = [
     '# 邮件草稿', '**主送：**account；reviewer', '**抄送：**finance',
     '**Review 时还需注意一处：**你贴出的回复。',
+    String.raw`输入$\rightarrow$输出，甲 $\neq$ 乙。`,
+    String.raw`$$\frac{1}{2}$$`,
+    '$$' + 'x+'.repeat(120) + 'y$$',
     '| 部门 | 接口人 |\n|---|---|\n| **部门：**AI Infra | account |',
     '`**主送：**account`', '```md\n**抄送：**finance\n```',
     '```mermaid\nflowchart LR\n A[开始] --> B[结束]\n```',
@@ -60,6 +63,12 @@ export async function runMarkdownChecks() {
       assert(root.querySelectorAll('.trace-table-scroll > table').length === 2, 'tables scroll locally');
       assert(root.querySelector('pre code').textContent.trim() === '**抄送：**finance', 'fenced code stays literal');
       assert(root.querySelector('p code').textContent === '**主送：**account', 'inline code stays literal');
+      const math = [...root.querySelectorAll('math')];
+      assert(math.length === 4 && math[0].textContent === '→' && math[1].textContent === '≠', 'inline symbols render exactly once');
+      const [top, bottom] = math[2].querySelector('mfrac').children;
+      assert(top.getBoundingClientRect().bottom <= bottom.getBoundingClientRect().top, 'native MathML lays out the fraction');
+      const wide = math[3].parentElement;
+      assert(wide.scrollWidth > wide.clientWidth && root.scrollWidth <= root.clientWidth + 1, 'wide math scrolls locally');
       assert(!root.querySelector('[onerror], a[href^="javascript:"]'), 'sanitization remains active');
     }
     await waitForDiagrams(file);
@@ -91,7 +100,7 @@ export async function runMarkdownChecks() {
     assert(original.querySelector('mark')?.textContent === '开始', 'source highlights the query');
     assert(host.querySelector('.file-markdown strong').textContent === '主送：', 'split view also renders CJK bold');
     assert(reader.text === source, 'rendering never rewrites the file source');
-    return { passed: true, cases: ['prose typography', 'CJK bold', 'wide tables', 'file diagrams', 'search', 'literal code', 'sanitization', 'source and split views'] };
+    return { passed: true, cases: ['prose typography', 'CJK bold', 'inline and display math', 'wide tables', 'file diagrams', 'search', 'literal code', 'sanitization', 'source and split views'] };
   } finally {
     card.remove();
     host.remove();

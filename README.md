@@ -5,7 +5,11 @@ Mira 把 Windows、WSL、Linux、NAS 和 Android 组织成一个由用户批准�
 `home_nodes` dynamicTools 或 `mira` CLI 操作其他在线设备。PostgreSQL 保存全部 thread 元数据、
 顺序和热历史。可选的对象存储保存按哈希校验的[冷历史](docs/cold-history.md)和[媒体对象](docs/media-storage.md)。
 
-1.0.191 降低 Android 节点的待机开销。默认每 3 秒保活，设备状态稳定时亮屏每 15 秒、息屏每 60 秒完整上报。网络、权限和工作进程状态变化会提前刷新，手动查询仍实时采集。只需升级 Android APK，无需升级 Server 或迁移数据库。
+1.0.192 支持在对话和 Markdown 文件预览中排版 `$...$` 行内公式和 `$$...$$` 独立公式。简版、详细版 HTML 导出均可离线显示公式。升级 Server 后重新打开控制台即可查看历史消息中的公式，无需升级执行节点或迁移数据库。
+
+1.0.191 改进二进制文件传输和 Node 控制连接的故障恢复。
+
+1.0.190 降低 Android 节点的待机开销。默认每 3 秒保活，设备状态稳定时亮屏每 15 秒、息屏每 60 秒完整上报。网络、权限和工作进程状态变化会提前刷新，手动查询仍实时采集。只需升级 Android APK，无需升级 Server 或迁移数据库。
 
 1.0.189 重构 Android 设备设置：改为中文化原生界面并支持深浅色，运行模式收敛为普通应用、ADB Shell 和系统 Root，维护服务改为 ADB Shell 下仅受支持设备可见的增强开关。页面按实时状态收起已完成步骤，增加模式切换与身份重置确认，并将维护组件的实现日志统一成维护会话语义。升级 Android APK 即可使用，无数据库迁移。
 
@@ -346,13 +350,13 @@ Supervisor 和 Web 已合并进同一个原生 Mira 镜像，运行时不需要 
 Linux（也适用于 WSL，支持 amd64/arm64）：
 
 ```sh
-curl -fsSL https://raw.githubusercontent.com/ssine/mira/main/scripts/install.sh | sh -s -- --role node --server https://mira.example.com --version 1.0.191
+curl -fsSL https://raw.githubusercontent.com/ssine/mira/main/scripts/install.sh | sh -s -- --role node --server https://mira.example.com --version 1.0.192
 ```
 
 Windows x64（在管理员 PowerShell 中运行）：
 
 ```powershell
-powershell.exe -NoProfile -ExecutionPolicy Bypass -Command "& ([scriptblock]::Create((irm 'https://raw.githubusercontent.com/ssine/mira/main/scripts/install.ps1'))) -Role node -Server 'https://mira.example.com' -Version '1.0.191'"
+powershell.exe -NoProfile -ExecutionPolicy Bypass -Command "& ([scriptblock]::Create((irm 'https://raw.githubusercontent.com/ssine/mira/main/scripts/install.ps1'))) -Role node -Server 'https://mira.example.com' -Version '1.0.192'"
 ```
 
 命令会下载并校验指定 Release、安装并启动 Node，然后向 Server 提交注册申请。显式版本可以避免查询

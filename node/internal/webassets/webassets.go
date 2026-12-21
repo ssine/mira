@@ -37,6 +37,7 @@ type asset struct {
 
 var specs = map[string]assetSpec{
 	"/markdown.js":                   {"web/markdown.js", "text/javascript; charset=utf-8"},
+	"/vendor/katex.js":               {"web/vendor/katex.js", "text/javascript; charset=utf-8"},
 	"/vendor/marked-cjk-friendly.js": {"web/vendor/marked-cjk-friendly.js", "text/javascript; charset=utf-8"},
 
 	"/file-preview.js":           {"web/file-preview.js", "text/javascript; charset=utf-8"},
