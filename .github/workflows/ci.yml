@@ -86,6 +86,7 @@ jobs:
             tests/account_overview_test.mjs \
             tests/account_history_cache_test.mjs \
             tests/quota_reference.mjs \
+            tests/composer_commands_test.mjs \
             tests/conversation_progress_test.mjs \
             tests/markdown_test.mjs \
             tests/file_preview_paths_test.mjs \

@@ -28,6 +28,7 @@ func readRoute(ctx context.Context, tx pgx.Tx, store, thread string, generation 
 }
 
 type marker struct {
+	parent   string
 	seq      int64
 	turn     string
 	started  bool
@@ -39,8 +40,11 @@ func parseMarker(raw []byte, seq int64) (marker, bool) {
 	var record struct {
 		Type    string `json:"type"`
 		Payload struct {
-			Type    string `json:"type"`
-			TurnID  string `json:"turn_id"`
+			Type        string `json:"type"`
+			TurnID      string `json:"turn_id"`
+			Attribution struct {
+				Parent string `json:"parent_turn_id"`
+			} `json:"turn_attribution"`
 			Message string `json:"message"`
 			Error   any    `json:"error"`
 		} `json:"payload"`
@@ -54,7 +58,7 @@ func parseMarker(raw []byte, seq int64) (marker, bool) {
 	}
 	switch p.Type {
 	case "task_started", "turn_started":
-		return marker{seq: seq, turn: p.TurnID, started: true}, true
+		return marker{seq: seq, turn: p.TurnID, parent: p.Attribution.Parent, started: true}, true
 	case "task_complete", "turn_complete":
 		return marker{seq: seq, turn: p.TurnID, terminal: true, failure: InvalidEncryptedContent(p.Error, 0)}, true
 	case "turn_aborted":
@@ -67,6 +71,35 @@ func parseMarker(raw []byte, seq int64) (marker, bool) {
 	default:
 		return marker{}, false
 	}
+}
+
+// Codex 0.177 writes a delegated task_started between entered_review_mode
+// and the outer task_complete. Confirm the adjacent event before using the
+// parent ID. A normal subagent has its own independent execution route.
+func IsInlineReview(ctx context.Context, db interface {
+	QueryRow(context.Context, string, ...any) pgx.Row
+}, store, thread string, generation, start int64, parent string) (bool, error) {
+	if parent == "" || len(parent) > 256 || strings.ContainsRune(parent, 0) || start <= 1 {
+		return false, nil
+	}
+	var raw []byte
+	err := db.QueryRow(ctx, `SELECT payload FROM codex_thread_events
+ WHERE store_id=$1 AND thread_id=$2 AND generation=$3 AND item_seq=$4`, store, thread, generation, start-1).Scan(&raw)
+	if err == pgx.ErrNoRows {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	var event struct {
+		Type    string `json:"type"`
+		Payload struct {
+			Type string `json:"type"`
+			Turn string `json:"turn_id"`
+		} `json:"payload"`
+	}
+	return json.Unmarshal(raw, &event) == nil && event.Type == "event_msg" &&
+		event.Payload.Type == "entered_review_mode" && event.Payload.Turn == parent, nil
 }
 
 func apply(ctx context.Context, tx pgx.Tx, store, thread string, generation int64, r route, m marker) error {
@@ -145,6 +178,13 @@ func ApplyAppends(ctx context.Context, tx pgx.Tx, store, thread string, generati
 				}
 			}
 			if m.started {
+				review, err := IsInlineReview(ctx, tx, store, thread, generation, m.seq, m.parent)
+				if err != nil {
+					return err
+				}
+				if review {
+					m.turn = m.parent
+				}
 				r.turn = m.turn
 			}
 			if err = apply(ctx, tx, store, thread, generation, r, m); err != nil {

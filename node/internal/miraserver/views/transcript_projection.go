@@ -149,7 +149,7 @@ func projectedMaterializedItem(item map[string]any, itemSeq int64, index int, tu
 	case "plan":
 		base["kind"], base["title"], base["markdown"], base["body"] = "reasoning", "计划", true, boundedText(valueText(first(item["text"], item["plan"], item["content"])))
 	case "contextcompaction":
-		base["kind"], base["title"], base["markdown"], base["body"] = "compaction", "上下文自动压缩", false, "较早的上下文已自动压缩。"
+		base["kind"], base["title"], base["markdown"], base["body"] = "compaction", "上下文压缩", false, "较早的上下文已压缩。"
 	case "websearch", "imageview", "imagegeneration", "subagentactivity", "functioncalloutput":
 		base["kind"], base["title"], base["markdown"], base["body"] = "tool", normalizedToolTitle(item), false, boundedText(printable(item))
 	default:
@@ -218,11 +218,11 @@ type toolState struct {
 func compactionBody(before, after int64) string {
 	switch {
 	case before > 0 && after > 0:
-		return fmt.Sprintf("较早的上下文已自动压缩（%s → %s tokens）。", groupedInteger(before), groupedInteger(after))
+		return fmt.Sprintf("较早的上下文已压缩（%s → %s tokens）。", groupedInteger(before), groupedInteger(after))
 	case before > 0:
-		return fmt.Sprintf("较早的上下文已自动压缩（压缩前 %s tokens）。", groupedInteger(before))
+		return fmt.Sprintf("较早的上下文已压缩（压缩前 %s tokens）。", groupedInteger(before))
 	}
-	return "较早的上下文已自动压缩。"
+	return "较早的上下文已压缩。"
 }
 
 func groupedInteger(value int64) string {
@@ -233,9 +233,53 @@ func groupedInteger(value int64) string {
 	return text
 }
 
+func reviewParent(payload map[string]any) string {
+	return stringValue(object(payload["turn_attribution"])["parent_turn_id"])
+}
+
+// Slim outlines retain turn attribution and lifecycle markers but omit
+// entered_review_mode. Match a delegated start to the immediately following
+// outer completion, never across a new turn or into a child conversation.
+func projectedStartID(payload map[string]any, index, count int, at func(int) map[string]any) string {
+	id := stringValue(payload["turn_id"])
+	parent := reviewParent(payload)
+	if parent == "" || parent == id {
+		return id
+	}
+	if index > 0 {
+		prev := at(index - 1)
+		event := object(prev["payload"])
+		if prev["type"] == "event_msg" && event["type"] == "entered_review_mode" && event["turn_id"] == parent {
+			return parent
+		}
+	}
+	for i := index + 1; i < count; i++ {
+		row := at(i)
+		if row["type"] == "turn_context" {
+			break
+		}
+		if row["type"] != "event_msg" {
+			continue
+		}
+		event := object(row["payload"])
+		kind := stringValue(event["type"])
+		if includes(activityStarts, kind) {
+			break
+		}
+		if includes(activityEnds, kind) {
+			if event["turn_id"] == parent {
+				return parent
+			}
+			break
+		}
+	}
+	return id
+}
+
 // ProjectCodexTranscript builds the stable Web trace without mutating records.
 func ProjectCodexTranscript(items []map[string]any, options ProjectionOptions) []map[string]any {
-	records := items
+	all := append(append([]map[string]any{}, items...), options.TimingRecords...)
+	records := all[:len(items)]
 	responseCalls := map[string]bool{}
 	materializedTools := map[string]map[string]any{}
 	turnTimings := map[string]*turnTiming{}
@@ -268,9 +312,19 @@ func ProjectCodexTranscript(items []map[string]any, options ProjectionOptions) [
 		}
 		return sequence - options.ItemOffset - 1
 	}
-	all := append(append([]map[string]any{}, records...), options.TimingRecords...)
 	for index, record := range all {
 		payload := object(record["payload"])
+		if index < len(items) && record["type"] == "event_msg" && includes(activityStarts, stringValue(payload["type"])) && reviewParent(payload) != "" {
+			// Both passes must agree on the owning review turn. Copy only
+			// the affected display record and leave the original untouched.
+			id := projectedStartID(payload, index, len(items), func(i int) map[string]any { return items[i] })
+			if id != stringValue(payload["turn_id"]) {
+				payload = cloneMap(payload)
+				payload["turn_id"] = id
+				records[index] = cloneMap(record)
+				records[index]["payload"] = payload
+			}
+		}
 		if stringValue(record["type"]) == "turn_context" || stringValue(record["type"]) == "event_msg" && includes(activityStarts, stringValue(payload["type"])) {
 			if id := stringValue(payload["turn_id"]); id != "" {
 				scannedTurnID = id
@@ -456,7 +510,7 @@ func ProjectCodexTranscript(items []map[string]any, options ProjectionOptions) [
 			if tokens, ok := safeInteger(object(object(first(payload["latest_token_usage_record"], record["latest_token_usage_record"]))["usage"])["input_tokens"]); ok && tokens > 0 {
 				lastInputTokens = tokens
 			}
-			entry := map[string]any{"key": fmt.Sprintf("history-%d-compaction", itemSeq), "turnId": nullableString(recordTurnID), "sourceItemSeq": itemSeq, "kind": "compaction", "title": "上下文自动压缩", "markdown": false, "body": compactionBody(lastInputTokens, 0)}
+			entry := map[string]any{"key": fmt.Sprintf("history-%d-compaction", itemSeq), "turnId": nullableString(recordTurnID), "sourceItemSeq": itemSeq, "kind": "compaction", "title": "上下文压缩", "markdown": false, "body": compactionBody(lastInputTokens, 0)}
 			if summary := stringValue(payload["message"]); strings.TrimSpace(summary) != "" {
 				entry["compactionSummary"] = boundedText(summary)
 			}

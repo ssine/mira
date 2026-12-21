@@ -473,6 +473,40 @@ func (channel *Channel) abandonProxyThreadStarts(ctx context.Context, proxy *pro
 	return nil
 }
 
+// Inline review in Codex 0.177 announces the outer turn, then reports
+// turn/started for its delegate. All items, interrupts and completion use
+// the outer ID. Match only the next start on that same subscription/thread.
+// This changes the live projection only, never the durable rollout.
+func (p *proxy) projectReviewStart(method, thread string, params map[string]any) bool {
+	if thread == "" {
+		return false
+	}
+	switch method {
+	case "item/started":
+		item, _ := params["item"].(map[string]any)
+		if item["type"] != "enteredReviewMode" || stringValue(params["turnId"]) == "" {
+			return false
+		}
+		p.mu.Lock()
+		defer p.mu.Unlock()
+		if p.reviewStarts == nil {
+			p.reviewStarts = make(map[string]string)
+		}
+		p.reviewStarts[thread] = stringValue(params["turnId"])
+	case "turn/started", "turn/completed", "thread/closed":
+		p.mu.Lock()
+		outer := p.reviewStarts[thread]
+		delete(p.reviewStarts, thread)
+		p.mu.Unlock()
+		turn, _ := params["turn"].(map[string]any)
+		if method == "turn/started" && outer != "" && stringValue(turn["id"]) != "" && turn["id"] != outer {
+			turn["id"] = outer
+			return true
+		}
+	}
+	return false
+}
+
 func (channel *Channel) forwardAppServerMessage(ctx context.Context, proxy *proxy, payload []byte) error {
 	message, err := decodeObject(payload)
 	if err != nil {
@@ -501,6 +535,12 @@ func (channel *Channel) forwardAppServerMessage(ctx context.Context, proxy *prox
 		}
 	}
 	method, _ := message["method"].(string)
+	if proxy.projectReviewStart(method, observedID, params) {
+		payload, err = json.Marshal(message)
+		if err != nil {
+			return err
+		}
+	}
 	if err := channel.recordInputFailure(ctx, proxy, message); err != nil {
 		return err
 	}
@@ -950,10 +990,10 @@ func (channel *Channel) assertThreadsNotDeleted(ctx context.Context, storeID str
 
 func methodUsesExistingThread(method string) bool {
 	switch method {
-	case "thread/resume", "thread/fork", "thread/read", "thread/turns/list", "thread/items/list", "turn/start", "mira/thread/recover", "turn/steer":
+	case "thread/resume", "thread/fork", "thread/read", "thread/turns/list", "thread/items/list", "turn/steer":
 		return true
 	}
-	return false
+	return isTurnStartMethod(method)
 }
 
 func mustJSON(value any) string { encoded, _ := json.Marshal(value); return string(encoded) }
@@ -967,7 +1007,7 @@ func firstNonempty(values ...string) string {
 }
 
 func isTurnStartMethod(method string) bool {
-	return method == "turn/start" || method == "mira/thread/recover"
+	return method == "turn/start" || method == "mira/thread/recover" || method == "review/start" || method == "thread/compact/start"
 }
 
 // codexClientVersion returns the upstream Codex version reported by the running

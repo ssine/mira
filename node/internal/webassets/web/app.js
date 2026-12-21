@@ -15,6 +15,7 @@ import DOMPurify from "/vendor/dompurify.js";
 import { decorateMarkdown, marked } from "/markdown.js";
 import { renderMermaidImage } from "/trace-diagrams.js";
 import { toolItemView, activitySummary, summarizeActivities, activityStatus, formatActivityDuration, formatOutputRate, formatTraceTimestamp as traceClock, reasoningText, reasoningParts, reasoningHeading } from "/trace-activity.js";
+import { codexAction, commandList, installCommandMenu, nativeCommands, parseCommand, skillCommands } from "/composer-commands.js";
 import { ComposerDrafts } from "/composer-drafts.js";
 import { ClientCache } from "/client-cache.js";
 import { ViewportRenderer } from "/viewport-renderer.js";
@@ -35,7 +36,7 @@ import { AccountRecovery } from "/account-recovery.js";
 import { compactTokenUsage, compactTokenCount, tokenCount, tokenUsageTitle, formatEstimatedCost, compactCost, threadTimestamp } from "/thread-usage.js";
 import { TraceImages } from "/trace-images.js";
 import { collectCodexTranscript, collectImages, embedDiagrams, exportedImages, exportFilename, exportMarkdownRenderer, renderConversationHtml } from "/conversation-export.js";
-import { invalidateModelCatalog, readModelCatalog } from "/thread-model.js";
+import { invalidateModelCatalog, readModelCatalog, readSkills } from "/thread-model.js";
 import { splitProjectThreads } from "/thread-list.js";
 import { ThreadPager, mergeThreadPages } from "/thread-pages.js";
 import { Collaboration, sidebarTree } from "/collaboration.js";
@@ -1178,7 +1179,7 @@ function renderTurnActivity(entry) {
 
 function syncComposerPlaceholder() {
   const input = $("#conversationInput");
-  const placeholder = agent.statusPlaceholder || `给 ${engineLabel(conversationEngine())} 发消息…`;
+  const placeholder = agent.statusPlaceholder || `给 ${engineLabel(conversationEngine())} 发消息，输入 / 查看指令`;
   if (input.placeholder !== placeholder) input.placeholder = placeholder;
 }
 
@@ -3591,6 +3592,7 @@ function syncConversationSendUi() {
   for (const button of $("#agentThreadList").querySelectorAll("button[data-thread-id]")) button.disabled = busy;
   for (const button of $("#agentThreadList").querySelectorAll("button[data-project-new]")) button.disabled = busy || !button.dataset.projectNode;
   syncNewConversationSuggestions();
+  syncCommandUi();
 }
 
 function conversationModelKey() {
@@ -3934,6 +3936,7 @@ async function loadConversationModels({ refresh = false } = {}) {
     } finally {
       if (agent.modelCatalogJob === job) agent.modelCatalogJob = null;
       renderConversationModel();
+      syncCommandUi();
     }
   })();
   return job.promise;
@@ -4790,9 +4793,11 @@ function itemView(item) {
   if (type === "reasoning") return { kind: "reasoning", title: "推理摘要", body: reasoningText(item), summaryParts: reasoningParts(item) };
   const tool = toolItemView(item);
   if (tool) return tool;
+  // The review prompt and answer arrive as ordinary user/agent items.
+  if (type === "enteredReviewMode" || type === "exitedReviewMode") return null;
   if (type === "plan") return { kind: "reasoning", title: "计划", body: traceText(item.text ?? item.plan) || JSON.stringify(item, null, 2) };
-  if (type === "contextCompaction") return { kind: "compaction", title: "上下文自动压缩",
-    body: item.status === "inProgress" ? "正在自动压缩较早的上下文…" : "较早的上下文已自动压缩。" };
+  if (type === "contextCompaction") return { kind: "compaction", title: "上下文压缩",
+    body: item.status === "inProgress" ? "正在压缩较早的上下文…" : "较早的上下文已压缩。" };
   return { kind: "tool", title: type, body: JSON.stringify(item, null, 2) };
 }
 
@@ -4826,6 +4831,7 @@ function renderThread(thread) {
   for (const turn of turns) {
     for (const item of turn.items ?? []) {
       const view = itemView(item);
+      if (!view) continue;
       if (["assistant", "reasoning"].includes(view.kind) && !view.body) continue;
       upsertTrace(liveTraceKey({ turnId: turn.id }, item.id ?? crypto.randomUUID?.() ?? Math.random()), view.kind, view.title, view.body, item.status ?? "", {
         autoScroll: false, deferTurnFooter: true, activity: view.activity, summaryParts: view.summaryParts, images: view.images, turnId: turn.id,
@@ -6061,6 +6067,7 @@ function handleAgentNotification(message) {
   if (method === "item/started" || method === "item/completed") {
     const item = params.item ?? {};
     const view = itemView({ ...item, status: item.status ?? (method.endsWith("started") ? "inProgress" : "completed") });
+    if (!view) return;
     const itemKey = liveTraceKey(params, item.id ?? (view.kind === "user" ? "current-user" : method));
     if (view.kind === "user") reconcilePendingUserTrace(itemKey, view.body);
     const existing = traceCard(itemKey);
@@ -8398,7 +8405,8 @@ function addComposerFiles(files) {
   saveComposerDraft();
 }
 
-async function sendAgentMessage(text, attachments = [], progress = null) {
+async function sendAgentMessage(text, attachments = [], progress = null, { action, mode, skill } = {}) {
+  const steering = agent.activeTurns.has(agent.threadId);
   const template = collaboration.pending ? await collaboration.prepare() : null;
   if (template && agent.activeTurns.has(agent.threadId)) throw new Error("请在当前回合结束后启用模板");
   if (isNativeEngine(conversationEngine())) return sendClaudeMessage(text, attachments, progress, template);
@@ -8496,7 +8504,8 @@ async function sendAgentMessage(text, attachments = [], progress = null) {
     void loadAgentThreads().catch(error => console.warn("Unable to refresh thread list after creation", error));
   }
   updateReplyProgress(progress, { threadId: agent.threadId, phase: attachments.length ? "正在上传附件…" : "正在发送…" });
-  if (!prepared) {
+  if ((action || skill || mode === "plan" && !steering) && agent.activeTurns.has(agent.threadId)) throw new Error("请等待本轮结束");
+  if (!action && !prepared) {
     prepared = await prepareTurnInput(text, attachments, progress);
     if (template) await collaboration.bind(template, agent.threadId, text, prepared.nativeAttachments);
     // A retry of thread/start may have recovered a conversation created with
@@ -8507,41 +8516,51 @@ async function sendAgentMessage(text, attachments = [], progress = null) {
     }
   }
   updateReplyProgress(progress, { phase: "正在提交消息…" });
-  const optimisticCompletedAt = new Date().toISOString();
-  const optimistic = upsertTrace(`user-${Date.now()}`, "user", "你", prepared.message, "已发送", {
-    completedAt: optimisticCompletedAt,
-    elapsedMs: Number.isFinite(progress?.startedAt) ? Math.max(0, Date.parse(optimisticCompletedAt) - progress.startedAt) : null,
-  });
-  optimistic.dataset.pendingUser = "true";
   const turnThreadId = agent.threadId;
-  let result;
-  try {
-    result = await rpc("turn/start", {
-      threadId: turnThreadId,
-      input: prepared.inputs,
-      approvalPolicy: "never",
-      turnTrigger: "user",
-      ...(requestedModel ? { model: requestedModel } : {}),
-      ...(requestedTier !== undefined ? { serviceTier: requestedTier } : {}),
-      ...(requestedEffort ? { effort: requestedEffort } : {}),
-    }, 120_000);
-  } catch (error) {
-    if (optimistic.dataset.pendingUser === "true") optimistic.remove();
-    throw error;
+  let result, optimistic;
+  if (action) {
+    result = await rpc(action.method, { threadId: turnThreadId, ...action.params }, 120_000);
+  } else {
+    const collaborationMode = mode && !agent.activeTurns.has(turnThreadId) ? {
+      mode, settings: { model: requestedModel || selectedConversationModel(), reasoning_effort: requestedEffort || null, developer_instructions: null },
+    } : null;
+    if (collaborationMode && !collaborationMode.settings.model) throw new Error("请先选择模型");
+    if (skill) prepared.inputs.push(skill);
+    const optimisticCompletedAt = new Date().toISOString();
+    optimistic = upsertTrace(`user-${Date.now()}`, "user", "你", prepared.message, "已发送", {
+      completedAt: optimisticCompletedAt,
+      elapsedMs: Number.isFinite(progress?.startedAt) ? Math.max(0, Date.parse(optimisticCompletedAt) - progress.startedAt) : null,
+    });
+    optimistic.dataset.pendingUser = "true";
+    try {
+      result = await rpc("turn/start", {
+        threadId: turnThreadId,
+        input: prepared.inputs,
+        approvalPolicy: "never",
+        turnTrigger: "user",
+        ...(requestedModel ? { model: requestedModel } : {}),
+        ...(requestedTier !== undefined ? { serviceTier: requestedTier } : {}),
+        ...(requestedEffort ? { effort: requestedEffort } : {}),
+        ...(collaborationMode ? { collaborationMode } : {}),
+      }, 120_000);
+    } catch (error) {
+      if (optimistic.dataset.pendingUser === "true") optimistic.remove();
+      throw error;
+    }
   }
   // If the live user-item notification was missed, the canonical user message
   // can still replace this optimistic card by turn + body during reconciliation.
-  if (result.turn?.id) optimistic.dataset.turnId = result.turn.id;
-  if (requestedModel) {
+  if (optimistic && result.turn?.id) optimistic.dataset.turnId = result.turn.id;
+  if (!action && requestedModel) {
     agent.modelChoice = requestedModel;
     if (currentAgentThread()) currentAgentThread().model = requestedModel;
   }
-  if (requestedEffort) {
+  if (!action && requestedEffort) {
     agent.effortChoice = requestedEffort;
     agent.threadReasoningEffort = requestedEffort;
     if (currentAgentThread()) currentAgentThread().reasoningEffort = requestedEffort;
   }
-  if (requestedTier !== undefined) {
+  if (!action && requestedTier !== undefined) {
     agent.fastChoice = requestedTier ?? "default";
     if (currentAgentThread()) currentAgentThread().serviceTier = requestedTier ?? "default";
   }
@@ -8560,7 +8579,7 @@ async function sendAgentMessage(text, attachments = [], progress = null) {
     agent.turnTimings.set(result.turn.id, timing);
   }
   syncActiveTurnUi();
-  if (text.trim() && agent.untitledNewThreadIds.delete(turnThreadId)) {
+  if (!action && text.trim() && agent.untitledNewThreadIds.delete(turnThreadId)) {
     void regenerateThreadTitle(turnThreadId, { automatic: true, firstMessage: text });
   }
 }
@@ -8927,6 +8946,149 @@ $("#localSessionList").addEventListener("click", (event) => {
   const button = event.target.closest("button[data-session-index]");
   if (button) importLocalSession(Number(button.dataset.sessionIndex), button).catch((error) => toast(error.message));
 });
+// A draft has no thread ID yet. Keep its choice scoped to the selected
+// account/project until thread/start gives us the real ID.
+const commandModes = new Map();
+function commandModeKey() { return agent.threadId || "draft:" + conversationModelKey(); }
+function commandMode() {
+  if (conversationEngine() !== "codex") return null;
+  const key = commandModeKey();
+  if (commandModes.has(key)) return commandModes.get(key);
+  try { if (agent.threadId && sessionStorage.getItem("mira.plan." + key)) return "plan"; } catch { /* optional storage */ }
+  return null;
+}
+function setCommandMode(mode, key = commandModeKey()) {
+  commandModes.set(key, mode);
+  if (!key.startsWith("draft:")) {
+    try {
+      if (mode === "plan") sessionStorage.setItem("mira.plan." + key, "1");
+      else sessionStorage.removeItem("mira.plan." + key);
+    } catch { /* keep the in-memory choice */ }
+  }
+  syncCommandUi();
+}
+
+function composerCommands() {
+  const engine = conversationEngine(), thread = currentAgentThread();
+  let native = [];
+  if (isNativeEngine(engine)) {
+    const runtime = nativeRuntime(engine), node = selectedAccountNode();
+    const same = thread && runtime.id === thread.threadId && thread.nodeAccountId === node?.nodeAccountId &&
+      thread.runtimeNodeId === node?.nodeId && thread.cwd === $("#conversationCwd").value.trim();
+    native = nativeCommands((same ? runtime.commandUpdate?.commands : null) ?? modelCatalogForConversation()?.commands);
+  }
+  return commandList({ engine, thread: agent.threadId, running: agent.activeTurns.has(agent.threadId),
+    model: !$("#conversationModelSelect").disabled, effort: conversationEffortOptions().length,
+    fast: conversationSupportsFast(), plan: commandMode() === "plan", native });
+}
+
+let skillLookup;
+function composerSkills() {
+  const key = conversationModelKey(), node = selectedAccountNode();
+  if (!node || node.status !== "online") throw new Error("请选择在线的执行节点");
+  if (skillLookup?.key === key && skillLookup.expires > Date.now()) return skillLookup.promise;
+  const job = { key, expires: Date.now() + 30_000 };
+  job.promise = readSkills(node.nodeId, node.nodeAccountId, $("#conversationCwd").value.trim()).then(skillCommands).catch(error => {
+    if (skillLookup === job) skillLookup = null;
+    throw error;
+  });
+  skillLookup = job;
+  return job.promise;
+}
+
+const commandMenu = installCommandMenu({
+  input: $("#conversationInput"), menu: $("#composerCommands"), commands: composerCommands, skills: composerSkills,
+  enabled: () => !agent.sendPromise && !agent.threadActionPromise && !agent.forkPromise && !composerDraftLoading,
+});
+let commandUiKey;
+function syncCommandUi() {
+  const plan = $("#composerPlan");
+  plan.hidden = commandMode() !== "plan";
+  plan.disabled = agent.activeTurns.has(agent.threadId) || !!agent.sendPromise || !!agent.forkPromise || !!agent.threadActionPromise;
+  if ($("#composerCommands").hidden) return;
+  const key = JSON.stringify([agent.threadId, conversationModelKey(), plan.disabled, composerCommands()]);
+  if (commandUiKey !== key) { commandUiKey = key; void commandMenu.refresh(); }
+}
+$("#composerPlan").addEventListener("click", () => { setCommandMode("default"); focusComposer(); });
+
+function replaceCommandText(text) {
+  const input = $("#conversationInput");
+  commandMenu.hide();
+  input.value = text;
+  input.dispatchEvent(new Event("input", { bubbles: true }));
+}
+
+// Local operations never enter the message/attachment submission pipeline.
+function handleLocalCommand(command) {
+  const { name, args, disabled } = command;
+  if (disabled) throw new Error(disabled);
+  if (command.native) return false;
+  if (name === "compact" && isNativeEngine(conversationEngine())) return false;
+  if (args && !["plan", "review", "model", "effort", "skills"].includes(name)) throw new Error("/" + name + " 不接受参数");
+  if (name === "skills") {
+    if (args) return false;
+    focusComposer();
+    replaceCommandText("/skills ");
+    return true;
+  }
+  if (name === "review" || name === "compact") {
+    if (agent.attachments.length || collaboration.pending) throw new Error("请先移除附件或取消模板，再执行此指令");
+    return false;
+  }
+  if (name === "plan" && args) return false;
+  if (name === "model" && args && !conversationModelDefinition(args)) throw new Error("当前账号没有这个模型");
+  if (name === "effort" && args && !conversationEffortOptions().some(option => option.reasoningEffort === args)) throw new Error("当前模型不支持此思考强度");
+  replaceCommandText("");
+  switch (name) {
+    case "new": openNewConversation(); break;
+    case "fork": void forkConversation(agent.threadId).catch(error => setConversationNotice(error.message, "error")); break;
+    case "status": void openConversationDetails(agent.threadId); break;
+    case "fast": $("#conversationFast").click(); break;
+    case "plan": case "default": setCommandMode(name); focusComposer(); break;
+    case "model": case "effort": {
+      if (args) {
+        if (name === "model") chooseConversationModel(args);
+        else agent.effortChoice = args;
+        renderConversationModel();
+      } else {
+        const toggle = $("#conversationOptionsToggle");
+        if (toggle.offsetWidth && toggle.getAttribute("aria-expanded") !== "true") toggle.click();
+        const select = $(name === "model" ? "#conversationModelSelect" : "#conversationEffortSelect");
+        select.focus({ preventScroll: true });
+        select.click();
+      }
+      break;
+    }
+  }
+  return true;
+}
+
+async function submitComposerMessage(text, attachments, progress, command) {
+  if (isNativeEngine(conversationEngine())) return sendAgentMessage(text, attachments, progress);
+  const action = command && codexAction(command);
+  const mode = command?.name === "plan" ? "plan" : commandMode();
+  const key = commandModeKey();
+  let skill;
+  if (command?.name === "skills") {
+    const [name] = command.args.split(/\s+/, 1);
+    const candidate = (await composerSkills()).find(item => item.name === name);
+    if (!candidate) throw new Error("当前项目没有这个技能，输入 /skills 重新选择");
+    skill = { type: "skill", name, path: candidate.path };
+    text = "$" + command.args;
+  }
+  if (command?.name === "plan") text = command.args;
+  try {
+    await sendAgentMessage(text, attachments, progress, { action, mode, skill });
+  } finally {
+    // Even if the first turn fails, the thread may already own this draft.
+    if (agent.threadId && key.startsWith("draft:") && commandModes.has(key)) {
+      setCommandMode(commandModes.get(key), agent.threadId);
+      commandModes.delete(key);
+    }
+  }
+  if (command?.name === "plan") setCommandMode("plan");
+}
+
 $("#conversationForm").addEventListener("submit", async (event) => {
   event.preventDefault();
   if (!composerDraftKey || composerDraftLoading || agent.sendPromise || agent.forkPromise || agent.threadActionPromise) return;
@@ -8936,11 +9098,20 @@ $("#conversationForm").addEventListener("submit", async (event) => {
   const attachments = [...agent.attachments];
   if (!text && !attachments.length) return;
   setConversationNotice();
+  if (submittedText === "/") { focusComposer(); void commandMenu.refresh(); return; }
+  const command = submittedText.startsWith("/") ? parseCommand(submittedText, composerCommands()) : null;
+  commandMenu.hide();
+  try {
+    if (command && handleLocalCommand(command)) return;
+  } catch (error) {
+    setConversationNotice(error.message, "error");
+    return;
+  }
   const progress = replyProgress.begin(agent.threadId, agent.turnId);
   agent.replySubmission = progress;
   renderReplyProgress();
   const sentNodeId = $("#agentRuntimeNode").value, sentAccount = $("#conversationAccount").value;
-  const operation = sendAgentMessage(text, attachments, progress);
+  const operation = submitComposerMessage(text, attachments, progress, command);
   agent.sendPromise = operation;
   syncConversationSendUi();
   try {
@@ -8979,7 +9150,7 @@ $("#conversationInput").addEventListener("keyup", () => { composerShiftEnter = f
 $("#conversationInput").addEventListener("beforeinput", (event) => {
   if (!["insertParagraph", "insertLineBreak"].includes(event.inputType) || event.isComposing || composerShiftEnter) return;
   event.preventDefault();
-  if (!agent.sendPromise && !agent.forkPromise && !agent.threadActionPromise && $("#agentRuntimeNode").value) $("#conversationForm").requestSubmit();
+  if (!commandMenu.accept() && !agent.sendPromise && !agent.forkPromise && !agent.threadActionPromise && $("#agentRuntimeNode").value) $("#conversationForm").requestSubmit();
 });
 $("#conversationInput").addEventListener("input", (event) => {
   resizeConversationInput();
@@ -8989,7 +9160,7 @@ $("#conversationInput").addEventListener("input", (event) => {
   saveComposerDraft();
   syncNewConversationSuggestions(true);
   const threadId = agent.threadId;
-  if (!threadId || agent.resumeRequestedThreadId === threadId) return;
+  if (!threadId || value.startsWith("/") || !value || agent.resumeRequestedThreadId === threadId) return;
   agent.resumeRequestedThreadId = threadId;
   void prepareEditedThread(threadId, agent.selectionEpoch);
 });

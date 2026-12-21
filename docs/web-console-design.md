@@ -122,3 +122,33 @@ See [ThreadStore transcript reads](../protocol/thread-store-v2.md) and
 - [Token usage](thread-token-usage.md) and [account costs](account-cost-projection.md)
   cover self and descendant totals, archived children, fork accounting and
   partial results independently of sidebar pagination.
+
+## Composer commands
+
+Type `/` as the first character to open the command list. Filter by name or
+description, move with the arrow keys and use Tab to complete, Enter to apply
+a selection, or Escape to dismiss. The textarea keeps focus for touch keyboards.
+A partial match alone never rewrites submitted text. Absolute paths and unknown
+commands follow normal submission. Guard both Enter and Android beforeinput
+during IME composition.
+
+- `/new`, `/status`, `/fork`, `/model`, `/effort` and `/fast` reuse existing
+  controls and preserve unsent attachments. Model and effort accept an exact
+  option as an argument. Hide unavailable actions and recheck at submission.
+- Codex `/plan [task]` chooses Plan mode for this conversation in this tab.
+  The mode button or `/default` selects the default mode for the next turn.
+  Send native collaboration settings with the selected model and effort.
+  `/skills` reads enabled skills on a short catalog connection scoped to the
+  selected Node, account and cwd. `/skills name [task]` supplies both the
+  visible mention and a typed skill input with the discovered path.
+- Codex `/compact` and `/review [instructions]` use the dedicated App Server
+  methods. A bare review targets uncommitted changes. Use the existing thread
+  resume, execution reservation, account and deletion gates. Never retry a
+  lost acknowledgement as a text turn. Codex 0.177's inline review emits a
+  delegated start between the outer review marker and its completion. Use
+  the outer ID for live updates, execution and history projection while
+  preserving raw events and independent subagent IDs.
+- Claude and Antigravity advertise commands through runtime description and
+  session events. The newest root list for the same session takes precedence.
+  Picking a native command fills the composer for arguments. Submit through
+  the engine's existing text path. Older Nodes still accept typed commands.

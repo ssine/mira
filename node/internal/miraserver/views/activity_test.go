@@ -64,3 +64,34 @@ func TestTokenUsageModelAndReadProjection(t *testing.T) {
 		t.Fatal("user message is not assistant update")
 	}
 }
+
+func TestInlineReviewTurnProjection(t *testing.T) {
+	start := map[string]any{"type": "task_started", "turn_id": "delegate", "started_at": float64(1788602400), "turn_attribution": map[string]any{"parent_turn_id": "review"}}
+	end := map[string]any{"type": "task_complete", "turn_id": "review", "completed_at": float64(1788602401)}
+	rows := []ActivityRow{activityRow(5, end), activityRow(1, start)}
+	if a := ProjectThreadActivity(rows, true); a["turnId"] != "review" || a["state"] != "idle" {
+		t.Fatalf("review did not settle: %#v", a)
+	}
+	records := []map[string]any{
+		record("event_msg", start),
+		record("event_msg", map[string]any{"type": "user_message", "message": "check"}),
+		record("response_item", map[string]any{"type": "message", "role": "assistant", "id": "answer", "internal_chat_message_metadata_passthrough": map[string]any{"turn_id": "review"}, "content": []any{map[string]any{"type": "output_text", "text": "ok"}}}),
+		record("event_msg", map[string]any{"type": "agent_message", "message": "ok"}),
+		record("event_msg", end),
+	}
+	if trace := ProjectCodexTranscript(records, ProjectionOptions{}); len(trace) != 2 || trace[0]["turnId"] != "review" || trace[1]["turnId"] != "review" || trace[1]["turnCompletedAt"] == nil {
+		t.Fatalf("duplicate or unfinished review: %#v", trace)
+	}
+	lane, _, _ := codexTimelineLane([]outlineRecord{{record: records[0]}, {record: records[4]}})
+	if len(lane) != 1 || lane[0].ID != "review" || lane[0].Open || start["turn_id"] != "delegate" {
+		t.Fatalf("review timeline or canonical ID changed: %#v", lane)
+	}
+	end["turn_id"] = "delegate"
+	if a := ProjectThreadActivity(rows, true); a["turnId"] != "delegate" || a["state"] != "idle" {
+		t.Fatalf("child turn merged with parent: %#v", a)
+	}
+	end["turn_id"] = "unrelated"
+	if a := ProjectThreadActivity(rows, true); a["state"] != "running" {
+		t.Fatal("unrelated completion ended the task")
+	}
+}

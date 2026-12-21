@@ -197,7 +197,7 @@ func TestAccountActivityProbeGatesExecutionWithoutBlockingReports(t *testing.T) 
 	if manager.report()["status"] != "running" {
 		t.Fatal("probe hid the running instance")
 	}
-	for _, method := range []string{"thread/start", "thread/resume", "thread/fork", "turn/start", "turn/steer", "thread/compact/start", "thread/realtime/start"} {
+	for _, method := range []string{"thread/start", "thread/resume", "thread/fork", "turn/start", "turn/steer", "review/start", "thread/compact/start", "thread/realtime/start"} {
 		request, _ := json.Marshal(map[string]any{"id": 1, "method": method, "params": map[string]string{"threadId": "thread-one"}})
 		if err := manager.reserveAccountRequest(manager.instance, "browser", request); err == nil {
 			t.Errorf("probe admitted %s", method)

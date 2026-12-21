@@ -36,6 +36,7 @@ type invocationResult struct {
 
 type proxy struct {
 	runningThreads         map[string]string
+	reviewStarts           map[string]string
 	recoveryFailureID      string
 	collaborationRequest   string
 	recoveryThreadID       string

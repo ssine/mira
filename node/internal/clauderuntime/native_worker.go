@@ -324,7 +324,7 @@ func nativeOneShot(ctx context.Context, spec map[string]any) (map[string]any, er
 			if h.Response.ID == "initialize" {
 				switch action {
 				case "describe":
-					return map[string]any{"models": h.Response.Value["models"], "account": h.Response.Value["account"]}, nil
+					return map[string]any{"models": h.Response.Value["models"], "account": h.Response.Value["account"], "commands": h.Response.Value["commands"]}, nil
 				case "usage":
 					if err := p.control("usage", "get_usage", map[string]any{"skip_behaviors": true}); err != nil {
 						return nil, err

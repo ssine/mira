@@ -120,13 +120,13 @@ func TestProjectTranscriptCompactionTokens(t *testing.T) {
 		record("compacted", map[string]any{"message": "", "latest_token_usage_record": map[string]any{"usage": map[string]any{"input_tokens": 1234567}}}),
 	}
 	trace := ProjectCodexTranscript(items, ProjectionOptions{})
-	if len(trace) != 2 || trace[0]["body"] != "较早的上下文已自动压缩（222,357 → 18,609 tokens）。" {
+	if len(trace) != 2 || trace[0]["body"] != "较早的上下文已压缩（222,357 → 18,609 tokens）。" {
 		t.Fatalf("compaction must show its token change: %#v", trace)
 	}
-	if trace[1]["body"] != "较早的上下文已自动压缩（压缩前 1,234,567 tokens）。" {
+	if trace[1]["body"] != "较早的上下文已压缩（压缩前 1,234,567 tokens）。" {
 		t.Fatalf("a compaction without its estimate keeps the recorded size: %#v", trace[1])
 	}
-	if body := ProjectCodexTranscript(items[2:3], ProjectionOptions{})[0]["body"]; body != "较早的上下文已自动压缩。" {
+	if body := ProjectCodexTranscript(items[2:3], ProjectionOptions{})[0]["body"]; body != "较早的上下文已压缩。" {
 		t.Fatalf("unknown token counts keep the plain notice: %#v", body)
 	}
 }
@@ -140,7 +140,7 @@ func TestProjectTranscriptCompactionSummary(t *testing.T) {
 		record("event_msg", map[string]any{"type": "item_completed", "item": map[string]any{"type": "contextCompaction", "id": "legacy"}}),
 	}
 	trace := ProjectCodexTranscript(items, ProjectionOptions{})
-	if len(trace) != 3 || trace[0]["compactionSummary"] != summary || trace[0]["body"] != "较早的上下文已自动压缩。" {
+	if len(trace) != 3 || trace[0]["compactionSummary"] != summary || trace[0]["body"] != "较早的上下文已压缩。" {
 		t.Fatalf("plaintext summary must be separate from the notice: %#v", trace)
 	}
 	for _, item := range trace[1:] {

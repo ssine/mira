@@ -2023,6 +2023,10 @@ func fixtureCatalog() {
 				_, _ = db.Exec("CREATE TABLE IF NOT EXISTS fixture (value TEXT)")
 				_ = db.Close()
 			}
+			fixtureSend(map[string]any{"method": "session/update", "params": map[string]any{
+				"sessionId": testNativeID,
+				"update":    map[string]any{"sessionUpdate": "available_commands_update", "availableCommands": []any{map[string]any{"name": "fixture"}}},
+			}})
 			fixtureSend(map[string]any{"id": m["id"], "result": map[string]any{
 				"sessionId": testNativeID,
 				"models": map[string]any{
@@ -2120,6 +2124,9 @@ func TestDescribeModelsAndEffortLevels(t *testing.T) {
 			}
 			if str(desc, "kind") != "description" || str(desc, "defaultModel") != "gemini-4-neon" || str(desc, "defaultEffort") != "high" {
 				t.Fatalf("unexpected description header: %#v", desc)
+			}
+			if commands, _ := desc["commands"].([]any); len(commands) != 1 || commands[0].(map[string]any)["name"] != "fixture" {
+				t.Fatalf("missing early ACP command list: %#v", desc)
 			}
 			rawModels, _ := desc["models"].([]any)
 			if len(rawModels) != 4 {

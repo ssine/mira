@@ -310,13 +310,24 @@ export function claudeTrace(rows, { child = false, activeTurn = null, source = n
 
 export class ClaudeRuntime {
   constructor(api, engine = "claude") { this.engine = engine; this.api = api; this.turnRequests = new Map(); this.steerRequests = new Map(); this.reset(); }
-  reset(id = null) { this.epoch = (this.epoch || 0) + 1; this.id = id; this.rows = new Map(); this.cursor = 0; this.earliest = null; this.restored = false; this.liveCursor = 0; this.session = null; }
+  reset(id = null) { this.epoch = (this.epoch || 0) + 1; this.id = id; this.rows = new Map(); this.commandUpdate = null; this.cursor = 0; this.earliest = null; this.restored = false; this.liveCursor = 0; this.session = null; }
   // A browser-cached copy of the rows read so far. The next latest-page read
   // keeps the cached older rows only when that page overlaps them.
   snapshot() { return { rows: [...this.rows.values()].filter(row => !row.live), cursor: this.cursor, earliest: this.earliest }; }
+  // Keep the newest root command list when paging backwards. Do not scan
+  // the transcript on each keystroke or carry it into another session.
+  rememberRow(row) {
+    this.rows.set(row.seq, row);
+    if (row.seq <= (this.commandUpdate?.seq ?? -1)) return;
+    const event = row.payload;
+    if (event?.type === "system" && event.subtype === "init" && !event.parent_tool_use_id && Array.isArray(event.slash_commands))
+      this.commandUpdate = { seq: row.seq, commands: event.slash_commands };
+    if (event?.update?.sessionUpdate === "available_commands_update" && Array.isArray(event.update.availableCommands))
+      this.commandUpdate = { seq: row.seq, commands: event.update.availableCommands };
+  }
   restore(id, snapshot) {
     this.reset(id);
-    for (const row of snapshot.rows) if (!row.live) this.rows.set(row.seq, row);
+    for (const row of snapshot.rows) if (!row.live) this.rememberRow(row);
     this.cursor = snapshot.cursor; this.earliest = snapshot.earliest; this.restored = true;
   }
   trace(thread, activeTurn) {
@@ -388,7 +399,7 @@ export class ClaudeRuntime {
         models.unshift({ model: accountModel, displayName: match?.displayName || accountModel, description: "账号默认模型", ...(match ? effortMeta(match) : { supportedReasoningEfforts: [] }), ...fast(match) });
       }
     }
-    return { defaultModel: accountModel || info.defaultModel || models[0]?.model, configuredReasoningEffort: accountEffort || info.defaultEffort || null, models, catalogFormat: 2 };
+    return { defaultModel: accountModel || info.defaultModel || models[0]?.model, configuredReasoningEffort: accountEffort || info.defaultEffort || null, models, commands: info.commands ?? [], catalogFormat: 2 };
   }
   // Reads every older page into rows without building the transcript; the
   // caller paints once. Stops on a selection change (epoch) or `cancelled()`.
@@ -424,9 +435,9 @@ export class ClaudeRuntime {
       if (earliest !== null && earliest <= cachedMax) {
         for (const [key, row] of [...this.rows]) if (!row.live && row.seq >= earliest) this.rows.delete(key);
         earliest = this.earliest;
-      } else this.rows.clear();
+      } else { this.rows.clear(); this.commandUpdate = null; }
     }
-    for (const row of result.data) this.rows.set(row.seq, row);
+    for (const row of result.data) this.rememberRow(row);
     if (result.session) this.session = result.session;
     if (!older) this.cursor = Math.max(this.cursor, result.cursor || 0);
     if (!poll) this.earliest = earliest;

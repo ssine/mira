@@ -4,6 +4,8 @@ import (
 	"context"
 	"math"
 	"time"
+
+	"github.com/ssine/mira/node/internal/miraserver/executionstate"
 )
 
 var activityStarts = []string{"task_started", "turn_started"}
@@ -92,6 +94,22 @@ func ProjectThreadActivity(rows []ActivityRow, exhausted bool) map[string]any {
 	search := markers
 	if start != nil {
 		search = markers[:startIndex]
+	}
+	// The inline reviewer has a nested start but only an outer completion.
+	// Never infer completion from an unrelated turn or from root_turn_id alone.
+	if start != nil {
+		parent := reviewParent(object(start.Payload["payload"]))
+		if parent != "" {
+			for _, row := range search {
+				payload := object(row.Payload["payload"])
+				if includes(activityEnds, stringValue(payload["type"])) {
+					if payload["turn_id"] == parent {
+						turnID = parent
+					}
+					break
+				}
+			}
+		}
 	}
 	var end, failure *ActivityRow
 	for index := range search {
@@ -204,6 +222,24 @@ func (service *Service) addActivityHistory(ctx context.Context, storeID string, 
 	for index := range threads {
 		candidates := byThread[threads[index].ThreadID]
 		threads[index].Activity = ProjectThreadActivity(candidates, len(candidates) < 32)
+		// During an active review the browser must interrupt the outer turn.
+		activity := threads[index].Activity
+		if activity["state"] == "running" {
+			for _, row := range candidates {
+				if row.ItemSeq == nil || *row.ItemSeq != activity["startedItemSeq"] {
+					continue
+				}
+				parent := reviewParent(object(row.Payload["payload"]))
+				review, err := executionstate.IsInlineReview(ctx, service.pool, storeID, threads[index].ThreadID, threads[index].Generation, *row.ItemSeq, parent)
+				if err != nil {
+					return nil, err
+				}
+				if review {
+					activity["turnId"] = parent
+				}
+				break
+			}
+		}
 		threads[index].Activity["generation"] = threads[index].Generation
 		threads[index].Activity["itemCount"] = threads[index].ItemCount
 	}

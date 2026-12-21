@@ -25,6 +25,10 @@ try {
       const req = JSON.parse(raw); if (req.id === undefined) return;
       const reply = result => socket.send(JSON.stringify({ id: req.id, result }));
       if (req.method === "initialize") { client = req.params.clientInfo.name; reply({}); return; }
+      if (req.method === "skills/list") {
+        reply({ data: [{ cwd: "/work", skills: [{ name: "fixture", description: "test", enabled: true, path: "/work/fixture/SKILL.md" }] }] });
+        return;
+      }
       if (client === "mira_web_models") {
         reply(req.method === "config/read" ? { config: { model: "gpt-6-astra", model_reasoning_effort: "medium" } } : { data: [{ model: "gpt-6-astra", displayName: "Astra", isDefault: true, supportedReasoningEfforts: [{ reasoningEffort: "medium" }, { reasoningEffort: "high" }] }] }); return;
       }
@@ -38,7 +42,9 @@ try {
         latest = { ...latest, serviceTier: req.params.serviceTier ?? "default" };
         rows[0].serviceTier = latest.serviceTier;
         reply({ turn: { id: crypto.randomUUID(), status: "completed" } });
-      } else if (req.method === "thread/resume") reply({ thread: { id: threadId, status: { type: "idle" } }, cwd: "/work", model: "gpt-6-astra", serviceTier: req.params.serviceTier });
+      } else if (req.method === "review/start") reply({ turn: { id: crypto.randomUUID(), status: "completed" } });
+      else if (req.method === "thread/compact/start") reply({});
+      else if (req.method === "thread/resume") reply({ thread: { id: threadId, status: { type: "idle" } }, cwd: "/work", model: "gpt-6-astra", serviceTier: req.params.serviceTier });
       else if (req.method === "thread/loaded/list") reply({ data: [threadId] });
       else reply({ thread: { id: threadId, status: { type: "idle" }, turns: [] } });
     });
@@ -61,6 +67,46 @@ try {
   await page.locator("#conversationInput").fill("Standard please"); await page.locator("#conversationSend").click();
   await page.waitForFunction(() => !document.querySelector("#conversationFast").disabled);
   assert.equal(calls.filter(c => c.method === "turn/start").at(-1).params.serviceTier, null, "explicit null resets the native thread tier");
+  const input = page.locator("#conversationInput"), menu = page.locator("#composerCommands");
+  const submit = async text => {
+    await input.fill(text);
+    await input.press("Enter");
+    await page.waitForFunction(() => !document.querySelector("#conversationInput").value && !document.querySelector("#conversationFast").disabled);
+  };
+  const turns = () => calls.filter(c => c.method === "turn/start");
+  const before = turns().length;
+  await input.fill("/");
+  await menu.waitFor();
+  await input.press("ArrowDown");
+  await input.press("Enter");
+  await page.locator("#composerPlan").waitFor();
+  assert.equal(turns().length, before);
+  await page.locator("#composerPlan").click();
+  await input.fill("/pl");
+  await input.dispatchEvent("keydown", { key: "Enter", isComposing: true });
+  assert.equal(await input.inputValue(), "/pl");
+  await input.press("Tab");
+  assert.equal(await input.inputValue(), "/plan ");
+  await submit("/plan First step");
+  assert.equal(turns().at(-1).params.collaborationMode.mode, "plan");
+  assert.equal(turns().at(-1).params.input[0].text, "First step");
+  await submit("/default");
+  await input.fill("/skills");
+  await input.press("Enter");
+  await menu.getByText("$fixture", { exact: true }).click();
+  assert.equal(await input.inputValue(), "/skills fixture ");
+  await submit("/skills fixture hello");
+  assert.deepEqual(turns().at(-1).params.input[1], { type: "skill", name: "fixture", path: "/work/fixture/SKILL.md" });
+  assert.equal(turns().at(-1).params.collaborationMode.mode, "default");
+  await submit("/home/me/file");
+  assert.equal(turns().at(-1).params.input[0].text, "/home/me/file");
+  await submit("/review");
+  assert.equal(calls.find(c => c.method === "review/start").params.target.type, "uncommittedChanges");
+  await input.fill("/compact");
+  await input.dispatchEvent("beforeinput", { inputType: "insertParagraph" });
+  await page.waitForFunction(() => !document.querySelector("#conversationInput").value);
+  assert.equal(calls.filter(c => c.method === "thread/compact/start").length, 1);
+  assert.equal(turns().length, before + 3, "local actions, compaction and review must not create chat prompts");
   await page.reload(); await page.waitForFunction(() => document.querySelector("#conversationFast").textContent === "Fast · 关");
   await page.locator("#agentNewThread").click();
   await page.waitForFunction(() => document.querySelector("#conversationFast").textContent === "Fast · 关");

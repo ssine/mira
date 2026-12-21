@@ -292,6 +292,8 @@
               <ol id="conversationStepsList" class="conversation-steps-list"></ol>
             </details>
             <form id="conversationForm" class="conversation-composer">
+              <div id="composerCommands" class="composer-commands" role="listbox" aria-label="对话指令" hidden></div>
+              <button type="button" id="composerPlan" class="composer-plan" title="点击退出规划模式" hidden>规划模式 ×</button>
               <p id="conversationConnection" class="hidden" role="status"></p>
               <div id="conversationActivity" class="conversation-progress hidden"><span class="reply-spinner" aria-hidden="true"></span><span id="conversationActivityText"></span></div>
               <span id="conversationStatusLive" class="visually-hidden" role="status" aria-live="polite"></span>
@@ -301,7 +303,7 @@
                 <div id="conversationStatusDetails" class="status-details hidden" role="group" aria-label="运行详情"><strong id="conversationStatusTitle"></strong><span id="conversationStatusTime" hidden></span><span id="conversationActivityCost" hidden></span><span id="conversationStatusModel"></span></div>
                 <div id="conversationAttachments" class="conversation-attachments hidden" aria-live="polite"></div>
                 <div class="composer-input-row">
-                  <textarea id="conversationInput" disabled rows="1" enterkeyhint="send" aria-label="给 Codex 发消息" title="Enter 发送，Shift+Enter 换行" placeholder="给 Codex 发消息…"></textarea>
+                  <textarea id="conversationInput" aria-controls="composerCommands" aria-autocomplete="list" disabled rows="1" enterkeyhint="send" aria-label="给 Codex 发消息" title="Enter 发送，Shift+Enter 换行" placeholder="给 Codex 发消息…"></textarea>
                 </div>
                 <div class="composer-toolbar">
                   <button id="conversationOptionsToggle" class="composer-icon composer-options-toggle" type="button" aria-label="展开账号、模型与附件" title="展开账号、模型与附件" aria-expanded="false" aria-controls="conversationComposerOptions"><svg viewBox="0 0 20 20" aria-hidden="true"><path d="m5.5 12 4.5-4.5 4.5 4.5"></path></svg></button>

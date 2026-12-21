@@ -131,6 +131,8 @@ type agyWorker struct {
 	manualCompactPending int
 	titleText            string
 	recording            bool
+	commandCatalog       []any
+	commandSession       string
 	finished             bool
 	stopping             bool
 	failed               error
@@ -581,6 +583,11 @@ func (w *agyWorker) receive(raw []byte) {
 		w.mu.Lock()
 		rec := w.recording
 		curSID := w.sessionID
+		// The ACP catalog may arrive before session/new returns its ID.
+		if !rec && updType == "available_commands_update" {
+			w.commandCatalog, _ = update["availableCommands"].([]any)
+			w.commandSession = sid
+		}
 		w.mu.Unlock()
 
 		if w.titleMode {
@@ -1764,6 +1771,11 @@ func (w *agyWorker) run() error {
 		if defaultEffort != "" {
 			desc["defaultEffort"] = defaultEffort
 		}
+		w.mu.Lock()
+		if w.commandSession == sid {
+			desc["commands"] = w.commandCatalog
+		}
+		w.mu.Unlock()
 		w.emit(desc)
 		return nil
 	}

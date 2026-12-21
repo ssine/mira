@@ -721,3 +721,29 @@ func TestHTTPSNodeAndAppServerPreserveNativeProtocol(t *testing.T) {
 		t.Fatal(params)
 	}
 }
+
+func TestReviewAndCompactionUseExecutionGates(t *testing.T) {
+	for _, method := range []string{"review/start", "thread/compact/start"} {
+		if !isTurnStartMethod(method) || !methodUsesExistingThread(method) {
+			t.Fatalf("%s skipped execution or deletion checks", method)
+		}
+	}
+	p := &proxy{}
+	entered := map[string]any{"turnId": "review", "item": map[string]any{"type": "enteredReviewMode"}}
+	p.projectReviewStart("item/started", "thread", entered)
+	turn := map[string]any{"id": "delegate", "futureField": "kept"}
+	params := map[string]any{"turn": turn}
+	if p.projectReviewStart("turn/started", "other", params) || !p.projectReviewStart("turn/started", "thread", params) ||
+		turn["id"] != "review" || turn["futureField"] != "kept" {
+		t.Fatal("review start was not associated with its outer turn")
+	}
+	turn["id"] = "next"
+	if p.projectReviewStart("turn/started", "thread", params) || turn["id"] != "next" {
+		t.Fatal("review escaped its turn")
+	}
+	p.projectReviewStart("item/started", "thread", entered)
+	p.projectReviewStart("turn/completed", "thread", params)
+	if p.projectReviewStart("turn/started", "thread", params) {
+		t.Fatal("interrupted review leaked")
+	}
+}

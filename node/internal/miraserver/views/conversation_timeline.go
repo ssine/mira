@@ -101,7 +101,7 @@ func codexTimelineLane(records []outlineRecord) ([]timelineTurn, []timelineTool,
 	messages := []timelineMessage{}
 	currentTurn := ""
 	lastAt := int64(0)
-	for _, entry := range records {
+	for i, entry := range records {
 		record := entry.record
 		payload := object(record["payload"])
 		at, ok := millis(recordTimestamp(record))
@@ -130,6 +130,7 @@ func codexTimelineLane(records []outlineRecord) ([]timelineTurn, []timelineTool,
 		}
 		switch {
 		case recordType == "event_msg" && includes(activityStarts, kind):
+			turnID = projectedStartID(payload, i, len(records), func(n int) map[string]any { return records[n].record })
 			start := at
 			if explicit, ok := millis(turnStartedAt(record)); ok {
 				start = explicit

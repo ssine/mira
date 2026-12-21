@@ -141,7 +141,7 @@ func TestCodexResidencyEvictionExcludesNewExecution(t *testing.T) {
 	if runtime.canEvict() {
 		t.Fatal("overlapping eviction accepted")
 	}
-	for _, method := range []string{"turn/start", "thread/resume", "thread/compact/start"} {
+	for _, method := range []string{"turn/start", "thread/resume", "review/start", "thread/compact/start"} {
 		if err := runtime.manager.reserveAccountRequest(runtime.instance, "browser", []byte(`{"id":1,"method":"`+method+`","params":{"threadId":"thread"}}`)); err == nil {
 			t.Fatalf("%s raced eviction", method)
 		}
