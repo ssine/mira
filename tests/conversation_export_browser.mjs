@@ -113,6 +113,11 @@ try {
     assert.doesNotMatch(html, /<script|\\rightarrow|\\neq|\\frac/);
     await reader.setContent(html);
     assert.deepEqual(await reader.locator(".assistant math mo").allTextContents(), ["→", "≠"]);
+    const inline = reader.locator('.assistant math:not([display="block"])');
+    assert.ok(await inline.evaluateAll(symbols => symbols.every(symbol => {
+      const style = getComputedStyle(symbol.parentElement);
+      return style.overflowX === 'visible' && style.overflowY === 'visible';
+    })), "exported inline symbols cannot create scrollbars");
     const fraction = reader.locator('.assistant math[display="block"] mfrac mn');
     const [top, bottom] = await Promise.all([fraction.first().boundingBox(), fraction.last().boundingBox()]);
     assert.ok(top.y + top.height <= bottom.y, "offline fraction has a numerator above the denominator");

@@ -57,7 +57,9 @@ original Markdown.
 The embedded KaTeX module generates presentation MathML before the usual
 DOMPurify pass. Keep trust disabled and fall back to escaped source on parse
 errors. Exported files use native browser MathML without scripts or downloaded
-fonts. Long formulas scroll inside the message.
+fonts. Inline math uses the text baseline. Only display math gets a horizontal
+scroll container, with vertical scrolling disabled so font metrics cannot
+introduce a scrollbar beside a symbol.
 
 ## Copies and projections
 

@@ -15,7 +15,7 @@ export async function runMarkdownChecks() {
   const source = [
     '# 邮件草稿', '**主送：**account；reviewer', '**抄送：**finance',
     '**Review 时还需注意一处：**你贴出的回复。',
-    String.raw`输入$\rightarrow$输出，甲 $\neq$ 乙。`,
+    String.raw`下面按**输入 $\rightarrow$ 处理 $\rightarrow$ 输出**介绍，甲 $\neq$ 乙。`,
     String.raw`$$\frac{1}{2}$$`,
     '$$' + 'x+'.repeat(120) + 'y$$',
     '| 部门 | 接口人 |\n|---|---|\n| **部门：**AI Infra | account |',
@@ -58,16 +58,21 @@ export async function runMarkdownChecks() {
     }
     for (const root of [conversation, file]) {
       const bold = [...root.querySelectorAll('strong')].map(el => el.textContent);
-      assert(JSON.stringify(bold) === JSON.stringify(['主送：', '抄送：', 'Review 时还需注意一处：', '部门：']), 'all CJK labels render bold');
+      assert(JSON.stringify(bold) === JSON.stringify(['主送：', '抄送：', 'Review 时还需注意一处：', '输入 → 处理 → 输出', '部门：']), 'all CJK labels render bold');
       assert(Number(getComputedStyle(root.querySelector('strong')).fontWeight) > Number(getComputedStyle(root).fontWeight), 'bold is visually emphasized');
       assert(root.querySelectorAll('.trace-table-scroll > table').length === 2, 'tables scroll locally');
       assert(root.querySelector('pre code').textContent.trim() === '**抄送：**finance', 'fenced code stays literal');
       assert(root.querySelector('p code').textContent === '**主送：**account', 'inline code stays literal');
-      const math = [...root.querySelectorAll('math')];
-      assert(math.length === 4 && math[0].textContent === '→' && math[1].textContent === '≠', 'inline symbols render exactly once');
-      const [top, bottom] = math[2].querySelector('mfrac').children;
+      const inline = [...root.querySelectorAll('math:not([display="block"])')];
+      assert(inline.map(el => el.textContent).join('') === '→→≠', 'inline symbols render exactly once');
+      for (const symbol of inline) {
+        const style = getComputedStyle(symbol.parentElement);
+        assert(style.overflowX === 'visible' && style.overflowY === 'visible', 'inline symbols cannot create scrollbars');
+      }
+      const [top, bottom] = root.querySelector('math mfrac').children;
       assert(top.getBoundingClientRect().bottom <= bottom.getBoundingClientRect().top, 'native MathML lays out the fraction');
-      const wide = math[3].parentElement;
+      const wide = root.querySelectorAll('.math-display .katex')[1];
+      assert(getComputedStyle(wide).overflowY === 'hidden', 'display math never has a vertical scrollbar');
       assert(wide.scrollWidth > wide.clientWidth && root.scrollWidth <= root.clientWidth + 1, 'wide math scrolls locally');
       assert(!root.querySelector('[onerror], a[href^="javascript:"]'), 'sanitization remains active');
     }
