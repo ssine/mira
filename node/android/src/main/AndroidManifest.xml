@@ -21,6 +21,7 @@
 
         <activity
             android:name=".ConsoleActivity"
+            android:process=":console"
             android:windowSoftInputMode="adjustResize"
             android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboardHidden"
             android:launchMode="singleTop"
@@ -32,7 +33,12 @@
         </activity>
 
         <activity android:name=".MainActivity" android:exported="false" android:theme="@style/DeviceSettingsTheme" />
-        <activity android:name=".FilePreviewActivity" android:exported="false" />
+        <activity android:name=".FilePreviewActivity" android:process=":console" android:exported="false" />
+
+        <provider
+            android:name=".ConsoleStateProvider"
+            android:authorities="${applicationId}.console-state"
+            android:exported="false" />
 
         <!-- This endpoint only accepts one-way launch digests from Binder UID 2000. -->
         <provider

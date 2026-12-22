@@ -1,5 +1,25 @@
 # Android APK acceptance
 
+## Console process and first login
+
+Use a disposable Server and a test phone. Test the updated Web assets and APK together.
+
+1. Enter an incorrect Server origin, recover via settings and sign in to the intended
+   Server. Choose **仅使用控制台**. Reopen the app and verify no Node, enrollment,
+   notification permission request or repeat prompt.
+2. Use **账号与本机 → 连接本机** with a second pending Android request using the
+   same device key. Only the confirmed phone should be approved. Check that
+   notification consent is optional and that the other request stays pending.
+3. Record the service and worker PIDs. Open file preview, background the app and
+   terminate only the test app's `:console` process. Check that the service and
+   worker PIDs, active task and control connection survive. Open a notification
+   to restore the WebView session. Repeat after a same-signature APK upgrade.
+4. Stop the Node manually, reopen the console and verify that it stays stopped.
+   Start it again, log out and check that the Node stays connected with native
+   completion notifications disabled. Check native settings during a network outage.
+5. Test a previous APK against the new Server and an updated APK against a previous
+   Server. Check manual approval and verify that an existing Node is never re-enrolled.
+
 ## Service interface device checks (Android 11+)
 
 During development of 1.0.189 the isolated debug APK was exercised on an Android 17

@@ -43,6 +43,9 @@ import java.util.Collections;
 public final class ConsoleActivity extends Activity {
     private static final int FILES = 201, NOTIFICATIONS = 202, SAVE_FILE = 203;
     private WebView web;
+    private android.app.AlertDialog joinDialog;
+    private long enrollmentDeadline;
+    private String enrollmentKey;
     private TextView notice;
     private FrameLayout layout;
     private LinearLayout feedback, recovery;
@@ -61,12 +64,20 @@ public final class ConsoleActivity extends Activity {
     private boolean darkAppearance;
     private ConsoleDownloads blobDownloads;
 
+    private JSONObject device(String operation, Bundle options) {
+        return ConsoleStateProvider.request(this, operation, server, options);
+    }
+    private String configuredServer() {
+        return device("config", null).optString("server");
+    }
+
     static String originOf(String value) {
         try {
             URI uri = new URI(value);
             if (!"https".equals(uri.getScheme()) && !(BuildConfig.DEBUG && "http".equals(uri.getScheme()))) return "";
             if (uri.getHost() == null || uri.getRawUserInfo() != null) return "";
             int port = uri.getPort();
+            if (port == 0 || port > 65535) return "";
             return uri.getScheme() + "://" + uri.getHost().toLowerCase(java.util.Locale.ROOT)
                     + (port < 0 || port == (uri.getScheme().equals("https") ? 443 : 80) ? "" : ":" + port);
         } catch (Exception error) { return ""; }
@@ -81,10 +92,10 @@ public final class ConsoleActivity extends Activity {
         notice = new TextView(this); notice.setTextSize(15); feedback.addView(notice);
         recovery = new LinearLayout(this); recovery.setVisibility(View.GONE);
         Button reload = new Button(this); reload.setText("重试连接"); reload.setOnClickListener(v -> {
-            if (origin.isEmpty()) { openSettings(); return; }
+            if (origin.isEmpty()) { new ConsoleSetup(this, server).chooseServer(this::openSettings); return; }
             message(""); web.loadUrl(server + "/?launch=pwa");
         });
-        Button settings = new Button(this); settings.setText("设备设置"); settings.setOnClickListener(v -> openSettings());
+        Button settings = new Button(this); settings.setText("设备设置"); settings.setOnClickListener(v -> addressOrSettings());
         recovery.addView(reload); recovery.addView(settings); feedback.addView(recovery);
         FrameLayout.LayoutParams feedbackParams = new FrameLayout.LayoutParams(-1, -2, Gravity.TOP);
         layout.addView(feedback, feedbackParams);
@@ -96,10 +107,31 @@ public final class ConsoleActivity extends Activity {
         layout.addView(settingsFallback, new FrameLayout.LayoutParams(dp(48), dp(48), Gravity.TOP | Gravity.END));
         setContentView(layout); configureWindow();
         blobDownloads = new ConsoleDownloads(this, text -> { message(text); notice.setOnClickListener(v -> { blobDownloads.cancel(); message("下载已取消"); }); });
-        configure(); acceptIntent(getIntent()); loadServer(state);
+        configure();
+        try { server = configuredServer(); }
+        catch (RuntimeException error) { connectionFailure("暂时无法读取设备设置，请重试"); return; }
+        if (server.isEmpty()) {
+            connectionFailure("请先连接 Mira 服务器");
+            new ConsoleSetup(this, server).chooseServer(this::openSettings);
+            return;
+        }
+        acceptIntent(getIntent());
+        loadServer(state);
     }
     private int dp(int value) { return Math.round(value * getResources().getDisplayMetrics().density); }
     private void openSettings() { startActivity(new Intent(this, MainActivity.class)); }
+    private void addressOrSettings() {
+        if (!server.isEmpty()) {
+            try {
+                if (!"configured".equals(device("context", null).optString("setup"))) {
+                    new ConsoleSetup(this, server).chooseServer(this::openSettings);
+                    return;
+                }
+            } catch (RuntimeException ignored) { /* The offline, native settings page still works. */ }
+        }
+        openSettings();
+    }
+
     private void message(String text) {
         notice.setOnClickListener(null); notice.setText(text);
         feedback.setVisibility(text.isEmpty() ? View.GONE : View.VISIBLE);
@@ -148,7 +180,7 @@ public final class ConsoleActivity extends Activity {
     }
     private JSONObject windowState() {
         JSONObject result = new JSONObject();
-        try { result.put("statusBarHeight", insetTop / getResources().getDisplayMetrics().density); result.put("integrated", true); }
+        try { result.put("statusBarHeight", insetTop / getResources().getDisplayMetrics().density); result.put("integrated", true).put("deviceSetup", true); }
         catch (Exception ignored) { }
         return result;
     }
@@ -182,6 +214,8 @@ public final class ConsoleActivity extends Activity {
                 return true;
             }
             @Override public void onPageStarted(WebView view, String url, android.graphics.Bitmap icon) {
+                if (joinDialog != null) joinDialog.dismiss();
+                enrollmentDeadline = 0;
                 ready = false; pageFailed = false; shellIntegrated = false; message(""); web.setVisibility(View.VISIBLE);
                 settingsFallback.setVisibility(View.GONE); layout.requestApplyInsets();
             }
@@ -230,7 +264,7 @@ public final class ConsoleActivity extends Activity {
         catch (RuntimeException error) { message("没有可打开此链接的应用"); }
     }
     private void loadServer(Bundle state) {
-        NodeConfig config = NodeConfig.load(this); server = config.serverUrl; origin = originOf(server);
+        origin = originOf(server);
         if (origin.isEmpty() || !server.replaceAll("/+$", "").equals(origin)) {
             connectionFailure("请在设备设置中填写 Mira Server 的 HTTPS 地址。"); return;
         }
@@ -239,11 +273,18 @@ public final class ConsoleActivity extends Activity {
         } else {
             WebViewCompat.addWebMessageListener(web, "MiraAndroid", Collections.singleton(origin), (view, data, source, main, reply) -> {
                 if (!main || !origin.equals(originOf(source.toString())) || data.getData() == null || data.getData().length() > 70000) return;
-                try { handle(new JSONObject(data.getData()), reply); } catch (Exception error) { /* Malformed page messages have no native effects. */ }
+                try {
+                    JSONObject request = new JSONObject(data.getData());
+                    try { handle(request, reply); }
+                    catch (Exception error) { respond(reply, request.optString("id"), null, "请重新打开本机设置后重试"); }
+                } catch (org.json.JSONException ignored) { /* Ignore malformed requests. */ }
             });
         }
         if (pendingThread != null) web.loadUrl(server + "/?thread=" + pendingThread);
-        else if (state == null || web.restoreState(state) == null || !trusted(web.getUrl())) web.loadUrl(server + "/?launch=pwa");
+        else if (state == null || !server.equals(state.getString("consoleServer"))
+                || web.restoreState(state) == null || !trusted(web.getUrl())) {
+            web.loadUrl(server + "/?launch=pwa");
+        }
     }
     private void handle(JSONObject request, JavaScriptReplyProxy reply) throws Exception {
         String id = request.optString("id"), method = request.optString("method");
@@ -254,18 +295,44 @@ public final class ConsoleActivity extends Activity {
                 shellIntegrated = true; settingsFallback.setVisibility(View.GONE);
                 applyAppearance(request.optBoolean("dark")); layout.requestApplyInsets();
                 respond(reply, id, windowState(), null); break;
+            case "address": addressOrSettings(); respond(reply, id, new JSONObject(), null); break;
             case "settings": openSettings(); respond(reply, id, new JSONObject(), null); break;
-            case "context": respond(reply, id, CompletionNotifications.state(this), null); break;
+            case "context": respond(reply, id, device("context", null), null); break;
+            case "joinDevice":
+                if (joinDialog != null && joinDialog.isShowing()) { respond(reply, id, null, "请先完成当前确认"); break; }
+                enrollmentDeadline = 0;
+                joinDialog = new ConsoleSetup(this, server).confirm(device("confirmation", null), result -> {
+                    if (result.optBoolean("connect")) {
+                        enrollmentKey = result.optString("nodeKey");
+                        enrollmentDeadline = android.os.SystemClock.elapsedRealtime() + 60000;
+                    }
+                    respond(reply, id, result, null);
+                });
+                break;
+            case "registration":
+                if (android.os.SystemClock.elapsedRealtime() >= enrollmentDeadline) {
+                    respond(reply, id, null, "接入确认已过期，请再试一次");
+                } else {
+                    JSONObject state = device("registration", null);
+                    if (!state.optString("nodeKey").equals(enrollmentKey)) {
+                        enrollmentDeadline = 0;
+                        respond(reply, id, null, "设备标识已更改，请重新确认");
+                    } else respond(reply, id, state, null);
+                }
+                break;
             case "permission":
-                CompletionNotifications.channels(this);
+                device("permission", null);
                 if (Build.VERSION.SDK_INT >= 33 && checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
                     if (permissionReply != null) { respond(reply, id, null, "已有权限请求正在进行"); return; }
                     permissionReply = reply; permissionID = id; requestPermissions(new String[]{Manifest.permission.POST_NOTIFICATIONS}, NOTIFICATIONS);
-                } else respond(reply, id, CompletionNotifications.state(this), null);
+                } else respond(reply, id, device("context", null), null);
                 break;
             case "setEnabled":
-                try { CompletionNotifications.setEnabled(this, request.getBoolean("enabled")); respond(reply, id, CompletionNotifications.state(this), null); }
-                catch (Exception error) { respond(reply, id, null, error.getMessage()); }
+                try {
+                    Bundle args = new Bundle();
+                    args.putBoolean("enabled", request.getBoolean("enabled"));
+                    respond(reply, id, device("enabled", args), null);
+                } catch (Exception error) { respond(reply, id, null, error.getMessage()); }
                 break;
             case "ready": ready = true; respond(reply, id, new JSONObject(), null); openPending(); break;
             case "navigation":
@@ -282,7 +349,7 @@ public final class ConsoleActivity extends Activity {
     }
     private void acceptIntent(Intent intent) {
         String thread = intent.getStringExtra("threadId");
-        if (CompletionNotifications.uuid(thread) && NodeConfig.load(this).serverUrl.equals(intent.getStringExtra("serverUrl"))) pendingThread = thread;
+        if (CompletionNotifications.uuid(thread) && server.equals(intent.getStringExtra("serverUrl"))) pendingThread = thread;
     }
     private void openPending() {
         if (!ready || pendingThread == null || !trusted(web.getUrl())) return;
@@ -292,25 +359,30 @@ public final class ConsoleActivity extends Activity {
     @Override protected void onNewIntent(Intent intent) { super.onNewIntent(intent); setIntent(intent); acceptIntent(intent); openPending(); }
     @Override protected void onResume() {
         super.onResume();
-        NodeConfig config = NodeConfig.load(this);
-        if (config.autoStart && config.validate() == null && !NodeConfig.isUserStopped(this) && !MiraNodeService.isRunning()) MiraNodeService.start(this);
-        if (!server.equals(config.serverUrl)) { recreate(); return; }
+        try {
+            if (!server.equals(configuredServer())) { recreate(); return; }
+            if (!server.isEmpty()) device("resume", null);
+        } catch (RuntimeException error) { connectionFailure("无法恢复设备设置，请重试"); return; }
         if (web != null) { web.onResume(); openPending(); }
     }
     @Override protected void onPause() { if (web != null) { CookieManager.getInstance().flush(); web.onPause(); } super.onPause(); }
-    @Override protected void onSaveInstanceState(Bundle state) { super.onSaveInstanceState(state); web.saveState(state); }
+    @Override protected void onSaveInstanceState(Bundle state) {
+        super.onSaveInstanceState(state);
+        state.putString("consoleServer", server);
+        web.saveState(state);
+    }
     @Override public void onBackPressed() {
         if (!trusted(web.getUrl())) { navigateBack(); return; }
         // A narrow-screen Markdown/media reader overlays the warm console.
         // Close that reader before traversing the console's browser history.
-        web.evaluateJavascript("(()=>{const d=document.getElementById('nodeFileDialog');const b=document.getElementById('nodeFileClose');if(d&&d.open&&b){b.click();return true}return false})()",
+        web.evaluateJavascript("(()=>{const a=document.getElementById('androidDeviceDialog');if(a?.open){a.close();return true}const d=document.getElementById('nodeFileDialog');const b=document.getElementById('nodeFileClose');if(d&&d.open&&b){b.click();return true}return false})()",
                 result -> { if (!"true".equals(result)) navigateBack(); });
     }
     private void navigateBack() { if (web.canGoBack()) web.goBack(); else super.onBackPressed(); }
     @Override public void onRequestPermissionsResult(int code, String[] permissions, int[] grants) {
         super.onRequestPermissionsResult(code, permissions, grants);
         if (code == NOTIFICATIONS && permissionReply != null) {
-            try { respond(permissionReply, permissionID, CompletionNotifications.state(this), null); } catch (Exception ignored) { }
+            try { respond(permissionReply, permissionID, device("context", null), null); } catch (Exception ignored) { }
             permissionReply = null;
         }
     }
@@ -358,6 +430,7 @@ public final class ConsoleActivity extends Activity {
         }, "mira-download").start();
     }
     @Override protected void onDestroy() {
+        if (joinDialog != null) joinDialog.dismiss();
         cancelDownload = true; HttpURLConnection connection = activeDownload; if (connection != null) connection.disconnect();
         if (fileCallback != null) fileCallback.onReceiveValue(null);
         blobDownloads.close();

@@ -45,6 +45,7 @@
         </div>
         <form id="loginForm" class="login-card">
           <div><p class="eyebrow">ADMIN CONSOLE</p><h2>登录 Mira</h2><p class="muted">管理员密码只用于此控制台，不会下发到 Node。</p></div>
+          <button class="ghost hidden" id="androidLoginServer" type="button"></button>
           <label>账号<input id="username" name="username" autocomplete="username" value="admin" required></label>
           <label>密码<input id="password" name="password" type="password" autocomplete="current-password" required></label>
           <p id="loginError" class="error hidden" role="alert"></p>
@@ -577,6 +578,27 @@
         <textarea id="nodeLabels" rows="4" autocomplete="off" placeholder="每行一个 key=value，例如：&#10;role=router&#10;site=home"></textarea>
         <p id="nodeMetadataError" class="chat-edit-error" role="status"></p>
         <div class="chat-edit-actions"><button id="nodeMetadataCancel" class="ghost" type="button">取消</button><button id="nodeMetadataSave" class="primary" type="submit">保存</button></div>
+      </form>
+    </dialog>
+    <dialog id="androidDeviceDialog" class="chat-edit-dialog" aria-labelledby="androidDeviceTitle">
+      <form method="dialog">
+        <h2 id="androidDeviceTitle">账号与本机</h2>
+        <dl class="navigation-facts">
+          <div><dt>当前账号</dt><dd id="androidAccount"></dd></div>
+          <div><dt>这台手机</dt><dd id="androidPhone"></dd><dd id="androidState"></dd></div>
+        </dl>
+        <p class="error" role="alert" id="androidProblem" hidden></p>
+        <div class="android-settings-actions">
+          <button class="primary" id="androidConnect" type="button">连接本机</button>
+          <button class="secondary" id="androidNotify" data-completion-notifications type="button">开启完成通知</button>
+          <button class="secondary" id="androidAdvanced" type="button">节点与系统权限</button>
+          <button class="ghost" id="androidDevices" type="button">管理已接入设备</button>
+        </div>
+        <p class="muted">退出登录会关闭本机完成通知，已运行的节点会继续工作。</p>
+        <div class="chat-edit-actions">
+          <button class="ghost" id="androidLogout" type="button">退出登录</button>
+          <button class="primary" type="submit">完成</button>
+        </div>
       </form>
     </dialog>
     <dialog id="routeDialog" class="chat-edit-dialog" aria-labelledby="routeTitle">

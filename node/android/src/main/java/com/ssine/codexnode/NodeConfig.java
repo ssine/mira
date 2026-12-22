@@ -51,6 +51,7 @@ final class NodeConfig {
 
     void save(Context context) {
         context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
+                .remove(ConsoleStateProvider.SETUP)
                 .putString(KEY_SERVER, serverUrl)
                 .putString(KEY_NODE, nodeKey)
                 .putString(KEY_MODE, requestedMode)
@@ -73,9 +74,9 @@ final class NodeConfig {
     }
 
     static void setUserStopped(Context context, boolean value) {
-        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
-                .putBoolean(KEY_USER_STOPPED, value)
-                .apply();
+        SharedPreferences.Editor editor = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit();
+        if (!value) editor.remove(ConsoleStateProvider.SETUP);
+        editor.putBoolean(KEY_USER_STOPPED, value).apply();
     }
 
     String validate() {

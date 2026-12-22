@@ -71,7 +71,14 @@ func runConfigured(ctx context.Context, configuration config, status *desktopSta
 	for ctx.Err() == nil {
 		if err := client.register(ctx); err != nil {
 			client.updateDesktopRegistration()
-			Log("Mira Node registration failed", map[string]any{"error": err.Error()})
+			fields := map[string]any{"error": err.Error()}
+			// Android needs the exact local request even when resuming an existing
+			// enrollment. Never derive an approval target from the display name.
+			if runtime.GOOS == "android" && client.state != nil && client.state.Enrollment.Status == "pending" {
+				fields["enrollmentId"] = client.state.Enrollment.ID
+				fields["verificationCode"] = client.state.Enrollment.VerificationCode
+			}
+			Log("Mira Node registration failed", fields)
 			if !sleepContext(ctx, backoff) {
 				break
 			}

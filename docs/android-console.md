@@ -1,16 +1,35 @@
 # Android console and completion notifications
 
-The Mira APK opens the existing Server console in Android System WebView. Enter the
-Server's HTTPS origin in **设备设置**, start/approve the Node, then log into the Web
-console as administrator. The app uses its own persistent cookie store; Edge/PWA
-sessions are not imported and the Node credential does not grant administrator login.
-The existing native settings screen remains available even when Server is offline.
-The first version uses the one Server configured for this Android Node.
+On first launch enter the HTTPS origin of the Mira Server and sign in to its
+administrator console in Android System WebView. The app has its own persistent
+cookie store. Signing in does not start a Node.
 
-In the conversation view, open the sidebar's **Mira** menu for **设备设置**.
-Other pages have a compact settings icon. No native toolbar occupies the reading
-surface; connection failures expose retry and device settings even when the page
-cannot load. Older Servers retain a compact native settings fallback.
+- **连接并进入** in the native dialog starts the local Node. Check the Server,
+  device key, permissions and automatic startup preference first. Ordinary app
+  permissions are the default. ADB Shell requires separate Android pairing.
+  Opting into completion notifications requests permission after the Node connects.
+- **仅使用控制台** remembers that choice and leaves the Node stopped. To connect
+  later, open **Mira → 账号与本机 → 连接本机**. Other pages have a settings icon.
+- **节点与系统权限** opens native settings, available offline. Stopping the Node
+  leaves the Web session intact. Logging out disables local notifications and
+  leaves a running Node alone. To revoke trust use **管理已接入设备**.
+- Existing installations retain their Node identity, explicit mode, startup
+  preference and manual stop state. With an older Server or APK, use native
+  settings to start the Node and verify the six-digit code in the console.
+  Connection errors expose retry and settings even when the page cannot load.
+
+## Process lifetime
+
+The WebView console and file preview run together in the private `:console`
+process and use the existing WebView profile. The default process owns the
+foreground service, Node child, native settings, permissions and notification
+state. A non-exported provider checks the caller UID and configured Server on
+device operations. Returning to the console can resume automatic startup and
+never restarts a healthy worker. Changing the Server invalidates saved page history.
+
+Reclaiming the WebView process alone leaves the Node running. The two processes
+share the application UID. Android or OEM policy can still terminate the service
+or the entire app. Process separation does not raise the OS priority of the Node.
 
 The Android reading surface extends beneath the transparent status bar with a
 light, theme-aware fade confined to the system status bar. The navigation row and
@@ -25,7 +44,7 @@ no local conversation database, embedded model runtime, or offline conversation 
 
 ## Native notifications
 
-Use **开启完成通知** inside the app after signing in. Android must allow the app's
+Use **开启完成通知** inside the app after connecting this phone. Android must allow the app's
 notification permission and **对话完成** channel. Allow background activity and
 startup in the phone's system settings if its firmware restricts Mira. The existing
 foreground Node maintains the outbound connection even when WebView is closed.
@@ -125,8 +144,13 @@ After a rollback to a pre-51 Server, queued alerts are finished without delivery
 
 Only the exact configured HTTPS origin's main frame receives an AndroidX WebKit
 WebMessage listener. The bridge exposes notification context/permission/consent,
-navigation acknowledgement, system-bar appearance/insets, the device settings
-Activity, and user-selected streamed downloads. It does not expose
+navigation acknowledgement, system-bar appearance/insets, native settings and
+confirmation dialogs, local enrollment progress and user-selected streamed downloads.
+Only a native confirmation opens a one-minute window for the current page to read
+the local request ID and verification code. The Web session checks the exact
+[local request](../protocol/auth-v1.md#node-credential-and-enrollment) and sends
+the existing administrator approval once. It waits for the live Node connection
+before reporting success. The listener does not expose
 Node tokens, passwords, arbitrary files/processes or the Go loopback bridge. External
 links go to another app without the listener; untrusted navigation and mixed content
 are blocked. Release WebView debugging is disabled. TLS errors are never bypassed.

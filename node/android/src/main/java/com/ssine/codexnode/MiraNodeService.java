@@ -13,6 +13,8 @@ import android.os.Build;
 import android.os.IBinder;
 import android.util.Base64;
 
+import org.json.JSONObject;
+
 import java.io.BufferedReader;
 import java.io.File;
 import java.io.FileReader;
@@ -24,6 +26,7 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 
 public final class MiraNodeService extends Service {
+    private static final String ACTION_ENSURE = "com.ssine.codexnode.ENSURE";
     private static final String ACTION_START = "com.ssine.codexnode.START";
     private static final String ACTION_PROBE_ROOT = "com.ssine.codexnode.PROBE_ROOT";
     private static final String ACTION_PROJECTION = "com.ssine.codexnode.PROJECTION";
@@ -40,6 +43,31 @@ public final class MiraNodeService extends Service {
     static Status status() { return status; }
     static String diagnostic() { return diagnostic; }
     static void reportDiagnostic(String message) { diagnostic = message; }
+
+    // Only populated by the current child. This is never persisted or read from the identity file.
+    record Registration(String server, String key, String enrollmentId, String code, String nodeId) {
+        static Registration parse(NodeConfig config, JSONObject event) {
+            String kind = event.optString("message");
+            if ("Mira Node registration failed".equals(kind)
+                    && event.optString("error").equals("waiting for administrator approval; verification code " + event.optString("verificationCode"))
+                    && CompletionNotifications.uuid(event.optString("enrollmentId"))
+                    && event.optString("verificationCode").matches("[0-9]{6}")) {
+                return new Registration(config.serverUrl, config.nodeKey, event.optString("enrollmentId"),
+                        event.optString("verificationCode"), "");
+            }
+            if ("registered Mira Node".equals(kind) && config.nodeKey.equals(event.optString("nodeKey"))
+                    && CompletionNotifications.uuid(event.optString("nodeId"))) {
+                return new Registration(config.serverUrl, config.nodeKey, "", "", event.optString("nodeId"));
+            }
+            return null;
+        }
+    }
+    private static volatile Registration registration;
+    static Registration registration(NodeConfig config) {
+        Registration value = registration;
+        return running && value != null && config.serverUrl.equals(value.server()) && config.nodeKey.equals(value.key())
+                ? value : null;
+    }
 
     private static volatile boolean running;
     private static volatile WirelessShell wirelessShell;
@@ -68,12 +96,20 @@ public final class MiraNodeService extends Service {
         context.startForegroundService(intent);
     }
 
+    static void ensureStarted(Context context) {
+        NodeConfig config = NodeConfig.load(context);
+        if (!running && config.autoStart && config.validate() == null && !NodeConfig.isUserStopped(context)) {
+            context.startForegroundService(new Intent(context, MiraNodeService.class).setAction(ACTION_ENSURE));
+        }
+    }
+
     static boolean isRunning() {
         return running;
     }
 
     public static void stop(Context context) {
         NodeConfig.setUserStopped(context, true);
+        registration = null;
         context.stopService(new Intent(context, MiraNodeService.class));
         status = new Status(Phase.STOPPED, "none", "");
     }
@@ -112,6 +148,13 @@ public final class MiraNodeService extends Service {
 
     @Override public int onStartCommand(Intent intent, int flags, int startId) {
         String action = intent == null ? ACTION_START : intent.getAction();
+        if (ACTION_ENSURE.equals(action)) {
+            if (desired) return START_STICKY;
+            if (NodeConfig.isUserStopped(this) || !NodeConfig.load(this).autoStart) {
+                stopSelf(startId);
+                return START_NOT_STICKY;
+            }
+        }
         if (ACTION_PROJECTION.equals(action)) {
             Intent data;
             if (Build.VERSION.SDK_INT >= 33) {
@@ -146,6 +189,7 @@ public final class MiraNodeService extends Service {
 
     private void restartNode() {
         int currentGeneration = generation.incrementAndGet();
+        registration = null;
         status = new Status(Phase.STARTING, "none", "");
         diagnostic = "";
         stopNodeProcess();
@@ -215,6 +259,16 @@ public final class MiraNodeService extends Service {
             try (BufferedReader lines = new BufferedReader(new InputStreamReader(process.getInputStream()))) {
                 String line;
                 while ((line = lines.readLine()) != null) {
+                    if (line.contains("Mira Node registration failed") || line.contains("registered Mira Node")) {
+                        try {
+                            Registration updated = Registration.parse(config, new JSONObject(line));
+                            synchronized (nodeLifecycleLock) {
+                                if (desired && currentGeneration == generation.get() && nodeProcess == process) {
+                                    registration = updated;
+                                }
+                            }
+                        } catch (org.json.JSONException ignored) { /* Not a structured registration event. */ }
+                    }
                     if (line.contains("connected reverse capability channel")) {
                         report(currentGeneration, Phase.CONNECTED, effectiveMode, "");
                     } else if (line.contains("registered Mira Node")) {
@@ -232,6 +286,7 @@ public final class MiraNodeService extends Service {
             int exitCode = process.waitFor();
             synchronized (nodeLifecycleLock) {
                 if (nodeProcess == process) {
+                    registration = null;
                     clearShell();
                     nodeProcess = null;
                 }
@@ -391,6 +446,7 @@ public final class MiraNodeService extends Service {
     @Override public void onDestroy() {
         running = false;
         desired = false;
+        registration = null;
         generation.incrementAndGet();
         stopNodeProcess();
         if (bridge != null) {

@@ -8649,6 +8649,7 @@ $("#loginForm").addEventListener("submit", async (event) => {
 
 $("#logoutButton").addEventListener("click", async () => {
   if (workspace.sessionId && !confirm("退出会断开当前远程 Shell。继续吗？")) return;
+  completionNotifications?.setAuthenticated(false);
   try {
     await disconnectShell({ quiet: true });
     await api("/v1/admin/logout", { method: "POST", body: "{}" });

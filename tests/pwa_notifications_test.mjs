@@ -231,14 +231,14 @@ test("denied permission and failed server registration never report notification
   assert.match(page.notices.at(-1), /通知设置失败/);
 });
 
-function androidFixture() {
+function androidFixture(setup) {
   const events = {}, clicks = {}, requests = [], notices = [], nativeCalls = [];
   let enabled = false, permission = "granted", failSave = false;
-  const button = { classList: { remove() {} }, getAttribute() { return null; }, setAttribute() {}, addEventListener: (name, handler) => clicks[name] = handler };
+  const button = { classList: { add() {}, remove() {} }, getAttribute() { return null; }, setAttribute() {}, addEventListener: (name, handler) => clicks[name] = handler };
   const bridge = { postMessage(raw) {
     const request = JSON.parse(raw); nativeCalls.push(request);
     if (request.method === "setEnabled") enabled = request.enabled;
-    queueMicrotask(() => bridge.onmessage({ data: JSON.stringify({ id: request.id, result: { nodeKey: "test-android", enabled, permission } }) }));
+    queueMicrotask(() => bridge.onmessage({ data: JSON.stringify({ id: request.id, result: { nodeKey: "test-android", setup, enabled, permission } }) }));
   } };
   const context = vm.createContext({ setTimeout, clearTimeout,
     window: { MiraAndroid: bridge, matchMedia: () => ({ matches: false }), addEventListener: (name, handler) => events[name] = handler },
@@ -252,6 +252,17 @@ function androidFixture() {
     login: async () => { context.controls.setAuthenticated(true); await new Promise(setImmediate); },
   };
 }
+
+test("console-only Android never requests notification permission or subscribes by name", async () => {
+  for (const state of ["offer", "console"]) {
+    const page = androidFixture(state);
+    await page.login();
+    assert.equal(page.button.disabled, true);
+    await page.clicks.click();
+    assert.equal(page.requests.length, 0);
+    assert.deepEqual(page.nativeCalls.map(call => call.method), ["context"]);
+  }
+});
 
 test("Android opts in over native channel without browser PushManager and disables locally on network loss", async () => {
   const page = androidFixture(); await page.login();
@@ -315,4 +326,63 @@ test("Android shell negotiates insets, follows theme changes and opens settings 
   assert.ok(actions.includes("close"));
   page.events["mira:native-insets"]({ detail: { integrated: true, statusBarHeight: 24 } });
   assert.equal(style.get("--android-status-bar-height"), "24px", "fold/rotation updates the current inset");
+});
+
+function joinFixture() {
+  let current = true;
+  const calls = [], snapshots = [];
+  const local = { nodeKey: "fixture", mode: "普通应用", enrollmentId: thread, verificationCode: "000123", phase: "APPROVAL" };
+  const row = { ...local, nodeMode: "android", platform: "android", status: "pending" };
+  const entries = [{ ...row, enrollmentId: otherThread }, row];
+  const { enrollThisPhone } = vm.runInNewContext(androidSource + "\n({enrollThisPhone})");
+  const api = async (path, options, retry) => {
+    calls.push({ path, options, retry });
+    return { data: entries };
+  };
+  return {
+    local, entries, row, calls, snapshots,
+    logout() { current = false; },
+    run: () => enrollThisPhone(api, async () => {
+      const snapshot = snapshots.shift();
+      return typeof snapshot === "function" ? snapshot() : snapshot ?? local;
+    }, { nodeKey: local.nodeKey, mode: local.mode }, () => current, async () => {}),
+  };
+}
+
+test("local enrollment approves only the matching Android request once, then waits for a live connection", async () => {
+  const f = joinFixture();
+  f.snapshots.push({ ...f.local, enrollmentId: "" }, f.local, f.local, f.local,
+    { ...f.local, phase: "CONNECTED", nodeId: otherThread, enrollmentId: "" });
+  assert.equal((await f.run()).nodeId, otherThread);
+  assert.deepEqual(f.calls.map(c => c.path), ["/v1/admin/enrollments?status=pending", `/v1/admin/enrollments/${thread}/approve`]);
+  assert.equal(f.calls[1].options.method, "POST");
+  assert.equal(f.calls[1].retry, false);
+});
+
+test("never approve an ambiguous, expired, changed, or foreign device request", async () => {
+  for (const change of [{ status: "expired" }, { status: "rejected" }, { verificationCode: "333333" },
+    { platform: "linux" }, { nodeMode: "wsl" }, { nodeKey: "another" }, { enrollmentId: otherThread }]) {
+    const f = joinFixture();
+    Object.assign(f.row, change);
+    await assert.rejects(f.run(), /不符/);
+    assert.equal(f.calls.length, 1);
+  }
+  const f = joinFixture();
+  f.snapshots.push(f.local, { ...f.local, enrollmentId: otherThread });
+  await assert.rejects(f.run(), /改变/);
+  assert.equal(f.calls.length, 1);
+});
+
+test("cancel a pending approval across logout, malformed input or an unacknowledged connection", async () => {
+  const f = joinFixture();
+  f.snapshots.push(f.local, () => { f.logout(); return f.local; });
+  await assert.rejects(f.run(), /登录状态/);
+  assert.equal(f.calls.length, 1);
+  const bad = joinFixture();
+  bad.local.enrollmentId = "not-an-id";
+  await assert.rejects(bad.run(), /无效/);
+  assert.equal(bad.calls.length, 0);
+  const pending = joinFixture();
+  await assert.rejects(pending.run(), /仍在连接/);
+  assert.equal(pending.calls.length, 2);
 });

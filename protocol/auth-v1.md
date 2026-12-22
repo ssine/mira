@@ -61,12 +61,20 @@ desired state. The response contains an expiring enrollment ID and six-digit ver
 
 The Node polls `GET /v1/node-enrollments/{id}` with its original token. Before approval that token is
 recognized only as an unapproved identity and cannot register, heartbeat, or connect. An
-administrator visually checks the code and calls one of:
+administrator checks the code and calls one of the following endpoints.
 
 ```text
 POST /v1/admin/enrollments/{id}/approve
 POST /v1/admin/enrollments/{id}/reject
 ```
+
+In the Android console the administrator can explicitly confirm the local phone
+in a native dialog after login. The page matches the running worker's request ID,
+six-digit code and Node key against a pending Android enrollment and rechecks
+the local request immediately before approval. A changed request or login requires
+a new confirmation. Approval still uses the administrator cookie and CSRF proof.
+The Node credential cannot create a console session. No password, cookie or Node
+secret passes through the WebMessage listener.
 
 Approval creates (or re-enrolls) the stable Node record and binds the submitted credential hash. The
 poll response then includes the Server-assigned `nodeId`; no activation request or Server-generated

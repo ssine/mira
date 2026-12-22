@@ -87,8 +87,18 @@ The Server-side Node record remains revoked or historical until the administrato
 
 ## Device settings
 
-**设备设置** is a native screen that also works offline. For a new installation use **配置服务器**
-to enter the server address and node key, then approve the request in the console.
+On first launch, enter the HTTPS Server address and log in once in the app.
+Review the native **将这台手机接入 Mira？** dialog to connect this phone or
+choose **仅使用控制台**. Use **Mira → 账号与本机** to connect later, check
+the current account and device, or manage notifications. **节点与系统权限**
+opens the offline native settings screen. Manual setup via **配置服务器**
+and code verification is still available.
+
+Only the private `:console` process loads the WebView profile. The default
+process owns Node and notification preferences and live service state.
+Use `ConsoleStateProvider` for access from the console. Keep WebView and
+preview code out of the service process.
+
 **运行模式** offers **普通应用** (the default), **ADB Shell** (Android 11+) and **系统 Root**
 (requires explicit su authorization). Legacy Auto settings migrate to the app UID without an su
 check. Explicit choices, enrollment and automatic startup preferences are retained. Changing the

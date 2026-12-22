@@ -86,16 +86,14 @@ public final class MainActivity extends Activity {
         ui.updates.setOnClickListener(v -> checkForUpdates(ui.updates));
         ui.diagnostics.setOnClickListener(v -> showDiagnostics());
         ui.advanced.setOnClickListener(v -> advanced());
-        requestNotificationPermission();
+        if (!getSharedPreferences(NodeConfig.PREFS, MODE_PRIVATE).contains(ConsoleStateProvider.SETUP)) {
+            requestNotificationPermission();
+        }
     }
 
     @Override protected void onResume() {
         super.onResume();
-        NodeConfig config = NodeConfig.load(this);
-        if (config.autoStart && config.validate() == null
-                && !NodeConfig.isUserStopped(this) && !MiraNodeService.isRunning()) {
-            MiraNodeService.start(this);
-        }
+        MiraNodeService.ensureStarted(this);
         resumed = true;
         statusUpdater.run();
     }
