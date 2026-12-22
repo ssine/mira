@@ -3,7 +3,7 @@
 Users should install the signed APK from [GitHub Releases](https://github.com/ssine/mira/releases/latest).
 The app displays its unified Mira version and provides **检查更新**. Android confirms
 installation and verifies the existing signing identity; official upgrades retain app data and Node
-userentials. Migrating from a debug-signed APK requires a one-time reinstall and enrollment.
+credentials. Migrating from a debug-signed APK requires a one-time reinstall and enrollment.
 See [INSTALL.md](../../INSTALL.md) for the complete installation and update flow.
 
 The APK also opens the Server console and supports native completion notifications without Google push. See [Android console](../../docs/android-console.md) for setup, authentication, notification delivery and background limits.
@@ -79,9 +79,9 @@ The file browser starts at `/` in every mode. Each identity is subject to Androi
 and SELinux. Shell generally cannot access app-private files, including Mira's own data.
 
 The APK does not need a shared Server token. Before its first request the embedded Node creates and
-persists its own userential, submits only the userential hash with an enrollment request, and
+persists its own credential, submits only the credential hash with an enrollment request, and
 reports the six-digit verification code in the app status. After an administrator approves the
-request, the same userential becomes usable and the returned Node ID is atomically added to the
+request, the same credential becomes usable and the returned Node ID is atomically added to the
 identity in the application's no-backup directory. **高级设置 → 重置节点身份** requires confirmation before deleting it.
 The Server-side Node record remains revoked or historical until the administrator manages it.
 
@@ -133,7 +133,7 @@ once even if you already paired the debug package. Updates of the same app retai
    ends the worker. To remove future access, also forget the paired client in Android settings.
 
 Wireless debugging starts a second copy of the APK's native executable as Android shell.
-The app-UID Go Node owns the Server connection and userentials. It checks a one-time launch
+The app-UID Go Node owns the Server connection and credentials. It checks a one-time launch
 proof via a Binder call from UID 2000 before using the local worker connection. ADB carries
 no file operations, managed jobs or screen traffic after launch. SSH, SCP and SFTP retain
 the Node's app identity. System screenshots, hierarchy and gestures in shell mode do not
@@ -150,15 +150,15 @@ change to app privileges. **普通应用** remains available as an explicit choi
 ### Service mode
 
 Service mode keeps the split-identity boundary. The app-UID Node owns the Server connection,
-userentials and control-plane state. It starts the existing ADB Shell provider only to reach the
+credentials and control-plane state. It starts the existing ADB Shell provider only to reach the
 shell-domain rootd socket. That shell provider launches the same immutable Mira native image with
 the `android-rootd-launch` role; rootd then starts `android-root-worker` as UID 0.
 
 The launcher sends a one-time bootstrap over rootd's pipe. The root worker connects back to a
 loopback HTTP/2 listener and proves the one-time secret before serving the existing bounded
 file/process/screen handler. It never reads the Node config, enrolls as a second Node or carries a
-Server userential. `rootdctl` is not required by the APK; it remains only a standalone diagnostic
-client in the separate component archive.
+Server credential. `rootdctl` is not required by the APK; it remains only a standalone diagnostic
+client in the private component archive. The archive is not required at runtime.
 
 The optional **使用维护服务** switch appears under **ADB Shell** only on the supported
 vivo X Fold5 model. The saved mode remains `rootd`. An unsupported device with a stale
@@ -233,8 +233,8 @@ Android signing identity, uploads `mira-android-acceptance`, and skips all relea
 draft, tag and container publication steps.
 
 Root-created Node identities inherit the app-private directory's owner and SELinux label, retaining
-0600 permissions. Switching root/app mode must keep the same userential and approval; never solve
-ownership failures by making userentials world-readable or disabling SELinux. A root launch also
+0600 permissions. Switching root/app mode must keep the same credential and approval; never solve
+ownership failures by making credentials world-readable or disabling SELinux. A root launch also
 repairs identities created by earlier builds without replacing their content.
 
 Enable **开机或更新后自动启动** to opt into recovery. Some OEMs (including the tested

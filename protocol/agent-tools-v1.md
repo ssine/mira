@@ -4,8 +4,8 @@ The engine-independent tool catalog and invocation API reuse Mira's existing
 CapabilityService. These are HTTP JSON endpoints, not an MCP transport. A runtime
 adapter exposes the catalog through its own tool protocol, such as Claude's MCP.
 
-Authentication is the existing approved Node Bearer userential or administrator
-cookie. Every browser POST requires `X-Mira-CSRF`. No new identity or userential
+Authentication is the existing approved Node Bearer credential or administrator
+cookie. Every browser POST requires `X-Mira-CSRF`. No new identity or credential
 is introduced. Revocation, allowed roots, operation bounds, execution-context
 selection, output cursors and capability audit behavior remain unchanged.
 

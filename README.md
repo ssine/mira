@@ -407,7 +407,7 @@ Codex 仍以 Mira Node 所在用户身份运行，因此应只在受信任的个
 v1 只有两类安全身份：
 
 - 一个管理员账号：本地命令设置 Argon2id 密码，网页使用数据库 Session、严格 Cookie 和 CSRF；
-- 每台设备一个 Node userential：`mira` Node worker、CLI、本地 Codex/App Server 共用同一个
+- 每台设备一个 Node credential：`mira` Node worker、CLI、本地 Codex/App Server 共用同一个
   `identity.json`。
 
 Node 在首次启动前生成 256-bit secret，只向 Server 提交 SHA-256。管理员在网站核对六位验证码并
@@ -432,7 +432,7 @@ CLI 登录、Node ACL 或长期 token query parameter。
 | `node/android/` | root/非 root 统一 APK 外壳和 Android Framework bridge |
 | `node/openssh/` | 单文件内嵌 OpenSSH：平台构建、补丁、分发清单和真实节点回归 |
 | `patches/codex/` | 官方 Codex ThreadStore HTTP 适配与 subagent dynamicTools 补丁 |
-| `skills/mira/` | 可安装的 Codex 使用说明，不包含任何 userential 或固定设备信息 |
+| `skills/mira/` | 可安装的 Codex 使用说明，不包含任何 credential 或固定设备信息 |
 | `tests/` | 存储、认证、Node、App Server、subagent、多节点与 Android E2E |
 | `scripts/` | 统一版本检查、跨平台 Release 构建和 Linux/Windows 首次引导 |
 
@@ -579,7 +579,7 @@ resize/Ctrl-C，以及 Codex 自动发现和 App Server 启停已在 Windows 11 
 发布流程从根目录 `CODEX_VERSION` 指定的官方 tag 应用最小补丁，再通过官方 canonical package
 builder 组装入口、code-mode host、Linux bwrap / Windows sandbox helpers、`rg` 和 package manifest。
 Node 启动 App Server 时通过环境继承同一 Node
-userential，不把 token 放入进程参数：
+credential，不把 token 放入进程参数：
 
 ```toml
 [experimental_thread_store]
