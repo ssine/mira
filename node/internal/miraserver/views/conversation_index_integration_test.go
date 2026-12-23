@@ -165,8 +165,20 @@ func TestConversationIndexPostgres(t *testing.T) {
 		fixture.appendItems(root, 1, count, []map[string]any{
 			record("event_msg", map[string]any{"type": "task_started", "turn_id": "t3"}),
 			record("event_msg", map[string]any{"type": "user_message", "turn_id": "t3", "message": "第三轮"}),
-			record("response_item", map[string]any{"type": "function_call", "name": "exec_command", "call_id": "c3", "arguments": `{"cmd":"sleep 1"}`}),
+			record("response_item", map[string]any{"type": "function_call", "name": "exec_command", "call_id": "c3", "arguments": `{"cmd":"sleep 1"}`,
+				"internal_chat_message_metadata_passthrough": map[string]any{"turn_id": "provider"}}),
 		}, base.Add(3*time.Hour))
+		// Only the call is new. Its provider ID must not exclude the prompt
+		// from the re-read of the enclosing rollout turn.
+		beforeCall := int64(count + 2)
+		result, err = service.GetTranscriptOutline(ctx, store, root, &beforeCall, &generation)
+		if err != nil || result.Status != 200 {
+			t.Fatalf("new call outline: %v %#v", err, result.Body)
+		}
+		trace = result.Body["trace"].([]map[string]any)
+		if len(trace) != 2 || trace[0]["kind"] != "user" || trace[1]["key"] != "history-tool-t3-c3" {
+			t.Fatalf("call split from its turn: %#v", trace)
+		}
 		fixture.appendItems(root, 1, count+3, []map[string]any{
 			record("response_item", map[string]any{"type": "function_call_output", "call_id": "c3", "output": "done"}),
 			record("event_msg", map[string]any{"type": "agent_message", "turn_id": "t3", "message": "第三轮完成"}),
@@ -273,7 +285,7 @@ func TestConversationIndexPostgres(t *testing.T) {
 		}
 		lanes := result.Body["lanes"].([]*timelineLane)
 		if len(lanes) != 2 || lanes[0].ThreadID != root || lanes[1].ThreadID != child || lanes[1].Depth != 1 || len(lanes[0].Turns) != 3 ||
-			len(lanes[0].Tools) != 2 || lanes[0].Tools[0].End-lanes[0].Tools[0].Start != 1000 || result.Body["partial"] != false {
+			len(lanes[0].Tools) != 2 || lanes[0].Tools[1].TurnID != "t3" || lanes[0].Tools[0].End-lanes[0].Tools[0].Start != 1000 || result.Body["partial"] != false {
 			t.Fatalf("lanes: %#v", lanes)
 		}
 

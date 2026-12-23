@@ -96,7 +96,6 @@ func (service *Service) GetTranscriptOutline(ctx context.Context, storeID, threa
 	sequences := make([]int64, len(records))
 	recordedAt := make(map[int64]string, len(records))
 	lastTouch := map[string]int64{}
-	touchedTurns := map[string]bool{}
 	for index, entry := range records {
 		items[index], sequences[index] = entry.record, entry.sequence
 		if entry.recordedAt != nil {
@@ -108,13 +107,16 @@ func (service *Service) GetTranscriptOutline(ctx context.Context, storeID, threa
 				lastTouch[id] = entry.sequence
 			}
 		}
-		if after != nil && entry.sequence > *after {
-			if turn := stringValue(first(payload["turn_id"], object(payload["internal_chat_message_metadata_passthrough"])["turn_id"])); turn != "" {
+	}
+	projected, turnIDs := projectCodexTranscript(items, ProjectionOptions{Fragments: true, RecordedAt: recordedAt, Sequences: sequences})
+	touchedTurns := map[string]bool{}
+	if after != nil {
+		for i, turn := range turnIDs {
+			if sequences[i] > *after && turn != "" {
 				touchedTurns[turn] = true
 			}
 		}
 	}
-	projected := ProjectCodexTranscript(items, ProjectionOptions{Fragments: true, RecordedAt: recordedAt, Sequences: sequences})
 	referenceTranscriptImages(projected, storeID, threadID, generation)
 	trace := make([]map[string]any, 0, len(projected))
 	for _, item := range projected {

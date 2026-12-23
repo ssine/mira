@@ -113,12 +113,9 @@ func codexTimelineLane(records []outlineRecord) ([]timelineTurn, []timelineTool,
 		}
 		lastAt = max(lastAt, at)
 		recordType, kind := stringValue(record["type"]), stringValue(payload["type"])
-		turnID := stringValue(first(payload["turn_id"], object(payload["internal_chat_message_metadata_passthrough"])["turn_id"]))
+		turnID := projectedTurnID(payload, currentTurn)
 		if recordType == "turn_context" && turnID != "" {
 			currentTurn = turnID
-		}
-		if turnID == "" {
-			turnID = currentTurn
 		}
 		ensureTurn := func(id string, start int64) *timelineTurn {
 			if index, ok := turnIndex[id]; ok {

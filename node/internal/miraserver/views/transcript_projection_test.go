@@ -76,6 +76,49 @@ func TestProjectTranscriptMixedFormatsAndDeduplicatesNarrative(t *testing.T) {
 	}
 }
 
+func TestTranscriptUsesRolloutTurnForResponseItems(t *testing.T) {
+	metadata := map[string]any{"turn_id": "provider"}
+	message := func(body string) map[string]any {
+		return record("response_item", map[string]any{"type": "message", "role": "assistant", "phase": "commentary",
+			"content": []any{map[string]any{"type": "output_text", "text": body}}, "internal_chat_message_metadata_passthrough": metadata})
+	}
+	items := []map[string]any{
+		record("event_msg", map[string]any{"type": "task_started", "turn_id": "first"}),
+		record("event_msg", map[string]any{"type": "agent_message", "phase": "commentary", "message": "Checking"}),
+		message("Checking"),
+		record("response_item", map[string]any{"type": "function_call", "name": "read", "call_id": "call", "arguments": "input", "internal_chat_message_metadata_passthrough": metadata}),
+		record("response_item", map[string]any{"type": "function_call_output", "call_id": "call", "output": "result"}),
+		message("Summary"),
+		record("compacted", map[string]any{"message": "Summary"}),
+		record("event_msg", map[string]any{"type": "task_complete", "turn_id": "first", "duration_ms": 1000}),
+		record("turn_context", map[string]any{"turn_id": "second", "cwd": "/second"}),
+		message("Checking"),
+		record("event_msg", map[string]any{"type": "agent_message", "phase": "commentary", "message": "Checking"}),
+	}
+	trace := assertOutlineEquivalent(t, items, nil)
+	if len(trace) != 5 || trace[0]["key"] != "history-2-agent" || trace[0]["turnId"] != "first" ||
+		trace[4]["turnId"] != "second" || trace[4]["body"] != "Checking" || object(trace[4]["sourceContext"])["cwd"] != "/second" {
+		t.Fatalf("expected one copy of the message per turn: %#v", trace)
+	}
+	if trace[1]["key"] != "history-tool-first-call" || object(trace[1]["toolFragment"])["hasOutput"] != true {
+		t.Fatalf("call and output must share one tool: %#v", trace[1])
+	}
+	if trace[2]["turnId"] != trace[3]["turnId"] || trace[2]["turnElapsedMs"] != float64(1000) {
+		t.Fatalf("summary must share the compaction turn and its timing: %#v", trace[2:4])
+	}
+	page := ProjectCodexTranscript(items[1:5], ProjectionOptions{InitialTurnID: "first", ItemOffset: 1, Fragments: true})
+	if len(page) != 2 || page[0]["key"] != trace[0]["key"] || page[1]["key"] != trace[1]["key"] || object(page[1]["toolFragment"])["output"] != "result" {
+		t.Fatalf("page lost its enclosing turn: %#v", page)
+	}
+	if fallback := ProjectCodexTranscript(items[2:3], ProjectionOptions{}); len(fallback) != 1 || fallback[0]["turnId"] != "provider" || metadata["turn_id"] != "provider" {
+		t.Fatal("standalone response must retain the original passthrough ID")
+	}
+	explicit := record("event_msg", map[string]any{"type": "agent_message", "turn_id": "first", "message": "Late message"})
+	if got := ProjectCodexTranscript([]map[string]any{explicit}, ProjectionOptions{InitialTurnID: "second"}); len(got) != 1 || got[0]["turnId"] != "first" {
+		t.Fatalf("explicit event ID must take priority over page context: %#v", got)
+	}
+}
+
 func TestProjectTranscriptTimingAndErrors(t *testing.T) {
 	turnID := "turn"
 	items := []map[string]any{

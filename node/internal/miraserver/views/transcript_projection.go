@@ -276,10 +276,29 @@ func projectedStartID(payload map[string]any, index, count int, at func(int) map
 	return id
 }
 
+// A provider can stamp several different passthrough IDs during one Codex
+// turn. Use them only for history without a rollout or page turn context.
+func projectedTurnID(payload map[string]any, current string) string {
+	if id := stringValue(payload["turn_id"]); id != "" {
+		return id
+	}
+	if current != "" {
+		return current
+	}
+	return stringValue(object(payload["internal_chat_message_metadata_passthrough"])["turn_id"])
+}
+
 // ProjectCodexTranscript builds the stable Web trace without mutating records.
 func ProjectCodexTranscript(items []map[string]any, options ProjectionOptions) []map[string]any {
-	all := append(append([]map[string]any{}, items...), options.TimingRecords...)
-	records := all[:len(items)]
+	trace, _ := projectCodexTranscript(items, options)
+	return trace
+}
+
+// Incremental outlines also need the owning turn of each input record,
+// including records folded into an earlier message or tool.
+func projectCodexTranscript(records []map[string]any, options ProjectionOptions) ([]map[string]any, []string) {
+	all := append(records[:len(records):len(records)], options.TimingRecords...)
+	turnIDs := make([]string, len(records))
 	responseCalls := map[string]bool{}
 	materializedTools := map[string]map[string]any{}
 	turnTimings := map[string]*turnTiming{}
@@ -314,25 +333,16 @@ func ProjectCodexTranscript(items []map[string]any, options ProjectionOptions) [
 	}
 	for index, record := range all {
 		payload := object(record["payload"])
-		if index < len(items) && record["type"] == "event_msg" && includes(activityStarts, stringValue(payload["type"])) && reviewParent(payload) != "" {
-			// Both passes must agree on the owning review turn. Copy only
-			// the affected display record and leave the original untouched.
-			id := projectedStartID(payload, index, len(items), func(i int) map[string]any { return items[i] })
-			if id != stringValue(payload["turn_id"]) {
-				payload = cloneMap(payload)
-				payload["turn_id"] = id
-				records[index] = cloneMap(record)
-				records[index]["payload"] = payload
-			}
+		turnID := projectedTurnID(payload, scannedTurnID)
+		start := record["type"] == "event_msg" && includes(activityStarts, stringValue(payload["type"]))
+		if index < len(records) && start && reviewParent(payload) != "" {
+			turnID = projectedStartID(payload, index, len(records), func(i int) map[string]any { return records[i] })
 		}
-		if stringValue(record["type"]) == "turn_context" || stringValue(record["type"]) == "event_msg" && includes(activityStarts, stringValue(payload["type"])) {
-			if id := stringValue(payload["turn_id"]); id != "" {
-				scannedTurnID = id
-			}
+		if (record["type"] == "turn_context" || start) && turnID != "" {
+			scannedTurnID = turnID
 		}
-		turnID := stringValue(first(payload["turn_id"], object(payload["internal_chat_message_metadata_passthrough"])["turn_id"]))
-		if turnID == "" {
-			turnID = scannedTurnID
+		if index < len(records) {
+			turnIDs[index] = turnID
 		}
 		if turnID != "" {
 			if stringValue(record["type"]) == "turn_context" {
@@ -349,7 +359,7 @@ func ProjectCodexTranscript(items []map[string]any, options ProjectionOptions) [
 				}
 				timing.startedApproximate = timing.startedAt != ""
 			}
-			if stringValue(record["type"]) == "event_msg" && includes(activityStarts, stringValue(payload["type"])) {
+			if start {
 				if started := turnStartedAt(record); started != "" {
 					timing.startedAt, timing.startedApproximate = started, false
 				}
@@ -390,7 +400,6 @@ func ProjectCodexTranscript(items []map[string]any, options ProjectionOptions) [
 	projectedByID := map[string]map[string]any{}
 	projectedNarratives := map[string]map[string]any{}
 	toolCalls := map[string]*toolState{}
-	currentTurnID := options.InitialTurnID
 
 	withTiming := func(entry map[string]any) map[string]any { return entry }
 	withTiming = func(entry map[string]any) map[string]any {
@@ -495,15 +504,9 @@ func ProjectCodexTranscript(items []map[string]any, options ProjectionOptions) [
 	for index, record := range records {
 		payload := object(record["payload"])
 		itemSeq := seqAt(index)
-		recordTurnID := stringValue(first(payload["turn_id"], object(payload["internal_chat_message_metadata_passthrough"])["turn_id"]))
-		if recordTurnID == "" {
-			recordTurnID = currentTurnID
-		}
+		recordTurnID := turnIDs[index]
 		recordType := stringValue(record["type"])
-		if recordType == "turn_context" {
-			if id := stringValue(payload["turn_id"]); id != "" {
-				currentTurnID = id
-			}
+		if recordType == "turn_context" || recordType == "event_msg" && includes(activityStarts, stringValue(payload["type"])) {
 			continue
 		}
 		if recordType == "compacted" {
@@ -533,18 +536,9 @@ func ProjectCodexTranscript(items []map[string]any, options ProjectionOptions) [
 			}
 			continue
 		}
-		if recordType == "event_msg" && includes(activityStarts, stringValue(payload["type"])) {
-			if id := stringValue(payload["turn_id"]); id != "" {
-				currentTurnID = id
-			}
-			continue
-		}
 		if recordType == "event_msg" && includes(activityEnds, stringValue(payload["type"])) {
-			if id := stringValue(payload["turn_id"]); id != "" {
-				currentTurnID = id
-			}
 			if failure := projectedErrorMessage(payload["error"], 0); failure != "" {
-				push(map[string]any{"key": fmt.Sprintf("history-%d-turn-error", itemSeq), "turnId": nullableString(currentTurnID), "sourceItemSeq": itemSeq, "kind": "error", "title": "Turn 失败", "markdown": false, "status": "失败", "body": boundedText(failure)})
+				push(map[string]any{"key": fmt.Sprintf("history-%d-turn-error", itemSeq), "turnId": nullableString(recordTurnID), "sourceItemSeq": itemSeq, "kind": "error", "title": "Turn 失败", "markdown": false, "status": "失败", "body": boundedText(failure)})
 			}
 			continue
 		}
@@ -555,23 +549,16 @@ func ProjectCodexTranscript(items []map[string]any, options ProjectionOptions) [
 			} else {
 				item = object(payload["item"])
 			}
-			materializedTurnID := stringValue(payload["turn_id"])
-			if materializedTurnID == "" {
-				materializedTurnID = recordTurnID
-			}
-			key := callKey(materializedTurnID, stringValue(item["id"]))
+			key := callKey(recordTurnID, stringValue(item["id"]))
 			if !(materializedTools[key] != nil && responseCalls[key]) {
-				entry := projectedMaterializedItem(item, itemSeq, 0, materializedTurnID)
+				entry := projectedMaterializedItem(item, itemSeq, 0, recordTurnID)
 				if entry != nil && options.Fragments && stringValue(entry["kind"]) == "tool" && entry["itemId"] != nil {
-					entry["key"] = "history-tool-" + func() string {
-						if materializedTurnID == "" {
-							return "unscoped"
-						}
-						return materializedTurnID
-					}() + "-" + fmt.Sprint(entry["itemId"])
-					if options.Fragments {
-						entry["toolFragment"] = map[string]any{"materialized": true}
+					turnPart := recordTurnID
+					if turnPart == "" {
+						turnPart = "unscoped"
 					}
+					entry["key"] = "history-tool-" + turnPart + "-" + fmt.Sprint(entry["itemId"])
+					entry["toolFragment"] = map[string]any{"materialized": true}
 				}
 				push(entry)
 			}
@@ -693,7 +680,7 @@ func ProjectCodexTranscript(items []map[string]any, options ProjectionOptions) [
 			item["sourceContext"] = map[string]any{"cwd": cwd}
 		}
 	}
-	return result
+	return result, turnIDs
 }
 
 func nullableString(value string) any {

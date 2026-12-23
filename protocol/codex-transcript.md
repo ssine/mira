@@ -21,6 +21,10 @@ compatible when the trace contract changes.
 - Consecutive tools in the same turn form a collapsed group with action counts and the latest running
   activity (or last completed activity). Expanding the group shows concise rows; expanding a row
   reveals its command output/diff. A code-mode wrapper and its nested commands may be distinct items.
+- Resolve a record's turn from its explicit `payload.turn_id`, then the enclosing Codex turn
+  (including a page's initial context). Use `internal_chat_message_metadata_passthrough.turn_id`
+  only as a fallback. A provider can supply several IDs within one turn. Use the same ownership
+  for message deduplication, tool pairing, incremental outlines and the timeline.
 - Deduplicate a materialized item and a model-facing call only when their **turn ID and call/item ID**
   match. Never discard all structured commands just because a turn contains another tool call.
 - Scope live keys by thread, turn and item. Share these identities with projected history so replay
