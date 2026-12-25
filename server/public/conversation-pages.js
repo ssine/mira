@@ -33,10 +33,16 @@ export function conversationPageReader(api, engineOf) {
       const prior = projects.get(p.key);
       projects.set(p.key, { ...p, count: (prior?.count || 0) + p.count, updatedAt: time(prior) > time(p) ? prior.updatedAt : p.updatedAt });
     }
+    // An exhausted Codex cursor skips pages[0] on later pages; preserve paged
+    // mode when continuing another engine's cursor while keeping legacy Codex
+    // full-tree responses unpaged on initial reads.
+    const paged = cursors && !cursors.codex
+      ? pages.some(page => page.paged === true)
+      : pages[0].paged === true;
     return { ...pages[0], data: pages.flatMap(page => page.data || []).sort((a,b) => time(b)-time(a)),
       ...(Object.keys(catalog).length ? { projects: [...projects.values()].sort((a,b) => time(b)-time(a)) } : {}),
-      nextCursor: Object.values(next).some(Boolean) ? JSON.stringify(next) : null,
-      paged: pages[0].paged === true, removed: pages.flatMap(page => page.removed || []) };
+      nextCursor: paged && Object.values(next).some(Boolean) ? JSON.stringify(next) : null,
+      paged, removed: pages.flatMap(page => page.removed || []) };
   };
 }
 

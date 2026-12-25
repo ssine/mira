@@ -43,7 +43,10 @@ export class ThreadPager {
           page = await this.fetchPage(query);
         }
         if (epoch !== this.epoch) return;
-        this.enabled = page.paged === true;
+        // Only an unpaged global roots read enables the legacy full-list mode;
+        // scoped project, child or cursor pages must never disable pagination.
+        if (view === "roots" && !key && !query.has("cursor")) this.enabled = page.paged === true;
+        else this.enabled ||= page.paged === true;
         if (page.collaborationEdges !== undefined) {
           needsRender ||= JSON.stringify(this.collaborationEdges) !== JSON.stringify(page.collaborationEdges);
           this.collaborationEdges = page.collaborationEdges;

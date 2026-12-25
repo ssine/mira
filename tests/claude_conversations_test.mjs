@@ -214,8 +214,8 @@ test("mixed pagination keeps both cursors, all projects, and does not restart an
   const u=new URL(url,"https://example.test"),engine=u.pathname.split("/")[2],cursor=u.searchParams.get("cursor");calls.push([engine,cursor]);
   return {paged:true,projects:[{key:"same",count:engine==="claude"?70:engine==="antigravity"?3:2}],data:[{threadId:engine+(cursor||"head"),updatedAt:"2026-01-01"}],nextCursor:engine==="claude"&&!cursor?"next":null};
  },()=>"claude");
- const first=await reader(new URLSearchParams({view:"roots"}));assert.equal(first.projects[0].count,75);assert.equal(first.data.length,3);
- const second=await reader(new URLSearchParams({view:"roots",cursor:first.nextCursor}));assert.deepEqual(second.data.map(x=>x.threadId),["claudenext"]);assert.equal(second.nextCursor,null);assert.equal(second.projects[0].count,75);
+ const first=await reader(new URLSearchParams({view:"roots"}));assert.equal(first.paged,true);assert.equal(first.projects[0].count,75);assert.equal(first.data.length,3);
+ const second=await reader(new URLSearchParams({view:"roots",cursor:first.nextCursor}));assert.equal(second.paged,true);assert.deepEqual(second.data.map(x=>x.threadId),["claudenext"]);assert.equal(second.nextCursor,null);assert.equal(second.projects[0].count,75);
  assert.deepEqual(calls,[["codex",null],["claude",null],["antigravity",null],["claude","next"]]);
 });
 
@@ -342,9 +342,9 @@ test("Claude rejected input only falls back after verified completion", async ()
 
 test("empty native pages preserve the legacy Codex full-tree contract", async () => {
  const rows=[{threadId:"root"},{threadId:"child",parentThreadId:"root",activity:{state:"running"}}];
- const reader=conversationPageReader(async url=>url.startsWith("/v1/codex/")?{data:rows}:{paged:true,data:[],projects:[]},()=>"codex");
+ const reader=conversationPageReader(async url=>url.startsWith("/v1/codex/")?{data:rows}:{paged:true,data:[],projects:[],nextCursor:"native-next"},()=>"codex");
  const page=await reader(new URLSearchParams({view:"roots"}));
- assert.equal(page.paged,false);assert.deepEqual(page.data,rows);
+ assert.equal(page.paged,false);assert.equal(page.nextCursor,null);assert.deepEqual(page.data,rows);
 });
 
 test("sending or reselecting during a native history read starts a fresh poll", async () => {

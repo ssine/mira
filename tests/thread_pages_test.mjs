@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { ThreadPager, mergeThreadPages } from '../server/public/thread-pages.js';
+import { conversationPageReader, withCollaborationDirectory } from '../server/public/conversation-pages.js';
 import { buildThreadTree } from '../server/public/thread-list.js';
 
 const page = (ids, nextCursor = null) => ({ paged: true, data: ids.map(threadId => ({ threadId, generation: 1, itemCount: 1 })), nextCursor, total: 120 });
@@ -134,4 +135,83 @@ test('a background head read neither consumes nor blocks a user page request', a
   await background;
   assert.equal(pager.state('roots', 'project').cursor, 'next');
   assert.equal(changed, renders, 'unchanged head reads preserve DOM and focused controls');
+});
+
+test('multi-engine project expansion keeps pagination enabled and collaboration ancestors after Codex finishes', async () => {
+  const daoKey = JSON.stringify(['node-1', '/work/dao']);
+  const otherKey = JSON.stringify(['node-1', '/work/other']);
+  const make = (threadId, engine, cwd = '/work/dao', updatedAt = '2026-12-20T00:00:00Z') =>
+    ({ threadId, engine, runtimeNodeId: 'node-1', cwd, updatedAt, generation: 1, itemCount: 1, archived: false });
+  const other = make('other-1', 'codex', '/work/other', '2026-12-25T00:00:00Z');
+  const host = make('host-older', 'antigravity', '/work/host', '2026-12-01T00:00:00Z');
+  const codexDao = [make('codex-1', 'codex'), make('codex-2', 'codex')];
+  const claudePages = [
+    [make('claude-1', 'claude'), make('claude-2', 'claude')],
+    [make('claude-3', 'claude'), make('claude-4', 'claude')],
+    [make('claude-5', 'claude'), make('claude-child', 'claude')],
+  ];
+  const agyDao = [make('agy-1', 'antigravity')];
+  const edges = [{ threadId: 'claude-child', parentId: 'host-older', engine: 'claude', parentEngine: 'antigravity', runtimeNodeId: 'node-1', cwd: '/work/dao' }];
+  const api = async url => {
+    const parsed = new URL(url, 'https://example.test');
+    const q = parsed.searchParams;
+    if (parsed.pathname === '/v1/collaboration/parents') return { data: edges };
+    if (parsed.pathname === '/v1/antigravity/conversations/host-older') return host;
+    const isDao = q.get('projectKey') === daoKey;
+    if (parsed.pathname === '/v1/codex/threads') {
+      const projects = [{ key: daoKey, nodeId: 'node-1', cwd: '/work/dao', count: 2, updatedAt: '2026-12-20T00:00:00Z' },
+        { key: otherKey, nodeId: 'node-1', cwd: '/work/other', count: 1, updatedAt: '2026-12-25T00:00:00Z' }];
+      return { paged: true, projects, data: isDao ? codexDao : [other, ...codexDao], nextCursor: null };
+    }
+    if (parsed.pathname === '/v1/claude/conversations') {
+      const index = Number(q.get('cursor') ?? 0);
+      const projects = [{ key: daoKey, nodeId: 'node-1', cwd: '/work/dao', count: 6, updatedAt: '2026-12-20T00:00:00Z' }];
+      return { paged: true, projects, data: claudePages[index], nextCursor: index + 1 < claudePages.length ? String(index + 1) : null };
+    }
+    if (parsed.pathname === '/v1/antigravity/conversations') {
+      const projects = [{ key: daoKey, nodeId: 'node-1', cwd: '/work/dao', count: 1, updatedAt: '2026-12-20T00:00:00Z' }];
+      return { paged: true, projects, data: isDao ? agyDao : agyDao, nextCursor: null };
+    }
+    throw new Error(`unexpected request: ${url}`);
+  };
+  let rows = [];
+  const pager = new ThreadPager(
+    withCollaborationDirectory(conversationPageReader(api, id => rows.find(r => r.threadId === id)?.engine || 'codex'), api, () => ({
+      edges: pager.collaborationEdges,
+      threads: rows,
+      cached: null,
+    })),
+    incoming => {
+      rows = pager.enabled ? mergeThreadPages(rows, incoming.data ?? [], incoming.removed) : [...(incoming.data ?? [])];
+      return true;
+    },
+  );
+  await pager.load('roots', '', true);
+  assert.equal(pager.enabled, true);
+  await pager.loadAll('roots', daoKey);
+  assert.equal(pager.enabled, true, 'exhausting Codex before Claude must never disable pagination');
+  assert.deepEqual(rows.map(r => r.threadId).sort(), [
+    'agy-1', 'claude-1', 'claude-2', 'claude-3', 'claude-4', 'claude-5', 'claude-child',
+    'codex-1', 'codex-2', 'host-older', 'other-1',
+  ]);
+  assert.deepEqual(pager.projects.map(p => p.key).sort(), [daoKey, otherKey].sort());
+});
+
+test('scoped or cursor pages never disable pagination, while an unpaged global roots read enables legacy fallback', async () => {
+  const pager = new ThreadPager(async query => {
+    if (query.get('view') === 'roots' && !query.has('projectKey') && !query.has('cursor')) {
+      return query.has('head') && pager.enabled ? { data: [{ threadId: 'legacy' }] } : page(['head'], 'next');
+    }
+    return { data: [{ threadId: 'partial' }], nextCursor: null };
+  }, () => true);
+  await pager.load('roots', '');
+  assert.equal(pager.enabled, true);
+  await pager.load('roots', '');
+  assert.equal(pager.enabled, true, 'cursor continuation cannot disable pagination');
+  await pager.load('roots', 'project');
+  assert.equal(pager.enabled, true, 'project page cannot disable pagination');
+  await pager.load('children', 'parent');
+  assert.equal(pager.enabled, true, 'child page cannot disable pagination');
+  await pager.load('roots', '', true);
+  assert.equal(pager.enabled, false, 'unpaged global roots response still falls back to legacy mode');
 });
