@@ -14,7 +14,7 @@ disposable, may be stale, and is replaced by the next successful Server read.
 - `entries` hold per-conversation transcripts, with `meta` recording each entry's
   size and last use. Entries are evicted least recently used first once the total
   exceeds 256 MB or 400 entries; a single entry larger than 64 MB is not stored.
-  Opened Codex conversations store their whole outline (every message and tool
+  Outside the Android app, opened Codex conversations store their whole outline (every message and tool
   skeleton, see `conversation-index.md`); conversations never opened are not
   prefetched.
 
@@ -26,6 +26,26 @@ conversations, and when the page is hidden. A write may be a function evaluated 
 flush time; it returns `undefined` to keep the previous copy when the current state
 is inconsistent. Signing out clears the whole database. Storage failures (quota,
 private browsing) only lose copies.
+
+## Android app
+
+The native Android bridge selects the paged reader even on an unfolded phone.
+Its separate `tail:` keys avoid deserializing old `transcript:` entries. The
+Codex copy is the latest Server page (target 60 items, preserving record
+boundaries) and its own older cursor. Expanded tool bodies are local to each
+card. Claude and Antigravity copies keep up to 200 durable events ordered by
+sequence, with an exclusive cursor for earlier events. Drafts and attachments
+have separate storage. Older pages remain available from the Server.
+
+After a minute hidden, or on a browser freeze, the app releases rendered bodies
+and image blobs. When safely following the latest reply it can also discard
+older loaded pages. Reading back keeps the rows and their heights for return.
+The delay is best effort because WebView can suspend timers. A destroyed WebView
+reopens at the latest reply. This does not change Android service lifetimes.
+
+`tests/android_reader_browser.py` uses Camoufox with a simulated native bridge
+to exercise the paged reader, draft and attachment recovery, history jumps,
+background release, missed pages, tool details and live output.
 
 ## What is shown from cache
 

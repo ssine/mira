@@ -17,6 +17,7 @@ import { renderMermaidImage } from "/trace-diagrams.js";
 import { toolItemView, activitySummary, summarizeActivities, activityStatus, formatActivityDuration, formatOutputRate, formatTraceTimestamp as traceClock, reasoningText, reasoningParts, reasoningHeading } from "/trace-activity.js";
 import { codexAction, commandList, installCommandMenu, nativeCommands, parseCommand, skillCommands } from "/composer-commands.js";
 import { ComposerDrafts } from "/composer-drafts.js";
+import { nativeAndroid } from "/android.js";
 import { ClientCache } from "/client-cache.js";
 import { ViewportRenderer } from "/viewport-renderer.js";
 import { MessageRail, NavigationMenu, revealCard } from "/conversation-nav.js";
@@ -44,7 +45,9 @@ import { ConversationComparison, AgentTargets } from "/conversation-batches.js";
 
 const $ = (selector) => document.querySelector(selector);
 const composerDrafts = new ComposerDrafts();
-// Opened conversations keep their whole outline; size for long histories.
+// Detect the host, including an unfolded phone with a desktop-sized viewport.
+// A distinct key avoids even deserializing an older whole-conversation copy.
+const androidReader = nativeAndroid();
 const clientCache = new ClientCache({ budgetBytes: 256 * 1024 * 1024, entryBytes: 64 * 1024 * 1024 });
 let composerDraftKey = null;
 let composerDraftLoading = false;
@@ -340,6 +343,10 @@ const agent = {
 };
 
 const transcriptPageSize = 60;
+const nativeHistoryPageSize = 200;
+// The exact last Server page with its matching older cursor. An arbitrary
+// slice of merged rows can split images or tool fragments at a page boundary.
+let androidTail = null;
 const accountSidebar = new AccountSidebar($("#agentAccount"));
 const messageRail = new MessageRail({ rail: $("#conversationRail"), scroller: $("#conversationScroll"),
   resolveCard: (key, materialize) => transcriptCardForKey(key, materialize), readingOffset: () => readingOffset() });
@@ -363,6 +370,24 @@ const conversationNavigation = new NavigationMenu({
   toggle: $("#conversationNavToggle"), menu: $("#conversationNavMenu"), rail: messageRail, timeline: conversationTimeline,
   scroller: $("#conversationScroll"), readingOffset: () => readingOffset(),
 });
+if (androidReader) {
+  const menu = $("#conversationNavMenu");
+  const earlier = element("button", "history-load-button", "加载更早消息");
+  earlier.type = "button";
+  menu.querySelector(".nav-list-head").after(earlier);
+  const reflect = () => {
+    earlier.hidden = agent.transcriptCursor === null;
+    earlier.disabled = agent.transcriptLoadingOlder;
+    earlier.textContent = agent.transcriptLoadingOlder ? "正在加载…" : agent.transcriptOlderError ? "加载失败，点击重试" : "加载更早消息";
+  };
+  menu.addEventListener("beforetoggle", reflect);
+  earlier.addEventListener("click", async () => {
+    const loading = loadOlderAgentTranscript();
+    reflect();
+    await loading;
+    reflect();
+  });
+}
 // Desktop: a direct timeline button (the rail handles messages). Touch devices
 // and narrow screens reach the same timeline through the navigation menu.
 function reflectTimelineButton(pinned) {
@@ -4407,6 +4432,11 @@ function createToolGroup(turnId = "") {
       for (const entry of group._miraEntries.values()) {
         if (entry.row) traceViewport().forget(entry.row);
         if (entry.card) traceViewport().forget(entry.card);
+        if (androidReader && entry.item && entry.card?._miraItem === entry.item) {
+          traceCardIndex.delete(entry.card.dataset.traceKey);
+          if (entry.card._miraLiveKey) traceCardIndex.delete(entry.card._miraLiveKey);
+          entry.card = null;
+        }
         entry.row = null;
       }
       group.querySelector(".tool-group-items").replaceChildren();
@@ -4612,6 +4642,10 @@ function upsertTrace(key, kind, title, body = undefined, status = "", options = 
       details._miraLazyDetailInstalled = true;
       details.addEventListener("toggle", () => {
         if (details.open && card._miraToolDetail?.pages?.some((page) => !page.loaded)) void loadToolDetails(card);
+        if (androidReader && !details.open && card._miraItem?.toolDetail) {
+          card._miraToolDetail = card._miraItem.toolDetail;
+          setTraceBody(card, card._miraItem.body, "tool");
+        }
       });
     }
   }
@@ -4871,6 +4905,7 @@ function resetAgentTranscript(threadId = null) {
     else $("#conversationDetails").close();
   }
   agent.transcriptThreadId = threadId;
+  androidTail = null;
   agent.transcriptGeneration = null;
   agent.transcriptItems = [];
   agent.transcriptFinalAnswers.clear();
@@ -4989,6 +5024,14 @@ function mergeTranscriptItems(current, updates) {
         hasOutput: itemHasOutput || previousHasOutput,
         materialized: Boolean(item.toolFragment.materialized || previous.toolFragment.materialized),
       };
+      // Android polls overlapping tail pages. One page containing all
+      // fragments supersedes earlier snapshots of this same tool.
+      if (androidReader && item.toolDetail?.pages?.length === 1 && !item.toolDetail.pages[0].loaded &&
+          (!fragments.hasInput || itemHasInput) && (!fragments.hasOutput || itemHasOutput)) {
+        const page = item.toolDetail.pages[0];
+        pageMap.clear();
+        pageMap.set(page.cursor, page);
+      }
       const next = {
         ...previous, ...item, ...(materialized ?? {}),
         sourceItemSeq: Math.min(previous.sourceItemSeq, item.sourceItemSeq),
@@ -5028,6 +5071,7 @@ async function loadToolDetails(card) {
   const generation = agent.transcriptGeneration;
   const pages = (card._miraToolDetail?.pages ?? []).filter((page) => !page.loaded);
   if (!threadId || !pages.length || card._miraDetailLoading) return;
+  const requestedItem = card._miraItem;
   card._miraDetailLoading = true;
   const details = card.querySelector(".trace-detail");
   let status = details.querySelector(".trace-detail-status");
@@ -5051,6 +5095,24 @@ async function loadToolDetails(card) {
     if (agent.threadId !== threadId || agent.selectionEpoch !== epoch || agent.transcriptGeneration !== generation) return;
     if (results.some((result) => result.generation !== generation)) throw new Error("会话历史已更新，请重新展开详情");
     const updates = results.flatMap((result) => result.trace ?? []);
+    if (androidReader) {
+      // A detail page may contain dozens of other outputs, plus prose and
+      // images. Keep just this expanded card; never hydrate the saved page.
+      if (!details.open || !card._miraItem) { status.remove(); return; }
+      if (requestedItem !== card._miraItem) {
+        status.remove();
+        queueMicrotask(() => { if (details.open) void loadToolDetails(card); });
+        return;
+      }
+      const item = card._miraItem;
+      const matching = updates.filter(update => update.kind === "tool" && update.key === item.key);
+      if (!matching.length) throw new Error("未找到工具详情");
+      const [hydrated] = mergeTranscriptItems([item], matching);
+      status.remove();
+      card._miraToolDetail = hydrated.toolDetail;
+      setTraceBody(card, hydrated.body, "tool");
+      return;
+    }
     const updatedKeys = new Set(updates.map(item => item.key));
     agent.transcriptItems = mergeTranscriptItems(agent.transcriptItems, updates);
     // Only hydrate existing tool cards. Rebuilding the entire conversation here
@@ -5164,11 +5226,15 @@ function updateHistoryLoader() {
   const loader = $("#conversationTrace .history-loader");
   if (!loader) return;
   const failed = Boolean(agent.transcriptOlderError);
+  // A page of folded tools may be shorter than the screen. Do not silently
+  // walk the entire history looking for a scrollable row.
+  const manual = androidReader && !agent.transcriptLoadingOlder;
   const status = loader.querySelector(".history-load-status");
-  status.hidden = failed;
+  status.hidden = failed || manual;
   status.textContent = agent.transcriptLoadingOlder ? "正在加载更早消息…" : "向上滚动加载更早消息";
   const button = loader.querySelector("[data-load-older]");
-  button.hidden = !failed;
+  button.hidden = !failed && !manual;
+  button.textContent = failed ? "加载失败，点击重试" : "加载更早消息";
   button.disabled = agent.transcriptLoadingOlder;
   button.title = agent.transcriptOlderError ?? "";
 }
@@ -5178,6 +5244,8 @@ function scheduleOlderTranscriptLoad() {
   if (olderTranscriptFrame !== null) return;
   olderTranscriptFrame = requestAnimationFrame(() => {
     olderTranscriptFrame = null;
+    if (androidReader && (document.hidden || (agent.transcriptItems.length &&
+        traceScroller().scrollHeight - traceScroller().clientHeight <= 64))) return;
     if ($("#agentView").classList.contains("hidden") || !traceScroller().clientHeight ||
         traceScroller().scrollTop > 64 || agent.transcriptOlderError ||
         agent.transcriptThreadId !== agent.threadId) return;
@@ -5350,7 +5418,7 @@ function renderTranscript(fallbackThread, options = {}) {
     card.dataset.traceKey?.startsWith("item-") && card.dataset.traceKind !== "compaction";
   let liveCards = [];
   if (options.preserveLive || options.preserveViewport?.mode === "prepend") {
-    liveCards = previousCards.filter(isLive);
+    liveCards = previousCards.filter(card => isLive(card) && (!options.trimHistory || !card._miraItem));
     if (liveCards.length && summaryKeys.size) {
       const hidden = new Set(visibleItems.filter(item => summaryKeys.has(item.key))
         .map(item => narrativeKey(item.turnId, "assistant", item.body?.trim())));
@@ -5358,7 +5426,8 @@ function renderTranscript(fallbackThread, options = {}) {
         !hidden.has(narrativeKey(card.dataset.turnId, "assistant", narrativeBody(card).trim())));
     }
   }
-  const liveCompactions = previousCards.filter(card => card.dataset.traceKind === "compaction" && card.dataset.traceKey?.startsWith("item-"));
+  const liveCompactions = previousCards.filter(card => card.dataset.traceKind === "compaction" &&
+    card.dataset.traceKey?.startsWith("item-") && (!options.trimHistory || !card._miraItem));
 
   // Clocks and turn timings measured live survive a card that storage replaces.
   let turnKnowledge = null;
@@ -5582,6 +5651,8 @@ function renderTranscript(fallbackThread, options = {}) {
     if (dirty) updateToolGroup(group);
   }
   for (const row of rows) if (row.card) watchTraceBody(row.card);
+  // The lookup index otherwise retains detached cards and their subtrees.
+  if (androidReader) for (const key of traceCardIndex.keys()) indexedTraceCard(key);
   renderTurnDiagnostics();
   if (!agent.transcriptItems.length && !liveCompactions.length && !liveCards.length && !trace.querySelector("[data-diagnostic-key]")) {
     if (agent.transcriptCursor !== null) {
@@ -5625,10 +5696,14 @@ function renderTranscript(fallbackThread, options = {}) {
 
 async function loadAgentTranscript(threadId, fallbackThread = null, options = {}) {
   if (isNativeEngine(engineOf(threadId))) return loadClaudeTranscript(threadId, options);
+  // Reconnect and completion reads can miss several pages just like polling.
+  if (androidReader && options.preserveLoaded && !options.syncing) {
+    return syncPersistedTranscript(threadId, options.signal);
+  }
   const epoch = agent.selectionEpoch;
   const request = ++agent.transcriptRequest;
   const transcript = await readCodexTranscript(threadId, options);
-  if (agent.threadId !== threadId || agent.selectionEpoch !== epoch || request !== agent.transcriptRequest) return transcript;
+  if (agent.threadId !== threadId || agent.selectionEpoch !== epoch || request !== agent.transcriptRequest) return null;
 
   const incoming = Array.isArray(transcript.trace) ? transcript.trace : [];
   scheduleTranscriptCosts(threadId, transcript);
@@ -5654,7 +5729,20 @@ async function loadAgentTranscript(threadId, fallbackThread = null, options = {}
       : null;
   if (options.prepend) Object.assign(preserveViewport, captureTraceViewport(), { mode: "prepend" });
   const completeOutline = transcript.outline === true && transcript.after == null;
-  if (options.prepend && sameThread) {
+  if (androidReader && options.cursor == null && !options.prepend) {
+    androidTail = { engine: "codex", threadId, generation: transcript.generation,
+      items: mergeTranscriptItems([], incoming), cursor: transcript.nextCursor ?? null,
+      total: transcript.totalTraceItems ?? incoming.length, tailVersion, activityCount: transcript.itemCount };
+  }
+  // While following, a long absence or an extended stream can otherwise
+  // rebuild the whole history. Keep a continuous page and its exact cursor.
+  // An older reader instead keeps the anchor and fills any missing interval.
+  const replaceTail = androidReader && sameThread && options.preserveLoaded && options.cursor == null &&
+    anchorBottom && canTrimAndroidHistory() && (agent.transcriptItems.length >= transcriptPageSize * 3 ||
+      tailBoundary(transcript.nextCursor) > agent.transcriptActivityCount + 1);
+  if (replaceTail) {
+    useAndroidTail();
+  } else if (options.prepend && sameThread) {
     agent.transcriptItems = mergeTranscriptItems(incoming, agent.transcriptItems);
     agent.transcriptCursor = transcript.nextCursor ?? null;
   } else if (options.preserveLoaded && sameThread) {
@@ -5666,7 +5754,9 @@ async function loadAgentTranscript(threadId, fallbackThread = null, options = {}
   } else {
     agent.transcriptThreadId = threadId;
     agent.transcriptGeneration = transcript.generation ?? null;
-    agent.transcriptItems = mergeTranscriptItems([], incoming);
+    agent.transcriptItems = androidTail?.threadId === threadId && androidTail.generation === transcript.generation
+      ? androidTail.items : mergeTranscriptItems([], incoming);
+    agent.transcriptGap = null;
     agent.transcriptCursor = transcript.nextCursor ?? null;
     agent.transcriptOutline = completeOutline;
   }
@@ -5676,6 +5766,7 @@ async function loadAgentTranscript(threadId, fallbackThread = null, options = {}
   renderTranscript(fallbackThread, {
     preserveViewport,
     preserveLive: firstRead || (sameThread && options.preserveLoaded),
+    trimHistory: replaceTail,
     anchorBottom,
   });
   if (!options.prepend && options.cursor == null) {
@@ -5689,7 +5780,7 @@ async function loadAgentTranscript(threadId, fallbackThread = null, options = {}
 
 // Canonical history is immutable within a generation, so the browser keeps the
 // pages it has read and only asks for the tail when the conversation reopens.
-const transcriptCacheKey = threadId => `transcript:${threadId}`;
+const transcriptCacheKey = threadId => `${androidReader ? "tail" : "transcript"}:${threadId}`;
 
 function saveOpenTranscript() {
   const threadId = agent.threadId, epoch = agent.selectionEpoch;
@@ -5697,7 +5788,14 @@ function saveOpenTranscript() {
   const current = () => agent.threadId === threadId && agent.selectionEpoch === epoch && agent.transcriptThreadId === threadId;
   if (isNativeEngine(engineOf(threadId))) {
     clientCache.write(transcriptCacheKey(threadId), () => current() && nativeRuntime(engineOf(threadId)).id === threadId && !nativeRuntime(engineOf(threadId)).restored
-      ? { engine: engineOf(threadId), ...nativeRuntime(engineOf(threadId)).snapshot() } : undefined);
+      ? { engine: engineOf(threadId), ...nativeRuntime(engineOf(threadId)).snapshot(androidReader ? nativeHistoryPageSize : Infinity) } : undefined);
+    return;
+  }
+  if (androidReader) {
+    // Independent of any gap between this page and the reader's older pages.
+    if (androidTail?.threadId === threadId && androidTail.tailVersion !== null) {
+      clientCache.write(transcriptCacheKey(threadId), androidTail);
+    }
     return;
   }
   // Evaluated when flushed: a tail read that just discovered a gap must not
@@ -5731,6 +5829,7 @@ function restoreCachedTranscript(threadId, thread, cached) {
   if (Number.isSafeInteger(thread.generation) && thread.generation !== cached.generation) return false;
   // A complete outline catches up with one ?after= read however far behind it is.
   if (!cached.outline && Number.isSafeInteger(thread.itemCount) && Number.isSafeInteger(cached.activityCount) && thread.itemCount - cached.activityCount > 600) return false;
+  if (androidReader) androidTail = cached;
   Object.assign(agent, { transcriptThreadId: threadId, transcriptGeneration: cached.generation, transcriptItems: cached.items,
     transcriptCursor: cached.cursor, transcriptTotal: cached.total, transcriptTailVersion: cached.tailVersion,
     transcriptActivityCount: cached.activityCount, transcriptOutline: cached.outline === true });
@@ -5738,18 +5837,19 @@ function restoreCachedTranscript(threadId, thread, cached) {
   return true;
 }
 
+const tailBoundary = cursor => Number(/^t2:\d+:(\d+):\d+$/.exec(cursor ?? "")?.[1]);
+
 async function syncPersistedTranscript(threadId, signal) {
   const epoch = agent.selectionEpoch;
   const current = () => agent.threadId === threadId && agent.selectionEpoch === epoch;
-  const read = cursor => loadAgentTranscript(threadId, null, { preserveLoaded: true, anchorBottom: traceNearBottom(), signal, cursor });
-  const boundary = cursor => Number(/^t2:\d+:(\d+):\d+$/.exec(cursor ?? "")?.[1]);
+  const read = cursor => loadAgentTranscript(threadId, null, { preserveLoaded: true, syncing: true, anchorBottom: traceNearBottom(), signal, cursor });
   if (!agent.transcriptGap) {
     const previousCount = agent.transcriptActivityCount;
     const generation = agent.transcriptGeneration;
     const tail = await read();
-    if (!current()) return;
+    if (!current() || !tail) return;
     if (Number.isSafeInteger(previousCount) && previousCount > 0 && generation === tail.generation &&
-        boundary(tail.nextCursor) > previousCount + 1) {
+        agent.transcriptItems !== androidTail?.items && tailBoundary(tail.nextCursor) > previousCount + 1) {
       agent.transcriptGap = { cursor: tail.nextCursor, after: previousCount, generation };
     }
   }
@@ -5758,9 +5858,9 @@ async function syncPersistedTranscript(threadId, signal) {
   while (current() && agent.transcriptGap) {
     const gap = agent.transcriptGap;
     const page = await read(gap.cursor);
-    if (!current()) return;
+    if (!current() || !page) return;
     agent.transcriptGap = page.generation === gap.generation && page.nextCursor !== gap.cursor &&
-      boundary(page.nextCursor) > gap.after + 1 ? { ...gap, cursor: page.nextCursor } : null;
+      tailBoundary(page.nextCursor) > gap.after + 1 ? { ...gap, cursor: page.nextCursor } : null;
   }
 }
 
@@ -5768,7 +5868,7 @@ async function syncPersistedTranscript(threadId, signal) {
 // indexing this conversation (or after any outline failure).
 async function readCodexTranscript(threadId, options = {}) {
   const paged = (options.cursor !== undefined && options.cursor !== null) || options.prepend;
-  if (!paged && !agent.outlineUnsupported) {
+  if (!androidReader && !paged && !agent.outlineUnsupported) {
     const query = new URLSearchParams({ storeId: "personal", outline: "1" });
     if (agent.transcriptThreadId === threadId && agent.transcriptOutline && options.preserveLoaded &&
         Number.isSafeInteger(agent.transcriptActivityCount) && Number.isSafeInteger(agent.transcriptGeneration)) {
@@ -5822,6 +5922,7 @@ function updateMessageRail() {
     entries.push({ key: card.dataset.traceKey, body, at: item?.completedAt ?? card._miraCompletedAt });
   }
   messageRail.update(entries);
+  if (androidReader && conversationNavigation.isOpen) conversationNavigation.render();
 }
 
 let messageRailFrame = null;
@@ -5838,6 +5939,10 @@ new MutationObserver(scheduleMessageRailUpdate).observe($("#conversationTrace"),
 function transcriptItemForSeq(seq, role) {
   const kind = role === "assistant" ? "assistant" : "user";
   const sequence = item => isNativeEngine(engineOf(agent.threadId)) ? item.rowSeq : item.sourceItemSeq;
+  // A nearby alternative in the loaded suffix must not mask an exact hit
+  // just beyond the previous-page boundary.
+  if (androidReader && agent.transcriptCursor !== null &&
+      seq < (isNativeEngine(engineOf(agent.threadId)) ? agent.transcriptCursor : tailBoundary(agent.transcriptCursor))) return null;
   const candidates = agent.transcriptItems.filter(item => item.kind === kind && Number.isFinite(sequence(item)));
   return candidates.find(item => sequence(item) === seq) ?? candidates
     .filter(item => Math.abs(sequence(item) - seq) <= 5)
@@ -5876,6 +5981,7 @@ async function openConversationAt(threadId, seq, role) {
 // painting and rendered once; paged Codex history (index still building)
 // reuses the ordinary older-page reads.
 async function fillTranscriptHistory(threadId) {
+  if (androidReader) return;
   const epoch = agent.selectionEpoch;
   const current = () => agent.threadId === threadId && agent.selectionEpoch === epoch;
   if (!current() || agent.transcriptCursor === null || agent.transcriptFilling) return;
@@ -8880,6 +8986,61 @@ window.addEventListener("resize", () => {
     if (menu.matches(":popover-open")) menu.hidePopover();
   }
 });
+
+function canTrimAndroidHistory() {
+  return !agent.pendingJump && !agent.transcriptLoadingOlder && !agent.transcriptGap &&
+    !conversationNavigation.isOpen && !$("#conversationTrace").querySelector("details[open], form, [data-pending-user]");
+}
+
+function useAndroidTail() {
+  agent.transcriptItems = androidTail.items;
+  agent.transcriptCursor = androidTail.cursor;
+  agent.transcriptOlderError = null;
+}
+
+let androidReleaseTimer;
+function releaseAndroidHistory() {
+  if (!document.hidden || !androidReader) return;
+  const threadId = agent.threadId;
+  // Never reset the composer, selection, socket, active turn or question forms.
+  // Preserve all loaded rows while reading back, and keep their measured heights.
+  if (threadId && traceScroller().clientHeight && !agent.activeTurns.has(threadId) && !agent.sendPromise &&
+      canTrimAndroidHistory() && traceNearBottom()) {
+    const thread = currentAgentThread();
+    if (isNativeEngine(thread?.engine)) {
+      const runtime = nativeRuntime(thread.engine);
+      if (!claudeHistoryJob && runtime.id === threadId && !thread.subpath && runtime.trimHistory(nativeHistoryPageSize)) {
+        paintClaudeTranscript(threadId, thread, runtime.current(thread));
+        updateMessageRail();
+      }
+    } else if (androidTail?.threadId === threadId && androidTail.generation === agent.transcriptGeneration &&
+        androidTail.tailVersion === agent.transcriptTailVersion && agent.transcriptItems !== androidTail.items) {
+      useAndroidTail();
+      renderTranscript(null, { anchorBottom: true, preserveLive: true, trimHistory: true });
+      updateMessageRail();
+    }
+  }
+  traceViewport().suspend();
+  traceImages.suspend();
+}
+
+if (androidReader) {
+  const resume = () => {
+    if (document.hidden) return;
+    clearTimeout(androidReleaseTimer);
+    traceImages.resume();
+    traceViewport.renderer?.resume();
+  };
+  document.addEventListener("visibilitychange", () => {
+    clearTimeout(androidReleaseTimer);
+    if (document.hidden) androidReleaseTimer = setTimeout(releaseAndroidHistory, 60_000);
+    else resume();
+  });
+  // A frozen WebView may never run its delayed timer.
+  document.addEventListener("freeze", releaseAndroidHistory);
+  document.addEventListener("resume", resume);
+  window.addEventListener("pageshow", resume);
+}
 
 document.addEventListener("visibilitychange", () => {
   syncAccountSidebar();

@@ -313,7 +313,22 @@ export class ClaudeRuntime {
   reset(id = null) { this.epoch = (this.epoch || 0) + 1; this.id = id; this.rows = new Map(); this.commandUpdate = null; this.cursor = 0; this.earliest = null; this.restored = false; this.liveCursor = 0; this.session = null; }
   // A browser-cached copy of the rows read so far. The next latest-page read
   // keeps the cached older rows only when that page overlaps them.
-  snapshot() { return { rows: [...this.rows.values()].filter(row => !row.live), cursor: this.cursor, earliest: this.earliest }; }
+  snapshot(limit = Infinity) {
+    const rows = [...this.rows.values()].filter(row => !row.live);
+    if (rows.length <= limit) return { rows, cursor: this.cursor, earliest: this.earliest };
+    // Older pages were inserted last. The events API takes an exclusive
+    // sequence as "before", even when root filtering left holes in the page.
+    const recent = rows.sort((a, b) => a.seq - b.seq).slice(-limit);
+    return { rows: recent, cursor: this.cursor, earliest: recent[0].seq };
+  }
+  trimHistory(limit) {
+    if (this.restored || !this.session || this.session.activeTurn || this.rows.size <= limit) return false;
+    if ([...this.rows.values()].some(row => row.live)) return false;
+    const { rows, earliest } = this.snapshot(limit);
+    this.rows = new Map(rows.map(row => [row.seq, row]));
+    this.earliest = earliest;
+    return true;
+  }
   // Keep the newest root command list when paging backwards. Do not scan
   // the transcript on each keystroke or carry it into another session.
   rememberRow(row) {

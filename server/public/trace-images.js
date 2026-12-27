@@ -65,6 +65,26 @@ export class TraceImages {
     this.cleanup.observe(root, { childList: true, subtree: true });
   }
 
+  suspend() {
+    if (this.suspended) return;
+    this.suspended = true;
+    this.observer.disconnect();
+    const heights = [...this.entries.values()].map(entry => [entry, entry.body.getBoundingClientRect().height]);
+    for (const [entry, height] of heights) {
+      const { body, source } = entry;
+      this.remove(body, entry);
+      if (height) body.style.minHeight = `${height}px`;
+      this.mount(body, source);
+    }
+    this.queue.length = 0;
+  }
+
+  resume() {
+    if (!this.suspended) return;
+    this.suspended = false;
+    for (const body of this.entries.keys()) this.observer.observe(body);
+  }
+
   remove(body, entry) {
     entry.controller.abort();
     this.observer.unobserve(body);
@@ -106,7 +126,7 @@ export class TraceImages {
       if (current?.blob) this.preview(current.blob);
     });
     retry.addEventListener("click", () => this.enqueue(this.entries.get(body)));
-    this.observer.observe(body);
+    if (!this.suspended) this.observer.observe(body);
   }
 
   label(entry) {
@@ -117,7 +137,7 @@ export class TraceImages {
   }
 
   enqueue(entry) {
-    if (!entry || entry.controller.signal.aborted || entry.pending) return;
+    if (this.suspended || !entry || entry.controller.signal.aborted || entry.pending) return;
     entry.pending = true;
     this.queue.push(entry);
     this.drain();
@@ -158,6 +178,7 @@ export class TraceImages {
       entry.objectUrl = objectUrl;
       objectUrl = null;
       entry.blob = blob;
+      entry.body.style.minHeight = "";
       link.disabled = false;
       status.hidden = true;
       follow();

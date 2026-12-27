@@ -792,3 +792,33 @@ test("Antigravity list rows populate sidebar tokens and cost directly via accept
   await new Promise(resolve => setImmediate(resolve));
   assert.deepEqual(fetched, [], "Antigravity list rows with projected costs must not trigger per-row sidebar fetches");
 });
+
+test("bounded Android snapshots retain newest durable events and the exclusive older cursor", async () => {
+  for (const engine of ["claude", "antigravity"]) {
+    const thread = { threadId: "t", sessionId: "s" };
+    const runtime = new ClaudeRuntime(async url => {
+      assert.equal(new URL(url, "https://example.test").searchParams.get("before"), "7");
+      return { data: [{ seq: 4, payload: {} }], cursor: 4, earliest: 4, more: false, session: {} };
+    }, engine);
+    runtime.reset("t");
+    runtime.cursor = 12;
+    for (const seq of [7, 12, 4]) runtime.rememberRow({ seq, payload: {} });
+    runtime.rememberRow({ seq: 13, payload: {}, live: true });
+    const snapshot = runtime.snapshot(2);
+    assert.deepEqual(snapshot.rows.map(item => item.seq), [7, 12]);
+    assert.equal(snapshot.cursor, 12);
+    assert.equal(snapshot.earliest, 7);
+    assert.equal(runtime.snapshot().rows.length, 3);
+    runtime.restore("t", snapshot);
+    await runtime.history(thread, { older: true, trace: false });
+    assert.equal(runtime.earliest, null);
+    assert.equal(runtime.rows.size, 3);
+    runtime.restored = false;
+    runtime.session = { activeTurn: "active" };
+    assert.equal(runtime.trimHistory(2), false);
+    runtime.session.activeTurn = null;
+    assert.equal(runtime.trimHistory(2), true);
+    assert.equal(runtime.earliest, 7);
+    assert.deepEqual([...runtime.rows.keys()], [7, 12]);
+  }
+});

@@ -52,6 +52,20 @@ export class ViewportRenderer {
     this.shown.clear();
   }
 
+  suspend() {
+    if (this.suspended) return;
+    this.suspended = true;
+    // Preserve layout and reading position just like scrolling offscreen.
+    this.#apply([], [...this.shown]);
+  }
+
+  resume() {
+    if (!this.suspended) return;
+    this.suspended = false;
+    this.settle();
+    this.schedule();
+  }
+
   #range(margin) {
     const top = this.root.getBoundingClientRect().top, height = this.root.clientHeight;
     return { top: top - height * margin, bottom: top + height * (1 + margin) };
@@ -100,7 +114,7 @@ export class ViewportRenderer {
   // Show what is near and release what is far away. Showing a row can move its
   // neighbours, so repeat until nothing new comes into range.
   settle() {
-    if (!this.root.clientHeight) return;
+    if (this.suspended || !this.root.clientHeight) return;
     for (let pass = 0; pass < 6; pass++) {
       const near = this.#nearby(), show = near.filter(element => !this.rows.get(element).shown);
       const hide = [];

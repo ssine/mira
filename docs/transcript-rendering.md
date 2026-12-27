@@ -1,7 +1,8 @@
 # Rendering long conversations
 
-The Web console holds a whole conversation in the page (see
-`conversation-index.md`). One Codex conversation measured in November 2026 had
+The desktop Web console holds a whole conversation in the page (see
+`conversation-index.md`). The Android app pages back on demand as described in
+[Web client cache](web-client-cache.md#android-app). One Codex conversation measured in November 2026 had
 41,000 records: 9,000 displayed items, 3,700 rows and 6,700 tool calls. Work per
 read, scroll or streamed token must therefore not grow with its length, and a
 message inside the reading area must never be empty.

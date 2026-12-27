@@ -125,6 +125,11 @@ fall back to paged history while a very large conversation is still indexing.
 
 ## Web console
 
+- **Android app.** The Android WebView opens the latest page across engines
+  and skips automatic history backfill. Scroll up or use the earlier-message
+  button in the navigation menu to extend the loaded history. Search and
+  timeline jumps fetch earlier pages on demand. Export uses an independent
+  reader. The following whole-history behavior applies outside this app.
 - **Whole conversations.** Codex conversations open from the outline and keep it
   in the browser cache (see `web-client-cache.md`). Scrolling never pages older
   history; later reads ask only for records after the cached count. Tool bodies
