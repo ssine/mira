@@ -12,6 +12,14 @@ function appRoute(url) {
     return `/?thread=${thread}`;
   }
   const view = url.searchParams.get("view");
+  if (view === "inbox" || view === "bot") {
+    const route = new URLSearchParams({ view });
+    for (const key of ["bot", "decision", "item", "bucket", "tab"]) {
+      const value = url.searchParams.get(key);
+      if (value && /^[a-z0-9_-]{1,64}$/i.test(value)) route.set(key, value);
+    }
+    return "/?" + route;
+  }
   return ["agent", "runtime", "nodes"].includes(view) ? `/?view=${view}` : "/?view=nodes";
 }
 

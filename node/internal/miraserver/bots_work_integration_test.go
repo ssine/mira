@@ -252,7 +252,7 @@ func TestBotDecisionDispatchAndAlerts(t *testing.T) {
 	d := botPost(f, "/decisions", ask)
 	id := d["id"].(string)
 	var link, delivery string
-	if err := f.server.pool.QueryRow(ctx, `SELECT delivery_id::text,url FROM mira_node_notification_deliveries WHERE kind='alert'`).Scan(&delivery, &link); err != nil || link != "https://console.example.org/?view=inbox&decision="+id {
+	if err := f.server.pool.QueryRow(ctx, `SELECT delivery_id::text,url FROM mira_node_notification_deliveries WHERE kind='alert' AND level='warning'`).Scan(&delivery, &link); err != nil || link != "https://console.example.org/?view=inbox&decision="+id {
 		t.Fatal(link, err)
 	}
 	// Simulate the interval after an alert was sent but before the ACK.
@@ -268,7 +268,7 @@ func TestBotDecisionDispatchAndAlerts(t *testing.T) {
 	}
 	var dismissed string
 	err := f.server.processNodeNotificationWith(ctx, notificationTestSender(func(_ context.Context, _ string, p map[string]any) (any, error) {
-		if p["kind"] == "dismiss" {
+		if p["kind"] == "dismiss" && p["targetKind"] == "alert" {
 			dismissed = fmt.Sprint(p["deliveryId"])
 		}
 		return map[string]any{"accepted": true}, nil

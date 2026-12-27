@@ -100,8 +100,10 @@ final class CompletionNotifications {
         if (!NodeConfig.load(context).serverUrl.equals(value.optString("serverUrl"))) throw new Exception("server_changed");
         if (!enabled(context)) return new JSONObject().put("accepted", true).put("suppressed", true);
         // A tap, a swipe or a previous dismissal may already have removed it.
-        // Never touch another turn, an alert or the foreground service.
-        context.getSystemService(NotificationManager.class).cancel("completion:" + id, 1);
+        // Older Servers omit targetKind for completions. Never cancel by ID alone.
+        String kind = value.has("targetKind") ? value.optString("targetKind") : "completion";
+        if (!kind.equals("alert") && !kind.equals("completion")) throw new Exception("invalid_dismissal");
+        context.getSystemService(NotificationManager.class).cancel(kind + ":" + id, 1);
         String key = "seen:" + scope(context);
         JSONObject seen = new JSONObject(prefs(context).getString(key, "{}"));
         long now = System.currentTimeMillis();
@@ -110,7 +112,7 @@ final class CompletionNotifications {
         return remember(context, key, seen, id, now + 86400000L, now);
     }
     // System alerts from `mira notify`: same consent, dedup and expiry rules as completions,
-    // a channel per level, and an optional https link opened in the user's browser.
+    // a channel per level and an optional HTTPS link.
     static synchronized JSONObject deliverAlert(Context context, JSONObject value) throws Exception {
         String id = value.optString("deliveryId"), title = value.optString("title").trim(), body = value.optString("body").trim();
         String level = value.optString("level"), link = value.optString("url");
@@ -130,10 +132,16 @@ final class CompletionNotifications {
         if (!channelOpen(context, channel)) return new JSONObject().put("accepted", true).put("suppressed", true);
         String key = "seen:" + scope(context);
         JSONObject seen = new JSONObject(prefs(context).getString(key, "{}"));
-        if (seen.optLong(id) > now) return new JSONObject().put("accepted", true);
-        Intent intent = target != null
-                ? new Intent(Intent.ACTION_VIEW, target).addCategory(Intent.CATEGORY_BROWSABLE).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                : new Intent(context, ConsoleActivity.class).addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP | Intent.FLAG_ACTIVITY_SINGLE_TOP);
+        if (seen.optLong(id) > now) return new JSONObject().put("accepted", true).put("dismissible", true);
+        String server = value.optString("serverUrl");
+        Intent intent;
+        if (target != null && !ConsoleOrigin.matches(server, link)) {
+            intent = new Intent(Intent.ACTION_VIEW, target).addCategory(Intent.CATEGORY_BROWSABLE).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+        } else {
+            intent = new Intent(context, ConsoleActivity.class).setData(Uri.parse("mira://alert/" + id))
+                    .addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP | Intent.FLAG_ACTIVITY_SINGLE_TOP);
+            if (target != null) intent.putExtra("serverUrl", server).putExtra("consoleLink", link);
+        }
         PendingIntent open = PendingIntent.getActivity(context, id.hashCode(), intent, PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE);
         Notification.Builder builder = new Notification.Builder(context, channel).setSmallIcon(R.drawable.ic_launcher)
                 .setContentTitle(title).setContentIntent(open).setAutoCancel(true)
@@ -141,7 +149,7 @@ final class CompletionNotifications {
                 .setCategory(level.equals("critical") ? Notification.CATEGORY_ERROR : Notification.CATEGORY_STATUS);
         if (!body.isEmpty()) builder.setContentText(body).setStyle(new Notification.BigTextStyle().bigText(body));
         manager.notify("alert:" + id, 1, builder.build());
-        return remember(context, key, seen, id, expiry, now);
+        return remember(context, key, seen, id, expiry, now).put("dismissible", true);
     }
     private static JSONObject remember(Context context, String key, JSONObject seen, String id, long expiry, long now) throws Exception {
         ArrayList<String> ids = new ArrayList<>(); seen.keys().forEachRemaining(ids::add);

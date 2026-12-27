@@ -16,6 +16,7 @@
     <script src="/theme.js"></script>
     <link rel="stylesheet" href="/vendor/xterm.css">
     <link rel="stylesheet" href="/styles.css">
+    <link rel="stylesheet" href="/bots.css">
     <link rel="stylesheet" href="/vendor/metro-player.css">
     <link rel="stylesheet" href="/file-preview.css">
     <script type="module" src="/app.js"></script>
@@ -174,6 +175,17 @@
                 <button id="agentLogout" type="button" role="menuitem">退出登录</button>
               </div>
             </div>
+            <nav id="botNav" aria-label="事项与 Bots">
+              <button id="botInboxLink" class="bot-nav-link" type="button">
+                <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M3 11 5 4h10l2 7v5H3zM3 11h4l1 2h4l1-2h4"/></svg>
+                待我处理<span class="bot-count" hidden></span>
+              </button>
+              <div class="bot-nav-head">
+                <button id="botExpand" type="button" aria-controls="botNavList" aria-expanded="true">Bots</button>
+                <button id="botCreate" class="chat-icon-button" type="button" aria-label="新建 Bot" title="新建 Bot">＋</button>
+              </div>
+              <div id="botNavList"></div>
+            </nav>
             <section class="thread-browser" aria-label="项目与对话">
               <div class="thread-search" role="search">
                 <input id="agentThreadSearch" type="search" placeholder="搜索对话标题与内容" aria-label="搜索对话标题与内容" aria-controls="agentSearchResults" aria-keyshortcuts="Control+K" title="搜索对话（Ctrl+K）" autocomplete="off" enterkeyhint="search">
@@ -224,6 +236,7 @@
             </footer>
           </aside>
           <section class="conversation-card">
+            <section id="botWorkspace" hidden aria-label="事项与 Bots"></section>
             <header class="conversation-head">
               <button id="agentThreadDrawerToggle" class="chat-icon-button drawer-toggle" type="button" aria-label="打开会话侧边栏" aria-expanded="false" title="会话">
                 <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M3.5 5h13M3.5 10h13M3.5 15h13"></path></svg>

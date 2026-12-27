@@ -529,7 +529,7 @@ func (s *Server) dispatchBotDecision(ctx context.Context, tx pgx.Tx, op botOpera
 // Build only from the configured console origin. Neither Host nor a request
 // body can supply a notification destination, title or snippet.
 func (s *Server) pushDecisionAlerts(ctx context.Context, tx pgx.Tx, id string, bot *botSummary, node string) error {
-	body := nodeAlertRequest{Title: "Mira · 待我拍板", Body: "有一项新决定待你处理。", Level: "info"}
+	body := nodeAlertRequest{Title: "Mira · 待我拍板", Body: "有一项新决定待你处理。", Level: "warning"}
 	if bot != nil {
 		body.Body = bot.Name + " 有一项新决定待你处理。"
 	}

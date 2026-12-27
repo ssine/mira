@@ -36,10 +36,12 @@ public class SharedPreferences {
 public class Intent {
     public static int FLAG_ACTIVITY_CLEAR_TOP=1,FLAG_ACTIVITY_SINGLE_TOP=2,FLAG_ACTIVITY_NEW_TASK=4;
     public static String ACTION_VIEW="view",CATEGORY_BROWSABLE="browse";
-    public Intent(Object... args){}
+    public Object action, target;
+    public java.util.Map<String,String> extras=new java.util.HashMap<>();
+    public Intent(Object action,Object target){this.action=action;this.target=target;}
     public Intent setAction(String a){return this;} public Intent setData(Object d){return this;}
     public Intent addCategory(String c){return this;} public Intent addFlags(int f){return this;}
-    public Intent putExtra(String k,String v){return this;}
+    public Intent putExtra(String k,String v){extras.put(k,v);return this;}
 }""",
     "android.net.Uri": """
 public class Uri {
@@ -48,7 +50,8 @@ public class Uri {
 }""",
     "android.app.PendingIntent": """public class PendingIntent {
     public static int FLAG_UPDATE_CURRENT=1,FLAG_IMMUTABLE=2;
-    public static PendingIntent getActivity(Object... args){return new PendingIntent();}
+    public static android.content.Intent last;
+    public static PendingIntent getActivity(Object... args){last=(android.content.Intent)args[2];return new PendingIntent();}
 }""",
     "android.app.NotificationChannel": """public class NotificationChannel {
     public NotificationChannel(Object... args){} public int getImportance(){return 1;} public void setDescription(String s){}
@@ -99,6 +102,7 @@ import org.json.JSONObject;
 import java.util.*;
 class R {static class drawable {static int ic_launcher=1;}}
 class ConsoleActivity {}
+class BuildConfig {static final boolean DEBUG=false;}
 class NodeConfig {
     String serverUrl="https://mira.example",nodeKey="test";
     static NodeConfig load(Context c){return new NodeConfig();}
@@ -121,7 +125,7 @@ public class Harness {
         CompletionNotifications.deliver(c,post(second));
         c.manager.active.add("alert:"+first+"/1");
         c.manager.active.add("service");
-        for(JSONObject bad:List.of(dismiss("invalid"),dismiss(first).put("serverUrl","https://other.example"))) {
+        for(JSONObject bad:List.of(dismiss("invalid"),dismiss(first).put("targetKind","service"),dismiss(first).put("serverUrl","https://other.example"))) {
             try {CompletionNotifications.deliver(c,bad); throw new AssertionError("accepted invalid dismissal");}
             catch(Exception expected){assert c.manager.active.size()==4;}
         }
@@ -134,6 +138,20 @@ public class Harness {
         CompletionNotifications.deliver(c,post(late));
         assert c.manager.posts==2;
         assert c.manager.active.equals(Set.of("completion:"+second+"/1","alert:"+first+"/1","service"));
+        String id=UUID.randomUUID().toString(), link="https://mira.example:443/?view=inbox&decision="+id;
+        JSONObject alert=post(id).put("kind","alert").put("level","warning").put("url",link);
+        for(int i=0;i<2;i++) assert CompletionNotifications.deliver(c,alert).optString("dismissible").equals("true");
+        android.content.Intent click=android.app.PendingIntent.last;
+        assert click.target==ConsoleActivity.class && click.extras.get("consoleLink").equals(link);
+        c.manager.active.add("completion:"+id+"/1");
+        CompletionNotifications.deliver(c,dismiss(id).put("targetKind","alert"));
+        CompletionNotifications.deliver(c,alert);
+        assert c.manager.posts==3 && !c.manager.active.contains("alert:"+id+"/1");
+        assert c.manager.active.containsAll(Set.of("completion:"+id+"/1","alert:"+first+"/1","service"));
+        for(String other: List.of("https://mira.example:8443/path","https://mira.example.other/path")){
+            CompletionNotifications.deliver(c,alert.put("deliveryId",UUID.randomUUID().toString()).put("url",other));
+            assert android.app.PendingIntent.last.action.equals(android.content.Intent.ACTION_VIEW);
+        }
     }
 }""",
 }
@@ -147,7 +165,7 @@ def main():
             path = Path(directory) / (cls + ".java")
             path.write_text(f"package {package};\n{content}\n")
             sources.append(path)
-        subprocess.run(["javac", "-d", directory, *sources, NOTIFICATIONS], check=True)
+        subprocess.run(["javac", "-d", directory, *sources, NOTIFICATIONS, NOTIFICATIONS.with_name("ConsoleOrigin.java")], check=True)
         subprocess.run(["java", "-ea", "-cp", directory, "com.ssine.codexnode.Harness"], check=True)
 
 

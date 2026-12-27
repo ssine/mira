@@ -407,6 +407,9 @@ func TestNodeAlertDismiss(t *testing.T) {
 	sender := notificationTestSender(func(_ context.Context, _ string, p map[string]any) (any, error) {
 		id, _ := p["deliveryId"].(string)
 		if p["kind"] == "dismiss" {
+			if len(p) != 3 || p["targetKind"] != "alert" {
+				t.Fatalf("wrong alert dismissal: %v", p)
+			}
 			dismissed = append(dismissed, id)
 		} else {
 			posted = append(posted, id)

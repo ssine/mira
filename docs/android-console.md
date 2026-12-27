@@ -135,10 +135,22 @@ bytes so the Node's 4 KiB control limit is never hit. Alerts expire after 12 hou
 The `notification.deliver` params gain `kind: "alert"` with `title`, `body`, `level` and `url`, and no
 `threadId`; the Server skips thread validation for them. Android posts them on three channels —
 `系统故障` (critical, high importance), `系统提醒` (warning, default) and `系统消息` (info, low) — so
-their sound can be adjusted per level. A channel the user turned off is acknowledged as suppressed,
-not retried. Tapping opens the `url` in the browser, or Mira when there is none. An older APK rejects
-alert payloads; the Server keeps retrying until the alert expires, so update the APK with the Server.
+their sound can be adjusted per level. Turning a channel off suppresses delivery.
+Tapping opens Mira for an empty link or a link on the configured Server origin.
+External HTTPS links use Android's `ACTION_VIEW`. The Activity revalidates the
+configured Server and origin on launch and on a new Intent. An open console
+receives `mira:native-link` and acknowledges navigation. A busy editor can defer it.
+APKs predating alert support reject alert payloads. The Server keeps retrying
+until the alert expires, so update the APK with the Server.
 After a rollback to a pre-51 Server, queued alerts are finished without delivery.
+
+Posted and deduplicated alerts acknowledge `dismissible: true`. The Server sends
+`{kind: "dismiss", deliveryId, targetKind: "alert"}` to cancel only the
+`alert:<deliveryId>` tag. Omitting `targetKind` still selects the completion tag.
+An older APK that cancels only completions may leave the alert visible.
+Bot decisions use the warning channel and a generic prompt. Answering, withdrawing,
+superseding or closing the Item requests dismissal on subscribed devices. Reading
+the card leaves the question open. See [Mira Bots](bots.md).
 
 ## WebView boundary
 

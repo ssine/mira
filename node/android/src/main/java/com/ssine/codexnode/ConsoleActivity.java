@@ -33,7 +33,6 @@ import androidx.webkit.JavaScriptReplyProxy;
 import androidx.webkit.WebViewCompat;
 import androidx.webkit.WebViewFeature;
 import org.json.JSONObject;
-import java.net.URI;
 import java.net.HttpURLConnection;
 import java.net.URL;
 import java.io.InputStream;
@@ -52,7 +51,7 @@ public final class ConsoleActivity extends Activity {
     private Button settingsFallback;
     private boolean shellIntegrated, pageFailed;
     private int insetTop;
-    private String server = "", origin = "", pendingThread;
+    private String server = "", origin = "", pendingThread, pendingLink;
     private ValueCallback<Uri[]> fileCallback;
     private JavaScriptReplyProxy permissionReply;
     private String permissionID;
@@ -71,17 +70,7 @@ public final class ConsoleActivity extends Activity {
         return device("config", null).optString("server");
     }
 
-    static String originOf(String value) {
-        try {
-            URI uri = new URI(value);
-            if (!"https".equals(uri.getScheme()) && !(BuildConfig.DEBUG && "http".equals(uri.getScheme()))) return "";
-            if (uri.getHost() == null || uri.getRawUserInfo() != null) return "";
-            int port = uri.getPort();
-            if (port == 0 || port > 65535) return "";
-            return uri.getScheme() + "://" + uri.getHost().toLowerCase(java.util.Locale.ROOT)
-                    + (port < 0 || port == (uri.getScheme().equals("https") ? 443 : 80) ? "" : ":" + port);
-        } catch (Exception error) { return ""; }
-    }
+    static String originOf(String value) { return ConsoleOrigin.originOf(value); }
     private boolean trusted(String url) { return !origin.isEmpty() && origin.equals(originOf(url)); }
     @Override public void onCreate(Bundle state) {
         super.onCreate(state);
@@ -280,7 +269,10 @@ public final class ConsoleActivity extends Activity {
                 } catch (org.json.JSONException ignored) { /* Ignore malformed requests. */ }
             });
         }
-        if (pendingThread != null) web.loadUrl(server + "/?thread=" + pendingThread);
+        if (pendingLink != null) {
+            web.loadUrl(pendingLink);
+            pendingLink = null;
+        } else if (pendingThread != null) web.loadUrl(server + "/?thread=" + pendingThread);
         else if (state == null || !server.equals(state.getString("consoleServer"))
                 || web.restoreState(state) == null || !trusted(web.getUrl())) {
             web.loadUrl(server + "/?launch=pwa");
@@ -336,9 +328,13 @@ public final class ConsoleActivity extends Activity {
                 break;
             case "ready": ready = true; respond(reply, id, new JSONObject(), null); openPending(); break;
             case "navigation":
-                if (request.optString("threadId").equals(pendingThread) && request.optBoolean("accepted")) { pendingThread = null; message(""); }
-                else if (pendingThread != null) {
-                    message("对话已完成。当前操作结束后，点此打开。"); notice.setOnClickListener(v -> openPending());
+                if (request.optString("threadId").equals(pendingThread) || request.optString("link").equals(pendingLink)) {
+                    if (request.optBoolean("accepted")) {
+                        pendingThread = pendingLink = null;
+                        message("");
+                    } else {
+                        message("当前操作结束后，点此打开通知。"); notice.setOnClickListener(v -> openPending());
+                    }
                 }
                 respond(reply, id, new JSONObject(), null); break;
         }
@@ -347,16 +343,31 @@ public final class ConsoleActivity extends Activity {
         try { JSONObject value = new JSONObject().put("id", id); if (error == null) value.put("result", result); else value.put("error", error); reply.postMessage(value.toString()); }
         catch (Exception ignored) { }
     }
-    private void acceptIntent(Intent intent) {
-        String thread = intent.getStringExtra("threadId");
-        if (CompletionNotifications.uuid(thread) && server.equals(intent.getStringExtra("serverUrl"))) pendingThread = thread;
+    private boolean acceptIntent(Intent intent) {
+        if (intent == null || !server.equals(intent.getStringExtra("serverUrl"))) return false;
+        String thread = intent.getStringExtra("threadId"), link = intent.getStringExtra("consoleLink");
+        if (CompletionNotifications.uuid(thread)) {
+            pendingThread = thread;
+            pendingLink = null;
+        } else if (link != null && ConsoleOrigin.matches(server, link)) {
+            pendingLink = link;
+            pendingThread = null;
+            intent.removeExtra("consoleLink");
+        } else return false;
+        return true;
     }
     private void openPending() {
-        if (!ready || pendingThread == null || !trusted(web.getUrl())) return;
-        String script = "window.dispatchEvent(new CustomEvent('mira:native-notification',{detail:" + JSONObject.quote(pendingThread) + "}))";
+        if (!ready || (pendingThread == null && pendingLink == null) || !trusted(web.getUrl())) return;
+        String event = pendingLink == null ? "mira:native-notification" : "mira:native-link";
+        String target = pendingLink == null ? pendingThread : pendingLink;
+        String script = "window.dispatchEvent(new CustomEvent('" + event + "',{detail:" + JSONObject.quote(target) + "}))";
         web.evaluateJavascript(script, null);
     }
-    @Override protected void onNewIntent(Intent intent) { super.onNewIntent(intent); setIntent(intent); acceptIntent(intent); openPending(); }
+    @Override protected void onNewIntent(Intent intent) {
+        super.onNewIntent(intent);
+        setIntent(intent);
+        if (acceptIntent(intent)) openPending();
+    }
     @Override protected void onResume() {
         super.onResume();
         try {
@@ -373,9 +384,10 @@ public final class ConsoleActivity extends Activity {
     }
     @Override public void onBackPressed() {
         if (!trusted(web.getUrl())) { navigateBack(); return; }
-        // A narrow-screen Markdown/media reader overlays the warm console.
-        // Close that reader before traversing the console's browser history.
-        web.evaluateJavascript("(()=>{const a=document.getElementById('androidDeviceDialog');if(a?.open){a.close();return true}const d=document.getElementById('nodeFileDialog');const b=document.getElementById('nodeFileClose');if(d&&d.open&&b){b.click();return true}return false})()",
+        // Close the current editor or file viewer before traversing the SPA history.
+        web.evaluateJavascript("(()=>{const a=document.getElementById('androidDeviceDialog');if(a?.open){a.close();return true}"
+                + "const form=document.querySelector('dialog.bot-dialog[open]');if(form){if(!form.querySelector('[type=submit]:disabled'))form.close();return true}"
+                + "const d=document.getElementById('nodeFileDialog');const b=document.getElementById('nodeFileClose');if(d&&d.open&&b){b.click();return true}return false})()",
                 result -> { if (!"true".equals(result)) navigateBack(); });
     }
     private void navigateBack() { if (web.canGoBack()) web.goBack(); else super.onBackPressed(); }

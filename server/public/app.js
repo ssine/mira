@@ -1,5 +1,6 @@
 import { miraFetch, routes, initializeRouteControls } from "./endpoint-router.js";
 import { conversationPath, engineLabel, isNativeEngine } from "/engines.js";
+import { installBots } from "./bots.js";
 import { installWakes } from "/conversation-wakes.js";
 import { SchedulesPanel } from "/schedules.js";
 import { SitesPanel } from "/sites.js";
@@ -85,17 +86,22 @@ let agentThreadDrawerOpen = agentSidebarDocked;
 let resetAgentDrawerDrag = () => {};
 let resetSidebarResize = () => {};
 let browserRouteEpoch = 0;
+let bots;
+const botRouteKeys = ["bot", "item", "decision", "bucket", "tab"];
 
-function writeBrowserRoute(view, threadId = null, { replace = false, compare = false } = {}) {
+function writeBrowserRoute(view, threadId = null, { replace = false, compare = false, route = null } = {}) {
+  if (!route) bots?.leave();
   const url = new URL(window.location.href);
   url.searchParams.delete("thread");
   url.searchParams.delete("claude");
   url.searchParams.delete("view");
   url.searchParams.delete("compare");
+  for (const key of botRouteKeys) url.searchParams.delete(key);
   if (view === "agent" && threadId) {
     url.searchParams.set("thread", threadId);
     if (compare) url.searchParams.set("compare", "1");
   } else if (view !== "nodes") url.searchParams.set("view", view);
+  if (route) for (const key of botRouteKeys) if (route[key]) url.searchParams.set(key, route[key]);
   if (url.href === window.location.href) return;
   browserRouteEpoch++;
   window.history[replace ? "replaceState" : "pushState"](null, "", url);
@@ -113,6 +119,29 @@ async function restoreBrowserRoute() {
     writeBrowserRoute("agent", agent.threadId, { replace: true, compare: conversationBatches.comparing });
     return;
   }
+  if (view === "inbox" || view === "bot") {
+    const entering = !bots.active;
+    if (entering) {
+      saveComposerDraft();
+      saveOpenTranscript();
+      agent.selectionEpoch++;
+      closeClaudeLive();
+      clearTimeout(claudePollTimer);
+      conversationBatches.exitCompare({ updateRoute: false });
+      $("#conversationDetails").close();
+    }
+    const route = { view };
+    for (const key of botRouteKeys) route[key] = url.searchParams.get(key) || "";
+    show("agentView", true);
+    closeAgentThreadDrawerIfOverlaid();
+    if (entering) {
+      void refreshAgentNodes({ maxAgeMs: 15_000 }).catch(() => {});
+      void loadAgentThreads().catch(() => {});
+    }
+    await bots.open(route);
+    return;
+  }
+  bots?.leave();
   if (view === "agent") {
     show("agentView");
     await restoreClientSnapshots();
@@ -1528,7 +1557,7 @@ function acceptThreadReadState(threadId, state) {
 }
 
 function visibleReadPosition() {
-  if (document.hidden || !document.hasFocus() || document.body.dataset.view !== "agentView" ||
+  if (bots?.active || document.hidden || !document.hasFocus() || document.body.dataset.view !== "agentView" ||
       (!agentSidebarDocked && agentThreadDrawerOpen) ||
       agent.transcriptGap || agent.transcriptLoadingOlder || agent.transcriptThreadId !== agent.threadId) return null;
   const generation = agent.transcriptGeneration, itemCount = agent.transcriptActivityCount;
@@ -1718,6 +1747,7 @@ async function api(path, options = {}, retryCsrf = true) {
     const error = new Error(body.error ?? `HTTP ${response.status}`);
     error.status = response.status;
     error.code = body.code;
+    error.current = body.current;
     throw error;
   }
   return body;
@@ -1735,7 +1765,8 @@ function clear(value) {
   return value;
 }
 
-function show(view) {
+function show(view, botPage = false) {
+  if (!botPage) bots?.leave();
   if (view !== "workspaceView" && document.body.dataset.view === "workspaceView") clearPreview();
   if (view !== "agentView") clearTimeout(claudePollTimer);
   closeSidebarPopovers();
@@ -1745,6 +1776,7 @@ function show(view) {
   }
   const authenticated = ["dashboardView", "workspaceView", "agentView", "runtimeView"].includes(view);
   completionNotifications?.setAuthenticated(authenticated);
+  bots?.setVisible(view === "agentView", authenticated, botPage);
   if (!authenticated) accountSidebar.clear();
   $("#logoutButton").classList.toggle("hidden", !authenticated);
   $("#globalNav").classList.toggle("hidden", !authenticated);
@@ -1759,7 +1791,7 @@ function show(view) {
   document.title = view === "agentView" ? `${$("#conversationTitle").textContent} · Mira` : "Mira";
   if (view === "agentView") {
     setAgentThreadDrawer(agentThreadDrawerOpen, { focus: false });
-    if (agent.threadId && isNativeEngine(engineOf(agent.threadId))) void loadClaudeTranscript(agent.threadId, { poll: true }).catch(() => {});
+    if (!botPage && agent.threadId && isNativeEngine(engineOf(agent.threadId))) void loadClaudeTranscript(agent.threadId, { poll: true }).catch(() => {});
   }
   else if (!agentSidebarDocked) setAgentThreadDrawer(false);
   syncAccountSidebar();
@@ -3312,7 +3344,7 @@ function setConversationNotice(message = "", kind = "") {
 
 function setConversationTitle(title) {
   $("#conversationTitle").textContent = title;
-  if (document.body.dataset.view === "agentView") document.title = `${title} · Mira`;
+  if (!bots?.active && document.body.dataset.view === "agentView") document.title = `${title} · Mira`;
 }
 
 function setConversationMeta(cwd, model) {
@@ -8209,7 +8241,7 @@ function newConversationContext() {
 }
 
 function syncNewConversationSuggestions(typed = false) {
-  const visible = document.body.dataset.view === "agentView" && !agent.threadId && !agent.sendPromise && Boolean(agent.draftProject);
+  const visible = !bots?.active && document.body.dataset.view === "agentView" && !agent.threadId && !agent.sendPromise && Boolean(agent.draftProject);
   // The editor is blank while its draft is read; wait for the real text.
   if (visible && composerDraftLoading) return;
   newConversationSuggestions.sync({ visible, text: visible ? $("#conversationInput").value : "", typed });
@@ -8253,7 +8285,7 @@ async function continueFromSuggestion(hit) {
 function openNewConversation() {
   if (agent.sendPromise || agent.forkPromise || agent.threadActionPromise) return;
   closeSidebarPopovers();
-  if (agent.threadId || !agent.draftProject) newAgentThread();
+  if (bots?.active || agent.threadId || !agent.draftProject) newAgentThread();
   closeAgentThreadDrawerIfOverlaid();
   focusComposer();
 }
@@ -8285,6 +8317,7 @@ document.addEventListener("keydown", event => {
   const primary = event[primaryModifier] && !event.altKey && event.ctrlKey !== event.metaKey;
   if (primary && event.code === "KeyK") { event.preventDefault(); focusConversationSearch(); }
   else if ((alt || primary) && event.code === "KeyN") { event.preventDefault(); openNewConversation(); }
+  else if (bots?.active) return;
   else if (alt && /^Digit[1-3]$/.test(event.code) && newConversationSuggestions.pickIndex(Number(event.code.slice(5)) - 1)) event.preventDefault();
   else if (alt && /^Digit[1-8]$/.test(event.code) && !newConversationSuggestions.visible && conversationBatches.pickSiblingIndex(Number(event.code.slice(5)) - 1)) event.preventDefault();
 });
@@ -9830,11 +9863,30 @@ for (const button of document.querySelectorAll("[data-copy-install]")) {
   });
 }
 
+bots = installBots({
+  api, toast,
+  nodes: () => refreshAgentNodes({ maxAgeMs: 15_000 }),
+  threads: () => agent.threads,
+  file: (nodeId, path) => openNodeFile(path, null, { nodeId }),
+  thread: id => { closeAgentThreadDrawerIfOverlaid(); return resumeAgentThread(id).catch(error => toast(error.message)); },
+  navigate: (route, replace) => {
+    if (agent.sendPromise || agent.forkPromise || agent.threadActionPromise) { toast("请等待当前操作完成"); return; }
+    writeBrowserRoute(route.view, null, { route, replace });
+    void restoreBrowserRoute().catch(error => toast(error.message));
+  },
+});
+
 function openNotificationConversation(target) {
   if (agent.sendPromise || agent.forkPromise || agent.threadActionPromise || composerDraftLoading || document.querySelector("dialog[open]")) return false;
   // Capture text and attachments before the existing SPA route changes editors.
   // Failed IndexedDB writes stay in ComposerDrafts.pending in this same window.
   saveComposerDraft();
+  if (!target.startsWith("/?")) {
+    const url = new URL(target, location.origin);
+    if (url.origin !== location.origin) return false;
+    if (url.pathname !== "/") { location.assign(url.href); return true; }
+    if (url.href === location.href) return true;
+  }
   window.history.pushState(null, "", target);
   rememberAppRoute();
   agent.selectionEpoch++;

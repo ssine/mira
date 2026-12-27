@@ -299,6 +299,24 @@ test("Android warm notification navigation acknowledges busy editors without dis
   assert.equal(targets.length, 1);
 });
 
+test("Android opens same-origin decision links and PWA launch remembers only Bot route fields", async () => {
+  const page = androidFixture(), targets = [];
+  const origin = "https://mira.example.test", link = origin + "/?view=inbox&decision=" + thread;
+  Object.assign(page.context, { URL, URLSearchParams, location: { origin },
+    open: target => { targets.push(target); return targets.length === 1; } });
+  const appRoute = vm.runInContext("installAndroidNavigation(open); appRoute", page.context);
+  await new Promise(setImmediate);
+  for (const detail of ["https://elsewhere.test", "https://user@mira.example.test/", link, link]) {
+    page.events["mira:native-link"]({ detail });
+  }
+  assert.deepEqual(targets, [link, link]);
+  assert.deepEqual(page.nativeCalls.filter(c => c.method === "navigation").map(c => [c.link, c.accepted]),
+    [[link, true], [link, false]]);
+  assert.equal(appRoute(new URL(link + "&draft=private")), "/?view=inbox&decision=" + thread);
+  assert.equal(appRoute(new URL(origin + "/?view=bot&bot=office&tab=config&item=" + thread + "&bucket=/path")),
+    "/?view=bot&bot=office&item=" + thread + "&tab=config");
+});
+
 test("Android shell negotiates insets, follows theme changes and opens settings without navigating", async () => {
   const page = androidFixture(), classes = new Set(), style = new Map(), actions = [];
   let themeChanged, settingsClick;

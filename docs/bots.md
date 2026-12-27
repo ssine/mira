@@ -2,6 +2,23 @@
 
 一个 Bot 保存一套可复用的执行目标、工作目录和持续指令。普通对话仍可直接创建。Bot 的业务知识保留在工作目录，Server 保存文件索引和配置快照。创建 Bot 不会启动模型、读取记忆文件或运行定时任务。
 
+## Web 和 Android 控制台
+
+在对话侧栏打开「待我处理」或展开 Bots。角标只统计当前待拍板的事项，未读和建议关注单独处理。控制台在前台每 15 秒更新角标，回到前台时刷新当前页面。普通对话仍可用「＋ 新对话」直接创建。
+
+| 链接 | 用途 |
+| --- | --- |
+| `/?view=inbox` | 默认显示待我拍板，可按 Bot 或普通对话筛选。另有建议关注、进行与等待、稍后提醒和已结束四组 |
+| `/?view=inbox&decision=<UUID>` | 打开指定卡片，已回答的卡显示答案和处理进度 |
+| `/?view=bot&bot=<slug 或 UUID>` | 查看事项、对话、自动化入口、记忆与配置 |
+| `/?view=bot&bot=<slug 或 UUID>&item=<UUID>` | 打开事项详情，可开始推进、结案或重新打开 |
+
+宽屏同时展示列表和详情，默认打开第一项。窄屏点进卡片后才标记已读。查看详情只推进实际看到的版本。拍板时可更改预选项、编辑允许修改的草稿、补充意见或进入关联对话。未提交的编辑仅保留在当前页面内存中。稍后 24 小时会保留问题，忽略会取消事项并撤回卡片。
+
+控制台的 `record` 提交会将事项标为完成。`reply` 提交后可查看投递状态。目标不可用、投递失败或取消时，选择接收会话或新建所属 Bot 的专项对话补发。并发回答冲突时重新显示服务端最新决定。窄屏有下一张待拍板卡时自动切换，需要补发时保留当前卡。
+
+在 Bot 主页进入已有主对话，或发送首条消息创建主对话或专项对话。「对话」默认隐藏静默会话。可在「记忆与配置」预览文件、管理挂载视图，在「编辑配置」选择执行节点、引擎、账号、模板及团队预设。归档后可从收件箱筛选该 Bot 再打开主页。自动化规则和运行记录将在后续阶段接入。
+
 ## CLI
 
 示例省略运行时提供的 Mira CLI 绝对路径。先用 `mira agent list --json` 选择可用的 Agent，工作目录必须位于目标 Node。可用 `mira template list` 和 `mira agent presets` 查看模板和团队。
@@ -35,6 +52,8 @@ mira bot view remove office "$view_id" --expected-revision "$revision"
 ```
 
 文件视图仅保存 Node ID 和绝对路径，打开时通过现有文件预览申请临时授权。站点保存 Port Site UUID 与可选路径。站点和外部 HTTP(S) 链接由客户端在新窗口打开，沿用各自的访客认证。不要把临时授权链接或密钥存进配置。视图的显示顺序由数组顺序决定。
+
+CLI 调整顺序时，用 `mira bot view replace office --expected-revision "$revision" --file views.json` 提交完整的 `{"views":[...]}`，保留各视图的 ID。
 
 ## 事项和拍板
 
@@ -161,3 +180,5 @@ Server 重启时仅通过引擎的精确创建回执补齐绑定。缺少回合�
 ## 验证
 
 常规检查运行 `go -C node test ./...`。用隔离的临时 PostgreSQL 实例设置 `MIRA_HISTORY_UPLOAD_TEST_DATABASE_URL` 后，运行 `go -C node test -race ./internal ./internal/miraserver -run '^Test(Bot|NodeAlert|NativeNotification|Collaboration|ConversationWake)' -count=1`。测试会创建和删除独立数据库，使用模拟 Node 接收投递。
+
+前端运行 `node --test tests/bots_ui_test.mjs tests/pwa_notifications_test.mjs` 和 `python3 tests/android_notification_regression.py`。将 `MIRA_SERVER_URL` 指向临时 Server，再运行 `node tests/bots_browser.mjs`。浏览器测试使用真实管理员登录和模拟的 Bot 数据，覆盖普通会话切换、补发、冲突和窄屏连续拍板。

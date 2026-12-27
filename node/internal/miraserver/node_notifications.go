@@ -210,7 +210,11 @@ func (server *Server) processNodeNotificationWith(ctx context.Context, sender no
 		}
 		// Omit threadId so older Android clients cannot post a dismissal
 		// as a completion. Cancel by delivery ID, never by conversation.
-		result, err := sender.DeliverNotification(ctx, nodeID, map[string]any{"kind": "dismiss", "deliveryId": id})
+		params := map[string]any{"kind": "dismiss", "deliveryId": id}
+		if kind == "alert" {
+			params["targetKind"] = "alert"
+		}
+		result, err := sender.DeliverNotification(ctx, nodeID, params)
 		ack, _ := result.(map[string]any)
 		if err != nil || ack["accepted"] != true {
 			return nil

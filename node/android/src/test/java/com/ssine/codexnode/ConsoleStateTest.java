@@ -8,8 +8,10 @@ import android.app.AlertDialog;
 import android.app.Application;
 import android.content.ComponentName;
 import android.content.Context;
+import android.content.Intent;
 import android.content.pm.PackageManager;
 import android.os.Bundle;
+import android.webkit.WebView;
 
 import org.json.JSONObject;
 import org.junit.Before;
@@ -161,6 +163,29 @@ public class ConsoleStateTest {
         assertEquals("", ConsoleSetup.normalize(SERVER + "/some-path"));
         assertEquals("", ConsoleSetup.normalize(SERVER + "?x=1"));
         assertEquals("", ConsoleSetup.normalize("javascript:alert(1)"));
+    }
+
+    @Test public void decisionLinksOpenInTheColdAndWarmConsole() {
+        configure();
+        String decision = SERVER + "/?view=inbox&decision=" + ID;
+        Intent launch = new Intent(app, ConsoleActivity.class)
+                .putExtra("serverUrl", SERVER).putExtra("consoleLink", decision);
+        try (var owner = Robolectric.buildActivity(ConsoleActivity.class, launch).setup()) {
+            ConsoleActivity console = owner.get();
+            WebView web = ReflectionHelpers.getField(console, "web");
+            assertEquals(decision, shadowOf(web).getLastLoadedUrl());
+            ReflectionHelpers.setField(console, "ready", true);
+            String next = SERVER + "/?view=bot&bot=office";
+            console.onNewIntent(new Intent().putExtra("serverUrl", SERVER).putExtra("consoleLink", next));
+            String script = shadowOf(web).getLastEvaluatedJavascript();
+            assertTrue(script.contains("mira:native-link"));
+            assertTrue(script.contains(JSONObject.quote(next)));
+            assertEquals(decision, shadowOf(web).getLastLoadedUrl());
+            web.evaluateJavascript("/* editor */", null);
+            console.onNewIntent(new Intent().putExtra("serverUrl", SERVER)
+                    .putExtra("consoleLink", "https://mira.example.invalid/"));
+            assertEquals("/* editor */", shadowOf(web).getLastEvaluatedJavascript());
+        }
     }
 
     @Test public void privateProviderBelongsToNodeProcess() throws Exception {

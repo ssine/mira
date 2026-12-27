@@ -64,6 +64,16 @@ export function installAndroidShell() {
 
 export function installAndroidNavigation(openNotification) {
   if (!nativeAndroid()) return;
+  window.addEventListener("mira:native-link", ({ detail: link }) => {
+    if (typeof link !== "string") return;
+    let accepted = false;
+    try {
+      const url = new URL(link);
+      if (url.origin !== location.origin || url.username || url.password) return;
+      accepted = openNotification?.(url.href) === true;
+    } catch { /* retain the active editor */ }
+    void androidRequest("navigation", { link, accepted }).catch(() => {});
+  });
   window.addEventListener("mira:native-notification", (event) => {
     const threadId = event.detail;
     if (typeof threadId !== "string" || !/^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(threadId)) return;
