@@ -5,6 +5,8 @@ Mira 把 Windows、WSL、Linux、NAS 和 Android 组织成一个由用户批准�
 `home_nodes` dynamicTools 或 `mira` CLI 操作其他在线设备。PostgreSQL 保存全部 thread 元数据、
 顺序和热历史。可选的对象存储保存按哈希校验的[冷历史](docs/cold-history.md)和[媒体对象](docs/media-storage.md)。
 
+1.0.199 降低 Android 应用打开长对话和切到后台时的内存开销。先显示最近一页，上翻或在对话导航中加载更早消息。电脑端保持原有体验。升级 Server 后重新打开控制台即可生效，无需更新 APK。
+
 1.0.198 修复 Codex 流式回复在重连或后台读取历史时出现残段、错位，以及最后一批文字较长时页面未跟到底部的问题。升级 Server 后重新打开控制台即可生效。
 
 1.0.197 修复多引擎项目展开大量隐藏对话时，Codex 先翻完后续分页误关分页模式、导致侧栏被最后一页覆盖清空并跳过协作父对话补齐的问题。升级 Server 后刷新网页即可生效，无需修改历史记录、迁移数据库或升级执行节点。
@@ -362,13 +364,13 @@ Supervisor 和 Web 已合并进同一个原生 Mira 镜像，运行时不需要 
 Linux（也适用于 WSL，支持 amd64/arm64）：
 
 ```sh
-curl -fsSL https://raw.githubusercontent.com/ssine/mira/main/scripts/install.sh | sh -s -- --role node --server https://mira.example.com --version 1.0.198
+curl -fsSL https://raw.githubusercontent.com/ssine/mira/main/scripts/install.sh | sh -s -- --role node --server https://mira.example.com --version 1.0.199
 ```
 
 Windows x64（在管理员 PowerShell 中运行）：
 
 ```powershell
-powershell.exe -NoProfile -ExecutionPolicy Bypass -Command "& ([scriptblock]::Create((irm 'https://raw.githubusercontent.com/ssine/mira/main/scripts/install.ps1'))) -Role node -Server 'https://mira.example.com' -Version '1.0.198'"
+powershell.exe -NoProfile -ExecutionPolicy Bypass -Command "& ([scriptblock]::Create((irm 'https://raw.githubusercontent.com/ssine/mira/main/scripts/install.ps1'))) -Role node -Server 'https://mira.example.com' -Version '1.0.199'"
 ```
 
 命令会下载并校验指定 Release、安装并启动 Node，然后向 Server 提交注册申请。显式版本可以避免查询
