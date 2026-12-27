@@ -22,6 +22,11 @@ func TestBotCLI(t *testing.T) {
 	if help, ok := cliHelpText([]string{"bot", "chat"}); !ok || !strings.Contains(help, "--new-home") {
 		t.Fatal(help)
 	}
+	for topic, hint := range map[string]string{"agent presets": "mira agent presets", "template list": "mira template list", "bot view": "view open", "bot auto": "--skip-precheck"} {
+		if help, ok := cliHelpText(strings.Fields(topic)); !ok || !strings.Contains(help, hint) {
+			t.Fatalf("missing %s in %s help", hint, topic)
+		}
+	}
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Header.Get("X-Mira-Client-Type") != "cli" {
 			t.Error("missing CLI marker")
@@ -250,7 +255,7 @@ func TestBotWorkCLI(t *testing.T) {
 		t.Fatal(v)
 	}
 	for _, bad := range []string{
-		"item", "item get bad", "item list --limit 101", "item work " + item + " --message text --stdin", "item update " + item + " --expected-revision -1",
+		"item", "item get bad", "item cancel " + item + " --reason x --result y", "item list --limit 101", "item work " + item + " --message text --stdin", "item update " + item + " --expected-revision -1",
 		"ask --option a:x --option a:y", "ask --multi", "ask --option a:x* --option b:y*", "ask --ref javascript:alert", "ask --record --reply-conversation " + source,
 		"ask --draft x --draft-stdin", "ask --draft-stdin --stdin", "ask --source-conversation " + item, "ask --stdin", "ask --request-id bad",
 		"decision dispatch " + decision + " --new-side --reply-conversation " + source, "decision answer " + decision + " --close open", "inbox read", "inbox list --state working",
@@ -283,5 +288,51 @@ func TestBotCLIConflictIncludesCurrentDecision(t *testing.T) {
 	}
 	if err := json.Unmarshal([]byte(out.String()), &envelope); err != nil || envelope.Error.Current.Status != "answered" {
 		t.Fatal(out.String(), err)
+	}
+}
+
+func TestBotViewOpen(t *testing.T) {
+	const id = "aa678901-abcd-4000-9000-0123456789ab"
+	for _, tc := range []struct{ kind, path, addr, flags, want string }{
+		{"file", "/work/a + b?#.html", "", "--website", "/files.html?nodeId=" + id + "&path=%2Fwork%2Fa+%2B+b%3F%23.html&view=site"},
+		{"site", "/reports/?team=a#today", "", "", "https://p-report.example.test/reports/?team=a#today"},
+		{"url", "", "https://example.test/docs", "", "https://example.test/docs"},
+		{"site", "//other.example.test", "", "", ""},
+		{"site", "/\\other.example.test", "", "", ""},
+		{"url", "", "https://example.test", "--website", ""},
+		{"url", "", "javascript:alert(1)", "", ""},
+	} {
+		t.Run(tc.kind+tc.path+tc.flags, func(t *testing.T) {
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.Method != "GET" {
+					t.Error("unexpected write")
+				}
+				switch r.URL.Path {
+				case "/v1/bots/office/views":
+					v := map[string]string{"id": id, "name": "test", "kind": tc.kind, "path": tc.path, "url": tc.addr, "nodeId": id, "siteId": id}
+					json.NewEncoder(w).Encode(map[string]any{"data": []any{v}})
+				case "/v1/sites/" + id:
+					fmt.Fprint(w, `{"url":"https://p-report.example.test"}`)
+				default:
+					t.Errorf("unexpected endpoint %s", r.URL.Path)
+				}
+			}))
+			defer server.Close()
+			c := &cliClient{identity: &persistedNodeState{ServerURL: server.URL}, http: server.Client()}
+			got, err := c.runBot(t.Context(), strings.Fields("view open office "+id+" "+tc.flags), strings.NewReader(""))
+			if tc.want == "" {
+				if err == nil {
+					t.Error("accepted invalid view")
+				}
+				return
+			}
+			want := tc.want
+			if tc.kind == "file" {
+				want = server.URL + want
+			}
+			if err != nil || got.(map[string]any)["url"] != want {
+				t.Fatalf("got %v, %v want %s", got, err, want)
+			}
+		})
 	}
 }

@@ -7007,7 +7007,7 @@ async function openConversationDetails(threadId) {
 
 function installThreadListMenu() {
   const list = $("#agentThreadList");
-  let press = null, clickThreadId = null;
+  let press = null, clickThreadId = null, pendingMenu = null;
   const rowAt = target => {
     const row = target.closest?.("[data-thread-row]");
     return row && list.contains(row) ? row : null;
@@ -7016,6 +7016,7 @@ function installThreadListMenu() {
   // Track the actual contact instead of relying on browser-specific touch
   // context menus. Movement and native scrolling keep their existing gestures.
   document.addEventListener("pointerdown", event => {
+    pendingMenu = null;
     cancelPress();
     if (event.isPrimary) clickThreadId = null;
     if (!event.isPrimary || event.button !== 0 || !["touch", "pen"].includes(event.pointerType) ||
@@ -7041,7 +7042,7 @@ function installThreadListMenu() {
   }
   list.addEventListener("scroll", cancelPress, { capture: true, passive: true });
   window.addEventListener("resize", cancelPress);
-  window.addEventListener("blur", cancelPress);
+  window.addEventListener("blur", () => { pendingMenu = null; cancelPress(); });
   document.addEventListener("visibilitychange", cancelPress);
   list.addEventListener("click", event => {
     // A long press must not also navigate when the finger is eventually lifted.
@@ -7050,6 +7051,14 @@ function installThreadListMenu() {
       event.preventDefault(); event.stopImmediatePropagation(); clickThreadId = null;
     }
   }, { capture: true });
+  // Firefox on Linux can fire contextmenu on button down. Opening an auto
+  // popover then lets the same pointer release immediately dismiss it.
+  document.addEventListener("mouseup", event => {
+    if (event.button !== 2 || !pendingMenu) return;
+    const { row, point } = pendingMenu;
+    pendingMenu = null;
+    if (rowAt(event.target) === row) openThreadMenu(row.dataset.threadRow, row, point);
+  });
   list.addEventListener("contextmenu", event => {
     const row = rowAt(event.target);
     if (!row) return;
@@ -7059,7 +7068,9 @@ function installThreadListMenu() {
     // Some browsers also emit contextmenu after our long-press timer fires.
     if (row.dataset.threadRow === clickThreadId && $("#threadOptionsMenu").matches(":popover-open") && agent.menuThreadId === row.dataset.threadRow) return;
     resetAgentDrawerDrag();
-    openThreadMenu(row.dataset.threadRow, row, { x: event.clientX, y: event.clientY });
+    const point = { x: event.clientX, y: event.clientY };
+    if (event.pointerType === "mouse" && (event.buttons & 2)) pendingMenu = { row, point };
+    else openThreadMenu(row.dataset.threadRow, row, point);
   });
   list.addEventListener("keydown", event => {
     if (event.key !== "ContextMenu" && !(event.shiftKey && event.key === "F10")) return;

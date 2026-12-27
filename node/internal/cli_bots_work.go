@@ -19,10 +19,11 @@ Items and decisions:
   mira bot item list [--bot <id|slug|unbound>] [--state open|needs_you|suggested|planned|working|waiting|snoozed|closed|all]
   mira bot item get <item-id>
   mira bot item upsert [--bot <id|slug>] [--key KEY] [--title TEXT] [--suppress-days N] [--reopen]
-  mira bot item update <item-id> [--state STATE] [--summary TEXT] [--done-means TEXT] [--waiting-reason TEXT]
+  mira bot item update <item-id> [--title TEXT] [--state STATE] [--summary TEXT] [--done-means TEXT] [--waiting-reason TEXT]
       [--priority N] [--tag TEXT] [--ref URL] [--owner-conversation UUID] [--snooze-until RFC3339] [--result TEXT]
   mira bot item work <item-id> [--message TEXT|--stdin]
-  mira bot item done|cancel|reopen <item-id> [--result TEXT]
+  mira bot item done|reopen <item-id> [--result TEXT]
+  mira bot item cancel <item-id> [--result TEXT|--reason TEXT]
   mira bot ask [item-id] [--bot <id|slug>] [--title TEXT] [--question TEXT] [--context TEXT] [--recommendation TEXT]
       [--key KEY] [--option 'id:label*']... [--multi] [--draft TEXT|--draft-stdin] [--draft-label TEXT]
       [--editable=false] [--allow-comment=false] [--badge TEXT] [--ref URL] [--submit-label TEXT]
@@ -40,7 +41,9 @@ List pages use --cursor and --limit. Repeat --option, --badge, --tag or --ref.
 An asterisk marks a recommended option. Item upsert accepts update fields.
 Mutations support --request-id and --expected-revision. Use --file or --stdin for
 a JSON object (item work --stdin reads plain text). --draft-stdin reads exact text.
-Ask/upsert default to the current managed source, or use --source-conversation UUID.`
+Ask/upsert use the managed source automatically. Outside a managed session use
+--source-conversation UUID. Both support --source-run UUID.
+For the Web ongoing tab, list both --bucket active and --bucket waiting.`
 
 func (c *cliClient) runBotWork(ctx context.Context, args []string, stdin io.Reader) (any, error) {
 	group, args := args[0], args[1:]
@@ -191,6 +194,9 @@ func (c *cliClient) runBotWork(ctx context.Context, args []string, stdin io.Read
 			provided[v.Name] = g.Get()
 		}
 	})
+	if provided["reason"] != nil && provided["result"] != nil {
+		return nil, errors.New("choose --reason or --result")
+	}
 	if draftStdin && provided["draft"] != nil || op == "item work" && *read && provided["message"] != nil {
 		return nil, errors.New("choose only one text input")
 	}

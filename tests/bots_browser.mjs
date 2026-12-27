@@ -24,7 +24,26 @@ try {
     return { id: itemId, botId: bot.id, bot, title: card.title, state: "planned", revision: 4, unread: true,
       bucket: "needs_you", openDecision: card, decisionHistory: [card], updatedAt: new Date(Date.now() - index * 1000).toISOString() };
   });
-  const writes = [], errors = [];
+  const writes = [], errors = [], previews = [];
+  const site = { siteId: id(8), name: "report", url: "https://p-report.preview.example.test/" };
+  const reportPath = "/work/report.html";
+  const preview = "https://report.preview.example.test/";
+  // Stay entirely inside this fixture, including new windows on other origins.
+  await context.route(/^https:\/\/(?:example|(?:p-)?report\.preview\.example)\.test\//, route => route.fulfill({ contentType: "text/html", body: "<h1>fixture</h1>" }));
+  await context.route("**/v1/sites?*", route => route.fulfill({ json: { data: [site] } }));
+  await context.route("**/v1/sites/" + site.siteId, route => route.fulfill({ json: site }));
+  await context.route("**/v1/nodes/" + nodes[0].nodeId, route => route.fulfill({ json: nodes[0] }));
+  await context.route("**/v1/files/meta?*", route => {
+    const q = new URL(route.request().url()).searchParams;
+    if (q.get("nodeId") !== nodes[0].nodeId || q.get("path") !== reportPath) errors.push("wrong file identity");
+    return route.fulfill({ json: { path: reportPath, type: "file", size: 6 } });
+  });
+  await context.route("**/v1/files/content?*", route => route.fulfill({ contentType: "text/plain", body: "report" }));
+  await context.route("**/v1/file-previews", route => {
+    if (!route.request().headers()["x-mira-csrf"]) errors.push("missing preview CSRF");
+    previews.push(route.request().postDataJSON());
+    return route.fulfill({ status: 201, json: { id: id(9), url: preview + "start#fixture" } });
+  });
   let rule = null;
   const runs = [];
   await context.route("**/v1/nodes", route => route.fulfill({ json: { data: nodes } }));
@@ -43,6 +62,16 @@ try {
       if (!req.headers()["x-mira-csrf"] || !body.requestId) errors.push("missing CSRF or request ID");
     }
     if (path === "/v1/bots") return send({ data: [bot, archived] });
+    if (path === "/v1/bots/" + bot.id + "/views") {
+      const { expectedRevision, requestId, ...view } = body;
+      assert.equal(expectedRevision, bot.revision);
+      if (req.method() === "POST") bot.views.push({ ...view, id: id(50 + bot.views.length) });
+      else if (req.method() === "PUT") bot.views = view.views;
+      else if (req.method() === "DELETE") bot.views = bot.views.filter(v => v.id !== view.id);
+      else return send({}, 405);
+      bot.revision++;
+      return send(bot);
+    }
     if (path === "/v1/inbox/summary") return send({ global: { needsYou: 4, unreadItems: 12, suggested: 9 }, byBot: [{ botId: bot.id, needsYou: 3 }] });
     if (path === "/v1/inbox") return send({ data: items.filter(i => i.bucket === q.get("bucket") && q.get("bot") !== "unbound") });
     if (path === "/v1/inbox/read") return send({ ok: true });
@@ -163,6 +192,46 @@ try {
   assert.match(await find(".bot-form [name=agent] option:checked").innerText(), /Shared/);
   await click("取消");
   assert.equal(await find(".bot-view-row a").getAttribute("href"), "https://example.test/");
+  const rows = find(".bot-view-row");
+  const mount = async (kind, name, path) => {
+    await click("＋ 挂载视图");
+    await find(".bot-form [name=name]").fill(name);
+    await find(".bot-form [name=kind]").selectOption(kind);
+    if (kind === "site") await find(".bot-form [name=siteId]").selectOption(site.siteId);
+    await find(".bot-form [name=path]").fill(path);
+    await click("挂载");
+    await rows.filter({ hasText: name }).waitFor();
+  };
+  await mount("site", "仪表盘", "/dash/?team=a#today");
+  await mount("file", "报告", reportPath);
+  const openWindow = async (link, expected) => {
+    assert.equal(await link.getAttribute("target"), "_blank");
+    assert.match(await link.getAttribute("rel"), /noopener/);
+    const [tab] = await Promise.all([context.waitForEvent("page", { timeout: 10000 }), link.click()]);
+    try {
+      await tab.waitForURL(expected, { timeout: 10000 });
+      await tab.getByRole("heading", { name: "fixture" }).waitFor({ timeout: 10000 });
+      assert.equal(await tab.evaluate(() => window.opener === null), true);
+    } finally { await tab.close(); }
+  };
+  await openWindow(rows.nth(0).locator("a"), "https://example.test/");
+  await openWindow(rows.nth(1).locator("a"), site.url + "dash/?team=a#today");
+  await rows.nth(2).getByRole("button", { name: "报告" }).click();
+  await find("#nodeFileReader").filter({ hasText: "report" }).waitFor();
+  assert.equal(previews.length, 0);
+  await openWindow(find('#nodeFileActions [data-file-action="site"]'), preview + "start#fixture");
+  assert.equal(previews.length, 1);
+  assert.equal(previews[0].nodeId, bot.defaultAgent.nodeId);
+  assert.equal(previews[0].root, "/work");
+  assert.equal(previews[0].entry, "report.html");
+  await find("#nodeFileClose").click();
+  await rows.nth(2).getByRole("button", { name: "上移" }).click();
+  await rows.nth(1).filter({ hasText: "报告" }).waitFor();
+  assert.deepEqual(bot.views.map(v => v.kind), ["url", "file", "site"]);
+  page.once("dialog", dialog => dialog.accept());
+  await rows.nth(2).getByRole("button", { name: "移除" }).click();
+  await rows.nth(2).waitFor({ state: "detached" });
+  assert.deepEqual(bot.views.map(v => v.kind), ["url", "file"]);
   await click("自动化");
   await find(".bot-auto-stats").filter({ hasText: "$0.25" }).waitFor();
   await click("新建规则");
@@ -230,7 +299,7 @@ try {
   await find(".bot-result").filter({ hasText: "已记录" }).waitFor();
   assert.equal(await find(".bot-answer").count(), 0);
   assert.deepEqual(errors, []);
-  console.log("PASS: Bot navigation, unread vs. pending, drafts, dispatch, config, automations, quiet threads, mobile next and 409");
+  console.log("PASS: Bot navigation, unread vs. pending, drafts, dispatch, config, mounted views, automations, quiet threads, mobile next and 409");
 } finally {
   await browser.close();
 }

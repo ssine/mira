@@ -25,8 +25,10 @@ const botHelp = `Usage:
       [--cwd <absolute>] [--notify-on-complete] [--expected-revision N]
   mira bot conversations <id|slug> [--include-quiet] [--limit N] [--before request-UUID]
   mira bot view list <id|slug>
+  mira bot view open <id|slug> <view-UUID> [--website]
   mira bot view add <id|slug> --name <name> (--url <url> | --site <site-UUID> [--path /path] | --node <selector> --path <absolute>)
-  mira bot view remove <id|slug> <view-UUID>
+      [--id UUID] [--expected-revision N]
+  mira bot view remove <id|slug> <view-UUID> [--expected-revision N]
   mira bot view replace <id|slug> --expected-revision N (--file <file>|--stdin)
 
 Create/update accept --file <JSON file> or --stdin and flag overrides:
@@ -34,7 +36,10 @@ Create/update accept --file <JSON file> or --stdin and flag overrides:
   --agent (see mira agent list) or --engine --node --account
   --model --effort --fast[=false] --pinned[=false] --sort-order --status
   --context-file <path> (repeat to replace the index) or --clear-context-files
-Use an empty string to clear optional text. View replacement takes {"views":[...]}.
+Find template and preset IDs with mira template list and mira agent presets.
+Use an empty string to clear optional text. View replacement takes {"views":[...]}
+in display order. View open prints a URL without launching a browser. --website
+uses the signed-in console to request a temporary file preview.
 All mutations accept --request-id UUID. Retry with the same ID and parameters.
 Chat returns a queue receipt. Use mira conversation wait <requestId> for the result.
 Add --json for a machine-readable envelope.` + botWorkHelp + botAutoHelp
@@ -66,6 +71,9 @@ func (c *cliClient) runBot(ctx context.Context, args []string, stdin io.Reader) 
 	}
 	if strings.HasPrefix(action, "view ") {
 		route += "/views"
+	}
+	if action == "view open" {
+		return c.botViewOpen(ctx, route, args)
 	}
 	f := flag.NewFlagSet(action, flag.ContinueOnError)
 	f.SetOutput(io.Discard)
@@ -354,6 +362,73 @@ func (c *cliClient) runBot(ctx context.Context, args []string, stdin io.Reader) 
 		return nil, fmt.Errorf("%w (request %s)", err, operation)
 	}
 	return result, nil
+}
+
+// Return a navigable URL without launching anything on the execution Node.
+// Only an authenticated browser may mint a per-session preview grant.
+func (c *cliClient) botViewOpen(ctx context.Context, route string, args []string) (any, error) {
+	if len(args) < 1 || !conversationIDPattern.MatchString(args[0]) {
+		return nil, errors.New("provide a view UUID from bot view list")
+	}
+	f := flag.NewFlagSet("view open", flag.ContinueOnError)
+	f.SetOutput(io.Discard)
+	website := f.Bool("website", false, "open a file as a website")
+	if err := f.Parse(args[1:]); err != nil {
+		return nil, err
+	}
+	if f.NArg() != 0 {
+		return nil, errors.New("unexpected view arguments")
+	}
+	var list struct {
+		Data []struct{ ID, Name, Kind, NodeID, SiteID, Path, URL string }
+	}
+	if err := c.request(ctx, "GET", route, nil, &list); err != nil {
+		return nil, err
+	}
+	for _, v := range list.Data {
+		if !strings.EqualFold(v.ID, args[0]) {
+			continue
+		}
+		if *website && v.Kind != "file" {
+			return nil, errors.New("--website is only for file views")
+		}
+		target := v.URL
+		switch v.Kind {
+		case "file":
+			q := url.Values{"nodeId": {v.NodeID}, "path": {v.Path}}
+			if *website {
+				q.Set("view", "site")
+			}
+			target = strings.TrimRight(c.identity.ServerURL, "/") + "/files.html?" + q.Encode()
+		case "site":
+			var site struct{ URL string }
+			if err := c.request(ctx, "GET", "/v1/sites/"+url.PathEscape(v.SiteID), nil, &site); err != nil {
+				return nil, err
+			}
+			base, err := url.Parse(site.URL)
+			if err != nil || base.Host == "" {
+				return nil, errors.New("site has no configured preview origin")
+			}
+			path := v.Path
+			if path == "" {
+				path = "/"
+			}
+			link, err := base.Parse(path)
+			if err != nil || link.Scheme != base.Scheme || link.Host != base.Host || strings.ContainsAny(path, "\\\r\n\t") || !strings.HasPrefix(path, "/") || strings.HasPrefix(path, "//") {
+				return nil, errors.New("invalid port site path")
+			}
+			target = link.String()
+		case "url":
+		default:
+			return nil, errors.New("unsupported view kind")
+		}
+		link, err := url.Parse(target)
+		if err != nil || link.Hostname() == "" || link.User != nil || (link.Scheme != "https" && link.Scheme != "http") {
+			return nil, errors.New("invalid view URL")
+		}
+		return map[string]any{"id": v.ID, "kind": v.Kind, "name": v.Name, "url": link.String()}, nil
+	}
+	return nil, errors.New("Bot view not found")
 }
 
 func (c *cliClient) botNodeID(ctx context.Context, selector string) (string, error) {

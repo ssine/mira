@@ -35,7 +35,8 @@ Automation:
   mira bot stats <bot> [--days 7]
 
 New rules start paused. --stdin and --file read the literal UTF-8 prompt.
-Updating a precheck or Agent replaces that object. Mutations accept --request-id and --expected-revision.`
+Updating a precheck or Agent replaces that object. All writes accept --request-id.
+Use --expected-revision for an existing rule, including a run or rerun.`
 
 func (c *cliClient) runBotAuto(ctx context.Context, args []string, stdin io.Reader) (any, error) {
 	op, args := args[0], args[1:]

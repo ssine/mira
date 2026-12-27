@@ -82,6 +82,8 @@ try {
   await page.locator(".trace-card.assistant").filter({ hasText: `History ${threadA}` }).waitFor();
   await sidebarAction(page, "agentHome");
   await page.locator("#logoutButton").click();
+  // Navigating before logout finishes can abort the actual session revocation.
+  await page.locator("#loginView:not(.hidden)").waitFor();
   await page.goto(`${serverUrl}/?thread=${threadA}`);
   await page.locator("#loginView:not(.hidden)").waitFor();
   await page.locator("#password").fill(password);

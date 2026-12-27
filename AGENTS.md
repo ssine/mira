@@ -136,6 +136,7 @@ to load in full.
 | Device tools and transport | Shared Go code and build-tagged platform adapters live directly under `node/internal/` in one module. WSL uses the Linux build. Read the [tool protocol](protocol/agent-tools-v1.md) and [HTTPS fallback](protocol/https-transport-v1.md). Retry only identical frames in the same live session. |
 | SSH, SCP and SFTP | `node/openssh/` is the sole backend. These are CLI commands. Read the [SSH protocol](protocol/ssh-v1.md) for caller/host verification, same-identity execution, bounded binary streams, worker revocation and relay limits, and the [component README](node/openssh/README.md) for native builds and tests. |
 | Android | Java under `node/android/src/main/` owns Framework permissions, services and process lifecycle. Go owns the common protocol. Keep a single Gradle application and APK. Read the [Android README](node/android/README.md) and [WebView and notifications](docs/android-console.md). |
+| Bots | See [Bots, automations and the decision inbox](docs/bots.md) for the shared Web and CLI contract, scheduling, quiet runs and recovery. |
 | Web console | Edit `server/public/` and sync `node/internal/webassets/web/`. Read [Web console design](docs/web-console-design.md) for shell, submission, transcript and browser regression rules. It links the feature-specific guides. |
 | File previews and public port sites | Read [file references and previews](docs/file-preview-design.md) and the [port site protocol](protocol/port-sites-v1.md). Static previews use transient grants. Port sites route by Host to approved loopback ports, persist in PostgreSQL and leave visitor authentication to the upstream app. |
 
@@ -223,9 +224,9 @@ docker compose -f compose.homeserver.yaml config --quiet
 The 1.0 support contract covers one Supervisor state directory and a short
 replacement outage. Fleet upgrades and boot recovery from an unstartable
 Supervisor are outside that contract. The console serves one administrator.
-[Scheduled scripts](docs/scheduled-scripts.md) and
-[scheduled wakes for existing conversations](docs/conversation-wakes.md) exist.
-Creating new Agent tasks on a schedule,
-fenced writer leases, a multi-version Codex compatibility matrix, scheduled
+Mira supports [scheduled scripts](docs/scheduled-scripts.md),
+[scheduled wakes for existing conversations](docs/conversation-wakes.md) and
+[Bot automations for new or recurring Agent tasks](docs/bots.md).
+Fenced writer leases, a multi-version Codex compatibility matrix, scheduled
 credential rotation, hardware-backed keys, distributed login limits,
 backup/restore tooling, metrics and alerting remain open.

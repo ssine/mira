@@ -1117,8 +1117,9 @@ Commands:
   schedule       Manage scheduled scripts and execution history
   site           Register persistent public sites for Node loopback ports
   notify         Send a system alert to Android devices with notifications on
-  bot            Manage Bots, conversations, views, items, decisions and inbox
-  agent          List available agents
+  bot            Manage Bots, views, conversations, items, decisions, inbox, automations and costs
+  agent          List available agents or team presets
+  template       List prompt templates
   conversation   Search, read, create, send, wait, cancel or show current session
   app-server     Inspect, start, stop or connect to Codex App Server
   accounts       List this Node's Agent accounts (offline)
@@ -1165,11 +1166,14 @@ native notifications in the Mira app. Levels map to separate Android channels
 Delivery retries every 30 seconds for up to 12 hours; the command returns once
 the alert is queued. It fails with no_notification_device when no device has
 notifications enabled. Authenticates with this Node's credential.`,
-		"bot": botHelp,
+		"bot":       botHelp,
+		"template":  "Usage: mira template list [--json]\n\nList prompt templates for --template.",
+		"templates": "Usage: mira templates list [--json]",
 		"agent": `Usage:
   mira agent list [--json]
+  mira agent presets [--json]
 
-Lists selected agents for this collaboration, or available account targets.`,
+List selected or available account targets, or team presets for --preset.`,
 		"conversation": `Usage:
   mira conversation self [--json]
   mira conversation wake [--conversation UUID] [--after 4h | --at RFC3339] [--every 6h]
@@ -1529,7 +1533,7 @@ func printNodesHuman(writer io.Writer, value any, get bool) error {
 }
 
 func cliUsage() string {
-	return "usage: mira [--json] [--timeout 30s] <install|doctor|repair|uninstall|setup|start|stop|restart|status|version|update|identity|nodes|agent|bot|conversation|file|process|pty|screen|site|schedule|notify|app-server|codex|claude|agy|codex-runtime|ssh|scp|sftp> ..."
+	return "usage: mira [--json] [--timeout 30s] <install|doctor|repair|uninstall|setup|start|stop|restart|status|version|update|identity|nodes|agent|template|bot|conversation|file|process|pty|screen|site|schedule|notify|app-server|codex|claude|agy|codex-runtime|ssh|scp|sftp> ..."
 }
 
 func cliExitCode(err error) int {

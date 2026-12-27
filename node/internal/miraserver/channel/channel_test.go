@@ -233,6 +233,9 @@ func TestDeveloperCLIInstructionInjection(t *testing.T) {
 		"localPath",
 		"pty write supports --stdin",
 		"conversation read <uuid>",
+		"- bot: manage Bots",
+		"'/opt/mira/mira' bot --help",
+		"automations, items and the decision inbox",
 	} {
 		if !strings.Contains(merged, expected) {
 			t.Fatalf("CLI instructions missing %q: %s", expected, merged)
