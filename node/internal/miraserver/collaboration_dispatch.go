@@ -25,11 +25,35 @@ func (s *Server) bindCreation(ctx context.Context, r *collaborationReceipt, b co
 		return err
 	}
 	defer tx.Rollback(ctx)
+	bound := *r
+	if err = bindCreationTx(ctx, tx, &bound, b, target); err != nil {
+		return err
+	}
+	if err = tx.Commit(ctx); err != nil {
+		return err
+	}
+	*r = bound
+	return nil
+}
+
+// Recovery uses the same binding transaction after finding a committed native
+// session without a persisted creation edge.
+func bindCreationTx(ctx context.Context, tx pgx.Tx, r *collaborationReceipt, b collaborationPayload, target string) error {
+	var err error
 	var state string
 	if err = tx.QueryRow(ctx, "SELECT state FROM mira_collaboration_runs WHERE root_id=$1 FOR UPDATE", r.Root).Scan(&state); err != nil {
 		return err
 	}
 	newRoot := r.Root
+	if b.Bot != nil {
+		if err = bindBotConversation(ctx, tx, r.ID, target); err != nil {
+			return err
+		}
+		if _, err = tx.Exec(ctx, "INSERT INTO mira_collaboration_runs(root_id) VALUES($1) ON CONFLICT DO NOTHING", target); err != nil {
+			return err
+		}
+		newRoot = target
+	}
 	if b.Template != nil {
 		targets := b.Template.Targets
 		if targets == nil {
@@ -72,15 +96,15 @@ func (s *Server) bindCreation(ctx context.Context, r *collaborationReceipt, b co
 			newRoot = target
 		}
 	}
-	_, err = tx.Exec(ctx, `UPDATE mira_collaboration_requests SET target_id=$2,root_id=$5,updated_at=now(),
+	tag, err := tx.Exec(ctx, `UPDATE mira_collaboration_requests SET target_id=$2,root_id=$5,updated_at=now(),
  remaining=CASE WHEN source_id IS NOT NULL THEN $3::int-(SELECT count(*)::int FROM mira_collaboration_requests
  WHERE root_id=$4 AND kind='create' AND source_id IS NOT NULL AND (target_id IS NOT NULL OR status NOT IN ('failed','cancelled'))) END
  WHERE id=$1 AND status='dispatching'`, r.ID, target, collaborationLimit, r.Root, newRoot)
 	if err != nil {
 		return err
 	}
-	if err = tx.Commit(ctx); err != nil {
-		return err
+	if tag.RowsAffected() != 1 {
+		return errCollaborationCancelled
 	}
 	r.Target = target
 	r.Root = newRoot
@@ -221,6 +245,10 @@ func (s *Server) dispatchCollaboration(ctx context.Context, r *collaborationRece
 				}); e == nil && rendered != "" {
 					start["developerInstructions"] = rendered
 				}
+			}
+			if b.Bot != nil {
+				extra, _ := start["developerInstructions"].(string)
+				start["developerInstructions"] = strings.TrimSpace(b.Bot.prompt() + "\n\n" + extra)
 			}
 		} else {
 			var raw []byte

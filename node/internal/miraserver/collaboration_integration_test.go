@@ -179,7 +179,8 @@ func TestCollaborationRoundTrip(t *testing.T) {
 	if len(f.collabCLI("agents", nil, 200)["data"].([]any)) < 1 {
 		t.Fatal("missing agents")
 	}
-	f.collabCLI("templates", nil, 403)
+	f.collabCLI("templates", nil, 200)
+	f.collabCLI("templates", map[string]any{}, 403)
 	// Byte 100 is only the first byte of 一. PostgreSQL must get a valid
 	// title while the participant receives the entire original task.
 	title := strings.Repeat("中", 33)
@@ -304,18 +305,7 @@ func TestCollaborationSharedLimit(t *testing.T) {
 	}
 }
 
-func TestCollaborationCodex(t *testing.T) {
-	f := newClaudeFixture(t)
-	ctx := context.Background()
-	host, acct, runtime := uuidClaude(), uuidClaude(), uuidClaude()
-	h := &executionHistoryFixture{t: t, pool: f.server.pool, store: "personal", thread: uuidClaude(), binding: acct, runtime: runtime}
-	h.exec("INSERT INTO mira_claude_sessions(session_id,request_id,node_id,cwd) VALUES($1,$1,$2,'/work')", host, f.nodeID)
-	h.exec("INSERT INTO mira_codex_accounts(account_id,name) VALUES($1,'test')", acct)
-	h.exec("INSERT INTO mira_node_codex_accounts(node_account_id,node_id,account_id,reported) VALUES($1,$2,$1,jsonb_build_object('status','running','runtimeId',$3::text))", acct, f.nodeID, runtime)
-	h.exec(`UPDATE codex_nodes SET capabilities=capabilities||'{"appServer":true,"codexAccountsV1":true}' WHERE node_id=$1`, f.nodeID)
-	h.append("v2", map[string]any{"type": "session_meta", "payload": map[string]any{"id": h.thread, "cwd": "/work"}})
-	topicID := uuidClaude()
-	f.call("POST", collabPrefix+"configure", promptConfiguration{ThreadID: host, Name: "Auto", Prompt: collaborationPrompt, TopicID: topicID, Topic: &originalTask{Text: "  原始需求  \n"}, Targets: []agentPresetTarget{{Engine: "codex", NodeID: f.nodeID, NodeAccountID: acct}, {Engine: "claude", NodeID: f.nodeID}}})
+func (f *claudeFixture) mockCodexTurns(thread string, instructions chan<- string) <-chan string {
 	ws := f.collabSocket()
 	received := make(chan string, 2)
 	go func() {
@@ -340,7 +330,10 @@ func TestCollaborationCodex(t *testing.T) {
 			turn := uuidClaude()
 			switch rpc["method"] {
 			case "thread/start", "thread/resume":
-				result["thread"] = map[string]any{"id": h.thread}
+				if instructions != nil {
+					instructions <- fmt.Sprint(object(rpc["params"])["developerInstructions"])
+				}
+				result["thread"] = map[string]any{"id": thread}
 			case "turn/start":
 				result["turn"] = map[string]any{"id": turn, "status": "inProgress"}
 				body := fmt.Sprint(object(object(rpc["params"])["input"].([]any)[0])["text"])
@@ -356,11 +349,27 @@ func TestCollaborationCodex(t *testing.T) {
 					if method == "completed" {
 						status = finalStatus
 					}
-					reply(map[string]any{"method": "turn/" + method, "params": map[string]any{"threadId": h.thread, "turn": map[string]any{"id": turn, "status": status}}})
+					reply(map[string]any{"method": "turn/" + method, "params": map[string]any{"threadId": thread, "turn": map[string]any{"id": turn, "status": status}}})
 				}
 			}
 		}
 	}()
+	return received
+}
+
+func TestCollaborationCodex(t *testing.T) {
+	f := newClaudeFixture(t)
+	ctx := context.Background()
+	host, acct, runtime := uuidClaude(), uuidClaude(), uuidClaude()
+	h := &executionHistoryFixture{t: t, pool: f.server.pool, store: "personal", thread: uuidClaude(), binding: acct, runtime: runtime}
+	h.exec("INSERT INTO mira_claude_sessions(session_id,request_id,node_id,cwd) VALUES($1,$1,$2,'/work')", host, f.nodeID)
+	h.exec("INSERT INTO mira_codex_accounts(account_id,name) VALUES($1,'test')", acct)
+	h.exec("INSERT INTO mira_node_codex_accounts(node_account_id,node_id,account_id,reported) VALUES($1,$2,$1,jsonb_build_object('status','running','runtimeId',$3::text))", acct, f.nodeID, runtime)
+	h.exec(`UPDATE codex_nodes SET capabilities=capabilities||'{"appServer":true,"codexAccountsV1":true}' WHERE node_id=$1`, f.nodeID)
+	h.append("v2", map[string]any{"type": "session_meta", "payload": map[string]any{"id": h.thread, "cwd": "/work"}})
+	topicID := uuidClaude()
+	f.call("POST", collabPrefix+"configure", promptConfiguration{ThreadID: host, Name: "Auto", Prompt: collaborationPrompt, TopicID: topicID, Topic: &originalTask{Text: "  原始需求  \n"}, Targets: []agentPresetTarget{{Engine: "codex", NodeID: f.nodeID, NodeAccountID: acct}, {Engine: "claude", NodeID: f.nodeID}}})
+	received := f.mockCodexTurns(h.thread, nil)
 	stop := f.server.startCollaboration(ctx)
 	defer stop()
 	for _, op := range []string{"create", "send"} {
@@ -691,6 +700,10 @@ func TestCollaborationDynamicTargetsAndTemplateCreate(t *testing.T) {
 		t.Fatalf("node POST templates should be 403, got %d", st)
 	}
 
+	// Drive the real dispatch path against the fixture Node.
+	f.collabNode()
+	stop := f.server.startCollaboration(ctx)
+	defer stop()
 	// Create a conversation using template + dynamic team via node CLI.
 	got := f.collabCLI("create", collaborationInput{
 		RequestID: uuidClaude(),

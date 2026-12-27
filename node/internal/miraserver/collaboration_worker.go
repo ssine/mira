@@ -37,6 +37,9 @@ func (s *Server) recoverCollaboration(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
+	if err = recoverBotCreations(ctx, tx); err != nil {
+		return err
+	}
 	_, err = tx.Exec(ctx, `UPDATE mira_collaboration_requests q SET turn_id=id::text
  WHERE status='dispatching' AND turn_id IS NULL AND
  ((engine='claude' AND EXISTS(SELECT 1 FROM mira_claude_turns WHERE session_id=q.target_id AND turn_id=q.id))
@@ -209,7 +212,7 @@ func (s *Server) processCollaboration(ctx context.Context, id, status string, ca
 			return err
 		}
 	}
-	if v.Source == "" || v.Kind == "completion" {
+	if v.Kind == "completion" {
 		return nil
 	}
 	return s.notifyCollaboration(ctx, v)
@@ -256,7 +259,9 @@ func (s *Server) collaborationTerminal(ctx context.Context, v collaborationRecei
 
 func (s *Server) notifyCollaboration(ctx context.Context, v collaborationReceipt) error {
 	var notify bool
-	if err := s.pool.QueryRow(ctx, "SELECT notify FROM mira_collaboration_requests WHERE id=$1", v.ID).Scan(&notify); err != nil || !notify {
+	if err := s.pool.QueryRow(ctx, `SELECT q.notify,coalesce(q.source_id::text,c.notify_conversation_id::text,'')
+        FROM mira_collaboration_requests q LEFT JOIN mira_bot_conversations c ON c.request_id=q.id
+        WHERE q.id=$1`, v.ID).Scan(&notify, &v.Source); err != nil || !notify || v.Source == "" {
 		return err
 	}
 	ep, err := s.conversationEndpoint(ctx, v.Source)
@@ -281,8 +286,8 @@ func (s *Server) notifyCollaboration(ctx context.Context, v collaborationReceipt
 	_, err = s.pool.Exec(ctx, `WITH consumed AS (
  UPDATE mira_collaboration_requests SET notify=false WHERE id=$1 AND notify RETURNING *)
  INSERT INTO mira_collaboration_requests(id,root_id,source_id,target_id,engine,kind,digest,payload,origin_request)
- SELECT $2,c.root_id,c.target_id,c.source_id,$3,'completion',c.digest,$4,c.id FROM consumed c
+ SELECT $2,c.root_id,c.target_id,$5::uuid,$3,'completion',c.digest,$4,c.id FROM consumed c
  JOIN mira_collaboration_runs r ON r.root_id=c.root_id WHERE r.state<>'stopped'
- ON CONFLICT(origin_request) DO NOTHING`, v.ID, uuid.NewString(), ep.Engine, payload)
+ ON CONFLICT(origin_request) DO NOTHING`, v.ID, uuid.NewString(), ep.Engine, payload, v.Source)
 	return err
 }

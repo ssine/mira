@@ -60,6 +60,7 @@ type collaborationAgent struct {
 	Name string `json:"name,omitempty"`
 }
 type collaborationPayload struct {
+	Bot         *botSnapshot               `json:"bot,omitempty"`
 	Attachments []originalAttachment       `json:"attachments,omitempty"`
 	Agent       agentPresetTarget          `json:"agent"`
 	Cwd         string                     `json:"cwd"`
@@ -90,11 +91,15 @@ func collabError(status int, msg string) error {
 	return &HTTPError{Status: status, Code: "collaboration", Message: msg}
 }
 func (s *Server) conversationEndpoint(ctx context.Context, id string) (conversationEndpoint, error) {
+	return conversationEndpointFrom(ctx, s.pool, id)
+}
+
+func conversationEndpointFrom(ctx context.Context, db foundation.DBTX, id string) (conversationEndpoint, error) {
 	var ep conversationEndpoint
 	if !claudeUUID(id) {
 		return ep, collabError(400, "Invalid conversation UUID")
 	}
-	err := s.pool.QueryRow(ctx, `SELECT 'claude',node_id::text,coalesce(node_account_id::text,''),cwd,model,effort,active_turn IS NOT NULL,coalesce(active_turn::text,'')
+	err := db.QueryRow(ctx, `SELECT 'claude',node_id::text,coalesce(node_account_id::text,''),cwd,model,effort,active_turn IS NOT NULL,coalesce(active_turn::text,'')
  FROM mira_claude_sessions WHERE session_id=$1::uuid AND NOT archived
  UNION ALL SELECT 'antigravity',node_id::text,account_id::text,cwd,model,effort,active_turn IS NOT NULL,coalesce(active_turn::text,'')
  FROM mira_agy_sessions WHERE id=$1::uuid AND NOT archived
@@ -405,6 +410,17 @@ func (s *Server) queueCollaboration(ctx context.Context, op, caller, root string
 		return err
 	}
 	defer tx.Rollback(ctx)
+	if err = enqueueCollaborationTx(ctx, tx, op, caller, root, source, in, body, digest); err != nil {
+		return err
+	}
+	return tx.Commit(ctx)
+}
+
+// The caller resolves the execution target and owns the transaction. Bot
+// bindings and future decision replies must commit with their dispatch.
+func enqueueCollaborationTx(ctx context.Context, tx pgx.Tx, op, caller, root string, source conversationEndpoint, in collaborationInput, body collaborationPayload, digest []byte) error {
+	var err error
+	var old []byte
 	if _, err = tx.Exec(ctx, "INSERT INTO mira_collaboration_runs(root_id) VALUES($1) ON CONFLICT DO NOTHING", root); err != nil {
 		return err
 	}
@@ -442,8 +458,8 @@ func (s *Server) queueCollaboration(ctx context.Context, op, caller, root string
 	}
 	var stored []byte
 	if err = tx.QueryRow(ctx, `INSERT INTO mira_collaboration_requests(id,root_id,source_id,target_id,caller_node,engine,kind,digest,payload,notify,topic_id)
- VALUES($1,$2,NULLIF($3,'')::uuid,NULLIF($4,'')::uuid,$5,$6,$7,$8,$9,$10,NULLIF($11,'')::uuid)
- ON CONFLICT(id) DO UPDATE SET id=excluded.id WHERE mira_collaboration_requests.caller_node=excluded.caller_node RETURNING digest`, in.RequestID, root, in.Source, in.Target, caller, body.Agent.Engine, op, digest, payload, in.Notify, in.TopicID).Scan(&stored); err != nil && !errors.Is(err, pgx.ErrNoRows) {
+ VALUES($1,$2,NULLIF($3,'')::uuid,NULLIF($4,'')::uuid,NULLIF($5,'')::uuid,$6,$7,$8,$9,$10,NULLIF($11,'')::uuid)
+ ON CONFLICT(id) DO UPDATE SET id=excluded.id WHERE mira_collaboration_requests.caller_node IS NOT DISTINCT FROM excluded.caller_node RETURNING digest`, in.RequestID, root, in.Source, in.Target, caller, body.Agent.Engine, op, digest, payload, in.Notify, in.TopicID).Scan(&stored); err != nil && !errors.Is(err, pgx.ErrNoRows) {
 		return err
 	}
 	if !bytes.Equal(stored, digest) {
@@ -466,7 +482,7 @@ func (s *Server) queueCollaboration(ctx context.Context, op, caller, root string
 			return err
 		}
 	}
-	return tx.Commit(ctx)
+	return nil
 }
 
 const receiptColumns = `id::text,root_id::text,coalesce(source_id::text,''),coalesce(target_id::text,''),kind,engine,coalesce(turn_id,''),status,reason,remaining,coalesce(topic_id::text,'')`

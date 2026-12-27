@@ -1115,6 +1115,7 @@ Commands:
   schedule       Manage scheduled scripts and execution history
   site           Register persistent public sites for Node loopback ports
   notify         Send a system alert to Android devices with notifications on
+  bot            Manage Bots, conversations and mounted views
   agent          List available agents
   conversation   Search, read, create, send, wait, cancel or show current session
   app-server     Inspect, start, stop or connect to Codex App Server
@@ -1162,6 +1163,7 @@ native notifications in the Mira app. Levels map to separate Android channels
 Delivery retries every 30 seconds for up to 12 hours; the command returns once
 the alert is queued. It fails with no_notification_device when no device has
 notifications enabled. Authenticates with this Node's credential.`,
+		"bot": botHelp,
 		"agent": `Usage:
   mira agent list [--json]
 
@@ -1525,7 +1527,7 @@ func printNodesHuman(writer io.Writer, value any, get bool) error {
 }
 
 func cliUsage() string {
-	return "usage: mira [--json] [--timeout 30s] <install|doctor|repair|uninstall|setup|start|stop|restart|status|version|update|identity|nodes|agent|conversation|file|process|pty|screen|site|schedule|notify|app-server|codex|claude|agy|codex-runtime|ssh|scp|sftp> ..."
+	return "usage: mira [--json] [--timeout 30s] <install|doctor|repair|uninstall|setup|start|stop|restart|status|version|update|identity|nodes|agent|bot|conversation|file|process|pty|screen|site|schedule|notify|app-server|codex|claude|agy|codex-runtime|ssh|scp|sftp> ..."
 }
 
 func cliExitCode(err error) int {
@@ -1761,6 +1763,8 @@ func RunCLI(ctx context.Context, args []string, stdin io.Reader, stdout, stderr 
 		} else {
 			result, err = client.runCollaboration(commandCtx, []string{"templates"}, stdin)
 		}
+	case "bot":
+		result, err = client.runBot(commandCtx, remaining[1:], stdin)
 	case "agent":
 		if len(remaining) == 2 && remaining[1] == "list" {
 			result, err = client.runCollaboration(commandCtx, []string{"agents"}, stdin)

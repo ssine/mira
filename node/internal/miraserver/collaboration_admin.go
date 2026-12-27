@@ -69,15 +69,21 @@ func (s *Server) withPrompt(ctx context.Context, id, base string) (string, error
 	if !claudeUUID(id) {
 		return base, nil
 	}
+	var snapshot *botSnapshot
 	var prompt string
-	err := s.pool.QueryRow(ctx, `SELECT prompt FROM mira_collaboration_runs WHERE root_id=$1 AND state<>'stopped'`, id).Scan(&prompt)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return base, nil
-	}
-	if err != nil || prompt == "" {
+	err := s.pool.QueryRow(ctx, `SELECT
+        (SELECT config_snapshot FROM mira_bot_conversations WHERE conversation_id=$1 AND deleted_at IS NULL),
+        coalesce((SELECT prompt FROM mira_collaboration_runs WHERE root_id=$1 AND state<>'stopped'),'')`, id).Scan(&snapshot, &prompt)
+	if err != nil {
 		return base, err
 	}
-	return base + "\n\n" + prompt, nil
+	if snapshot != nil && !strings.Contains(base, "MIRA_BOT_CONTEXT_V1_BEGIN") {
+		base += "\n\n" + snapshot.prompt()
+	}
+	if prompt != "" {
+		base += "\n\n" + prompt
+	}
+	return base, nil
 }
 
 func (s *Server) collaborationAdmin(ctx context.Context, w http.ResponseWriter, r *http.Request, op string) error {
