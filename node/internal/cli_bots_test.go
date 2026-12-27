@@ -99,6 +99,45 @@ func TestBotCLI(t *testing.T) {
 		}
 	}
 	t.Setenv("MIRA_CONVERSATION_ID", "")
+	send("auto list", "", "GET", "/automations")
+	send("auto list --bot office", "", "GET", "/office/automations")
+	path := "/automations/" + id
+	send("auto get "+id, "", "GET", path)
+	v = send("auto create office --name check --every 10m --mode reuse --precheck /check --precheck-arg=--test --precheck-cwd /work --precheck-stdout --precheck-timeout 15 --missed skip --max-failures 2 --max-runs-per-day 10 --agent a1 --template t --preset "+id+" --stdin", "  x\n", "POST", "/office/automations")
+	pc := v["precheck"].(map[string]any)
+	if v["enabled"] != false || v["prompt"] != "  x\n" || v["periodSeconds"] != float64(600) || pc["args"].([]any)[0] != "--test" || pc["passStdout"] != true || pc["timeoutSeconds"] != float64(15) || v["agentOverride"].(map[string]any)["nodeAccountId"] != account {
+		t.Fatal(v)
+	}
+	v = send("auto create office --name once --at 2027-05-10T09:00:00+08:00 --file "+file+" --enable", "", "POST", "/office/automations")
+	if v["prompt"] != raw || v["triggerKind"] != "once" || v["enabled"] != true {
+		t.Fatal(v)
+	}
+	v = send("auto update "+id+" --manual --expected-revision 4 --clear-precheck --clear-agent --disabled", "", "PATCH", path)
+	if pc, ok := v["precheck"]; !ok || pc != nil || v["triggerKind"] != "manual" || v["enabled"] != false {
+		t.Fatal(v)
+	}
+	send("auto pause "+id, "", "PATCH", path)
+	send("auto resume "+id, "", "PATCH", path)
+	send("auto delete "+id, "", "DELETE", path)
+	send("auto run "+id, "", "POST", path+"/run")
+	if v = send("auto rerun "+id+" --skip-precheck", "", "POST", "/runs/"+id+"/rerun"); v["skipPrecheck"] != true {
+		t.Fatal(v)
+	}
+	send("auto runs "+id+" --limit 4", "", "GET", path+"/runs?limit=4")
+	send("runs office --limit 8 --cursor test", "", "GET", "/office/runs?cursor=test&limit=8")
+	send("stats office --days 14", "", "GET", "/office/stats?days=14")
+	for _, key := range sessions {
+		t.Setenv(key, id)
+		if v = send("auto noop --detail clean", "", "POST", "/automations/noop"); v["sourceConversationId"] != id || v["detail"] != "clean" {
+			t.Fatal(v)
+		}
+		t.Setenv(key, "")
+	}
+	for _, arg := range []string{"auto noop", "auto create office --name x --message y --every 59s", "auto update " + id + " --name x", "auto run bad", "stats office --days 0", "auto create office --name x --message y --manual --enable --disabled", "auto create office --name xx --at 2026-01-01 --stdin", "auto create office --name xx --manual --every 1m --stdin", "auto create office --name x --manual --precheck-arg arg --message t"} {
+		if _, e := c.runBot(context.Background(), strings.Fields(arg), strings.NewReader("test")); e == nil {
+			t.Error(arg)
+		}
+	}
 	send("view list office", "", "GET", "/office/views")
 	for kind, flags := range map[string]string{"file": "--node fixture --path /work/a.html", "site": "--site " + id, "url": "--url https://example.org"} {
 		if v = send("view add office --name Portal "+flags, "", "POST", "/office/views"); v["kind"] != kind {

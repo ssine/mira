@@ -32,7 +32,7 @@ func (b botSnapshot) prompt() string {
 		return ""
 	}
 	files, _ := json.Marshal(b.ContextFiles)
-	return fmt.Sprintf("MIRA_BOT_CONTEXT_V1_BEGIN\nBot: %s (%s, %s)\nCWD: %s\nContext file index (read as needed): %s\n%s\nUse the supplied Mira CLI path with bot self --json for current ownership, bot get %s and bot conversations %s for details. Use bot item list/upsert/work/done to track work, bot ask to request a decision then end the turn, bot decision get to check the answer and bot inbox list to review pending work.\nMIRA_BOT_CONTEXT_V1_END",
+	return fmt.Sprintf("MIRA_BOT_CONTEXT_V1_BEGIN\nBot: %s (%s, %s)\nCWD: %s\nContext file index (read as needed): %s\n%s\nUse the supplied Mira CLI path with bot self --json for current ownership, bot get %s and bot conversations %s for details. Use bot item list/upsert/work/done to track work, bot ask to request a decision then end the turn, bot decision get to check the answer and bot inbox list to review pending work. Use bot auto list, bot runs and bot stats for automations. For an uneventful automation use bot auto noop or finish with exactly NO_REPLY. Use bot ask --notify push when a decision is needed.\nMIRA_BOT_CONTEXT_V1_END",
 		b.Name, b.Slug, b.BotID, b.Cwd, files, b.Instructions, b.BotID, b.BotID)
 }
 
@@ -240,6 +240,17 @@ func bindBotConversation(ctx context.Context, tx pgx.Tx, request, target string)
 		}
 	}
 	if _, err := tx.Exec(ctx, "UPDATE mira_bot_conversations SET conversation_id=$2 WHERE request_id=$1", request, target); err != nil {
+		return err
+	}
+	if role == "automation" {
+		// The conversation becomes visible to bot self before the first turn.
+		if _, err := tx.Exec(ctx, `UPDATE mira_bot_automations a SET sticky_conversation_id=$2
+    FROM mira_bot_conversations c WHERE c.request_id=$1 AND c.automation_id=a.id AND a.mode='reuse'
+    AND a.deleted_at IS NULL AND a.sticky_conversation_id IS NULL AND a.paused_reason<>'conversation_unavailable'`, request, target); err != nil {
+			return err
+		}
+		_, err := tx.Exec(ctx, `UPDATE mira_bot_runs r SET conversation_id=$2,engine=c.engine,updated_at=now()
+    FROM mira_bot_conversations c WHERE c.request_id=$1 AND c.run_id=r.id`, request, target)
 		return err
 	}
 	if role == "task" {

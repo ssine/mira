@@ -164,7 +164,9 @@ func resolveItemOrigin(ctx context.Context, tx pgx.Tx, op botOperation, key stri
 			return botError(403, "Source conversation is on another Node")
 		}
 		var owner, run string
-		err = tx.QueryRow(ctx, `SELECT bot_id::text,coalesce(run_id::text,'') FROM mira_bot_conversations WHERE conversation_id=$1 AND engine=$2 AND deleted_at IS NULL`, o.SourceID, ep.Engine).Scan(&owner, &run)
+		err = tx.QueryRow(ctx, `SELECT c.bot_id::text,coalesce(r.id::text,'') FROM mira_bot_conversations c
+ LEFT JOIN mira_bot_runs r ON r.id=c.run_id AND r.status IN ('queued','running')
+ WHERE c.conversation_id=$1 AND c.engine=$2 AND c.deleted_at IS NULL`, o.SourceID, ep.Engine).Scan(&owner, &run)
 		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 			return err
 		}

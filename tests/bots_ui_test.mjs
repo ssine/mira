@@ -51,3 +51,19 @@ test("retry only reuses the receipt for the exact pending mutation", async () =>
   assert.notEqual(ids[1], ids[2]);
   assert.notEqual(ids[2], ids[3]);
 });
+
+import { scheduleLabel, runLabel, precheckArgs } from "../server/public/bot-automations.js";
+
+test("rule and run summaries distinguish skipped, quiet and uncertain outcomes", () => {
+  assert.equal(scheduleLabel({ triggerKind: "cron", cronExpr: "0 9 * * *", timezone: "Asia/Shanghai" }), "0 9 * * * · Asia/Shanghai");
+  assert.equal(scheduleLabel({ triggerKind: "interval", periodSeconds: 90 }), "每 90 秒");
+  assert.equal(runLabel({ status: "skipped_precheck" }), "预检跳过");
+  assert.equal(runLabel({ status: "quiet" }), "静默");
+  assert.equal(runLabel({ status: "unknown" }), "结果未知");
+  assert.equal(runLabel({ status: "cancelled", detail: "daily_limit" }), "达到每日上限");
+});
+
+test("precheck accepts literal argv including spaces and empty arguments", () => {
+  assert.deepEqual(precheckArgs('["","--test","a b",";"]'), ["", "--test", "a b", ";"]);
+  for (const value of ["a b", "{}", "[1]", "[null]"]) assert.throws(() => precheckArgs(value));
+});

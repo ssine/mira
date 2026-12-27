@@ -96,6 +96,14 @@ func enqueuePush(ctx context.Context, tx pgx.Tx, runtime, storeID, threadID stri
 	if !operationIDPattern.MatchString(threadID) {
 		return nil
 	}
+	// Suppress both PWA and Android completion queues at the common boundary,
+	// including a fast first turn that has not acknowledged its turn ID yet.
+	var background bool
+	if err := tx.QueryRow(ctx, `SELECT EXISTS(SELECT FROM mira_bot_conversations WHERE conversation_id=$1 AND role='automation')
+ OR EXISTS(SELECT FROM mira_collaboration_requests q JOIN mira_bot_runs r ON r.collaboration_request_id=q.id
+ WHERE q.target_id=$1 AND (q.turn_id=$2 OR r.status IN ('queued','running')))`, threadID, turnID).Scan(&background); err != nil || background {
+		return err
+	}
 	title = strings.TrimSpace(title)
 	if runes := []rune(title); len(runes) > 120 {
 		title = string(runes[:120]) + "…"

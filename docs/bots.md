@@ -17,7 +17,7 @@
 
 控制台的 `record` 提交会将事项标为完成。`reply` 提交后可查看投递状态。目标不可用、投递失败或取消时，选择接收会话或新建所属 Bot 的专项对话补发。并发回答冲突时重新显示服务端最新决定。窄屏有下一张待拍板卡时自动切换，需要补发时保留当前卡。
 
-在 Bot 主页进入已有主对话，或发送首条消息创建主对话或专项对话。「对话」默认隐藏静默会话。可在「记忆与配置」预览文件、管理挂载视图，在「编辑配置」选择执行节点、引擎、账号、模板及团队预设。归档后可从收件箱筛选该 Bot 再打开主页。自动化规则和运行记录将在后续阶段接入。
+在 Bot 主页进入已有主对话，或发送首条消息创建主对话或专项对话。「对话」默认隐藏静默会话。可在「记忆与配置」预览文件、管理挂载视图，在「编辑配置」选择执行节点、引擎、账号、模板及团队预设。归档后可从收件箱筛选该 Bot 再打开主页。「自动化」可管理规则、查看近 7 天的运行与费用摘要，按规则查看历史和预检输出。
 
 ## CLI
 
@@ -171,9 +171,70 @@ mira bot item list --state needs_you --bot unbound
 mira bot decision list --item "$item_id" --status all
 ```
 
+## 自动化
+
+Bot 主页的「自动化」和 CLI 直接使用同一套规则。新建默认暂停。先用「立即运行」验证一次，再启用定时计划。Bot 暂停或归档期间不自动触发。暂停不会中断执行中的模型回合，归档后也不能手动运行。
+
+```sh
+mira bot auto create office --name 工作日晨检 --cron '0 9 * * 1-5' --tz Asia/Shanghai \
+  --precheck /work/bin/check-inbox --precheck-arg=--since-last --precheck-stdout \
+  --precheck-timeout 30 --missed coalesce_one --max-runs-per-day 3 \
+  --message '根据 {{precheck_output}} 更新事项。需要决定时用 bot ask --notify push，无事回复 NO_REPLY。'
+mira bot auto create dev --name 研发巡检 --every 1h --mode reuse --file ./review-prompt.txt
+mira bot auto create dev --name 单次复查 --at 2027-03-09T11:30:00+08:00 --message '复查待办部署'
+mira bot auto create dev --name 手动巡检 --manual --message '检查最近的失败任务'
+mira bot auto list --bot office
+mira bot auto get "$rule_id"
+mira bot auto run "$rule_id"
+mira bot auto runs "$rule_id" --limit 10
+mira bot auto update "$rule_id" --expected-revision "$revision" --max-failures 3
+mira bot auto resume "$rule_id"
+mira bot runs office --limit 20
+mira bot stats office --days 7
+mira bot auto pause "$rule_id"
+mira bot auto rerun "$run_id" --skip-precheck
+mira bot auto delete "$rule_id"
+```
+
+- `--message`、`--stdin` 和 `--file` 三选一，后两者直接读 UTF-8 提示词，保留换行。创建时可显式传 `--enable`，更新可用 `--disabled`。配置更新需提供规则的 `--expected-revision`。启停、删除、运行和重跑也可指定版本。所有写操作都支持 `--request-id`，重试同一请求要保持参数一致。
+- 规则可沿用 Bot 的 Agent、模板和预设，也可用 `--agent` 或 `--engine --node [--account]`，配合 `--model --effort --fast`、`--template`、`--preset` 覆盖。更新 Agent 或预检时传入完整对象，`--clear-agent` 和 `--clear-precheck` 清除覆盖，模板和预设可留空。仍有活动运行时只允许启停。删除保留历史，不能再重跑该规则。
+- `fresh` 默认每次建立独立根会话，不占用 Home 的协作名额。`reuse` 在首次真正调用模型时建立专属会话，之后向该会话继续发送，沿用其执行配置。归档或删除专属会话会暂停规则，恢复会话不会恢复规则。每轮任务头带规则名、运行 ID 和原始 UTC 计划时间。手动重跑采用当前规则配置，保留最初的计划时间。
+
+### 触发、预检与静默
+
+Cron 采用五段表达式和显式 IANA 时区。`--every` 接受至少 60 秒的整秒时长，`--at` 用带时区的 RFC3339。`--manual` 没有定时触发。每条规则最多一个活动运行，重叠记作 `skipped_overlap`。可用 `--max-runs-per-day` 限制每天的尝试次数，默认 0 不限。按规则时区的日历日统计，未指定时使用 UTC。手动运行、重跑和已执行的预检都计数，离线、重叠和因超限取消的不计。
+
+`--missed skip` 跳过已经错过的时点，调度检查保留 30 秒容差。默认 `coalesce_one` 将积压合并为一次。节点离线记 `skipped_offline`，合并模式只保留最早的计划时间，重连后为它创建一次系统重跑并直接前进到未来。不会逐个回放错过的周期。
+
+预检通过执行节点的受管进程能力直接启动绝对路径，参数逐个传递，不隐式调用 shell。可重复传 `--precheck-arg`，网页使用 JSON 字符串数组。目录默认沿用工作目录，也可传 `--precheck-cwd`。超时默认 60 秒，范围 1–3600 秒，按进程轮询观察。历史只保留输出末尾最多 64 KiB。不要在输出中包含密钥。
+
+| 结果 | 行为 |
+| --- | --- |
+| 退出 0 | 创建或续聊。仅在指定 `--precheck-stdout` 时用 stdout 末尾最多 8 KiB 替换 `{{precheck_output}}`，否则替换为空串 |
+| 退出 1 | `skipped_precheck`，无会话、无模型调用，清零连续失败 |
+| 其他退出码、确认的启动失败或超时 | `precheck_failed`，计入连续失败 |
+| 无法确认是否启动、进程失联无法核实、投递为 `unknown` | `unknown`，立即暂停，检查执行情况后再决定是否手动重跑 |
+
+`--skip-precheck` 可用于一次手动运行或重跑。Server 在预检通过前不创建协作请求。重启后沿用原进程 ID 和输出游标，无法证明启动结果时不会自动再次启动。预检失败与模型运行失败累计到阈值（默认 3）时自动暂停，生成排查事项与 `record` 拍板卡。确认提醒只关单，需单独恢复规则。
+
+自动化会话默认不推送普通完成通知。Agent 在当前托管会话内运行 `mira bot auto noop --detail '无变化'` 或最终只回复 `NO_REPLY`，本轮成功且未写入事项或拍板卡时标为静默。静默只影响会话列表，规范历史和费用仍保留。需要人决定时用 `mira bot ask --notify push`。
+
+### API 与归集口径
+
+| 路径 | 操作 |
+| --- | --- |
+| `/v1/bots/{bot}/automations` | GET 列表，POST 创建。全局列表用 GET `/v1/bots/automations` |
+| `/v1/bots/automations/{id}` | GET、PATCH、DELETE。启停用 PATCH 的 `enabled` |
+| `/v1/bots/automations/{id}/run`、`/v1/bots/runs/{runId}/rerun` | POST，可传 `skipPrecheck` |
+| `/v1/bots/automations/{id}/runs`、`/v1/bots/{bot}/runs` | GET，使用 `limit` 和 `cursor` 续页 |
+| `/v1/bots/automations/noop` | POST，CLI 从三种引擎的环境变量取得 `sourceConversationId` |
+| `/v1/bots/{bot}/stats?days=7` | GET，最近 1–90 天 |
+
+按运行创建时间统计尝试次数、跳过、实际模型回合、静默、失败和未知。新增事项和发起拍板按创建时间，完成事项按关闭时间，`needsYou` 为当前仍开放的决策数。费用按窗口内 Bot 直接绑定的全部会话去重，包含主对话和专项对话。Codex 使用当前代有效计费投影，Claude 使用非继承的 SDK 费用增量，Antigravity 使用非继承回合的价格估算。金额单位为美元。响应含各引擎金额和有数据的会话数，投影未就绪、定价缺失或未直接绑定的子会话可能造成缺口。
+
 ## 持久化和恢复
 
-Schema 68 新增八张表。本阶段启用身份、会话、视图、事项、决策、通知关联和写回执。自动化与运行留待后续启用。会话关联以创建请求预留，原生会话 ID 在首轮开始前和协作创建记录一起提交。独立创建的 `source_id` 为空，完成通知地址单独保存。一次协作发送临时携带的根 ID 不影响 Bot 归属。
+Schema 68 新增八张表。自动化和运行复用其中的 `mira_bot_automations` 与 `mira_bot_runs`。会话关联以创建请求预留，原生会话 ID 在首轮开始前和协作创建记录一起提交。独立创建的 `source_id` 为空，完成通知地址单独保存。一次协作发送临时携带的根 ID 不影响 Bot 归属。
 
 Server 重启时仅通过引擎的精确创建回执补齐绑定。缺少回合回执时保留 `unknown`，检查历史后再继续。旧版 Server 可使用原有表和协议。它无法注入 Bot 指令，回滚时需留意已排队或正在执行的 Bot 请求。
 
@@ -181,4 +242,4 @@ Server 重启时仅通过引擎的精确创建回执补齐绑定。缺少回合�
 
 常规检查运行 `go -C node test ./...`。用隔离的临时 PostgreSQL 实例设置 `MIRA_HISTORY_UPLOAD_TEST_DATABASE_URL` 后，运行 `go -C node test -race ./internal ./internal/miraserver -run '^Test(Bot|NodeAlert|NativeNotification|Collaboration|ConversationWake)' -count=1`。测试会创建和删除独立数据库，使用模拟 Node 接收投递。
 
-前端运行 `node --test tests/bots_ui_test.mjs tests/pwa_notifications_test.mjs` 和 `python3 tests/android_notification_regression.py`。将 `MIRA_SERVER_URL` 指向临时 Server，再运行 `node tests/bots_browser.mjs`。浏览器测试使用真实管理员登录和模拟的 Bot 数据，覆盖普通会话切换、补发、冲突和窄屏连续拍板。
+前端运行 `node --test tests/bots_ui_test.mjs tests/pwa_notifications_test.mjs` 和 `python3 tests/android_notification_regression.py`。将 `MIRA_SERVER_URL` 指向临时 Server，再运行 `node tests/bots_browser.mjs`。浏览器测试使用真实管理员登录和模拟的 Bot 数据，覆盖普通会话切换、补发、冲突、窄屏连续拍板、自动化规则管理与重跑。

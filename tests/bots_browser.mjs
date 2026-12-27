@@ -25,6 +25,8 @@ try {
       bucket: "needs_you", openDecision: card, decisionHistory: [card], updatedAt: new Date(Date.now() - index * 1000).toISOString() };
   });
   const writes = [], errors = [];
+  let rule = null;
+  const runs = [];
   await context.route("**/v1/nodes", route => route.fulfill({ json: { data: nodes } }));
   await context.route("**/v1/codex/threads?*", route => route.fulfill({ json: { data: [thread] } }));
   await context.route(/\/v1\/codex\/threads\/[^?]+\?/, route => {
@@ -44,6 +46,25 @@ try {
     if (path === "/v1/inbox/summary") return send({ global: { needsYou: 4, unreadItems: 12, suggested: 9 }, byBot: [{ botId: bot.id, needsYou: 3 }] });
     if (path === "/v1/inbox") return send({ data: items.filter(i => i.bucket === q.get("bucket") && q.get("bot") !== "unbound") });
     if (path === "/v1/inbox/read") return send({ ok: true });
+    if (path.endsWith("/stats")) return send({ triggers: 4, skipped: 2, modelRuns: 2, quiet: 1, newItems: 1, decisions: 1, failures: 0,
+      cost: { covered: 1, sessions: 1, usd: 0.25, coverage: "已归集" } });
+    if (path.endsWith("/automations")) {
+      if (!body) return send({ data: rule ? [rule] : [] });
+      rule = { ...body, id: id(31), revision: 1, consecutiveFailures: 0, pausedReason: "manual" };
+      return send(rule);
+    }
+    if (path.endsWith("/runs")) return send({ data: runs });
+    if (path.endsWith("/run") || path.endsWith("/rerun")) {
+      const run = { id: id(40 + runs.length), automationId: rule.id, name: rule.name, status: runs.length ? "quiet" : "skipped_precheck",
+        precheckOutput: "<b>no changes</b>", createdAt: thread.updatedAt, scheduledFor: thread.updatedAt, triggerKind: "manual" };
+      runs.unshift(run);
+      return send(run);
+    }
+    if (path.includes("/automations/")) {
+      assert.equal(body.expectedRevision, rule.revision);
+      rule = req.method() === "DELETE" ? null : { ...rule, ...body, revision: rule.revision + 1 };
+      return send(rule || {});
+    }
     if (path.endsWith("/conversations")) {
       const home = { role: "home", conversationId: thread.threadId, engine: "codex", cwd: "/work", createdAt: thread.updatedAt };
       return send({ data: q.get("includeQuiet") === "1" ? [home, { ...home, role: "task", quiet: true }] : [home] });
@@ -142,6 +163,42 @@ try {
   assert.match(await find(".bot-form [name=agent] option:checked").innerText(), /Shared/);
   await click("取消");
   assert.equal(await find(".bot-view-row a").getAttribute("href"), "https://example.test/");
+  await click("自动化");
+  await find(".bot-auto-stats").filter({ hasText: "$0.25" }).waitFor();
+  await click("新建规则");
+  assert.equal(await find(".bot-form [name=enabled]").isChecked(), false);
+  await find(".bot-form [name=name]").fill("每日检查");
+  await find(".bot-form [name=triggerKind]").selectOption("interval");
+  await find(".bot-form [name=periodSeconds]").fill("300");
+  await find(".bot-form [name=prompt]").fill("检查 {{precheck_output}}");
+  await find(".bot-form [name=useCheck]").check();
+  await find(".bot-form [name=command]").fill("/work/check");
+  await find(".bot-form [name=args]").fill('["--check","a b"]');
+  await find(".bot-form [name=passStdout]").check();
+  await click("创建规则");
+  await find(".bot-auto-row").filter({ hasText: "每 5 分钟" }).waitFor();
+  assert.equal(rule.enabled, false);
+  assert.deepEqual(rule.precheck.args, ["--check", "a b"]);
+  await click("启用");
+  await click("暂停规则");
+  await find(".bot-auto-row").filter({ hasText: "手动暂停" }).waitFor();
+  await click("编辑");
+  await find(".bot-form [name=mode]").selectOption("reuse");
+  await click("保存规则");
+  await find(".bot-auto-row").filter({ hasText: "复用会话" }).waitFor();
+  await click("立即运行");
+  await find(".bot-auto-run summary").filter({ hasText: "预检跳过" }).click();
+  assert.equal(await find(".bot-auto-run pre").innerText(), "<b>no changes</b>");
+  assert.equal(await find(".bot-auto-run pre b").count(), 0);
+  await click("跳过预检重跑");
+  await find(".bot-auto-run summary").filter({ hasText: "静默" }).waitFor();
+  assert.equal(writes.find(w => w.path.endsWith("/rerun")).body.skipPrecheck, true);
+  await page.setViewportSize({ width: 390, height: 844 });
+  assert.ok(await find("#botWorkspace").evaluate(el => el.scrollWidth <= el.clientWidth + 1));
+  await click("删除");
+  await click("确认删除");
+  await find(".bot-auto").filter({ hasText: "新建规则后默认暂停" }).waitFor();
+  await page.setViewportSize({ width: 1440, height: 940 });
   await find('[data-key=conversations]').click();
   await find(".bot-conversation").waitFor();
   await find(".bot-field [name=quiet]").check();
@@ -173,7 +230,7 @@ try {
   await find(".bot-result").filter({ hasText: "已记录" }).waitFor();
   assert.equal(await find(".bot-answer").count(), 0);
   assert.deepEqual(errors, []);
-  console.log("PASS: Bot navigation, unread vs. pending, drafts, dispatch, config, quiet threads, mobile next and 409");
+  console.log("PASS: Bot navigation, unread vs. pending, drafts, dispatch, config, automations, quiet threads, mobile next and 409");
 } finally {
   await browser.close();
 }

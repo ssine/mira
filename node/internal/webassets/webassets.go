@@ -57,6 +57,7 @@ var specs = map[string]assetSpec{
 	"/":                          {"web/index.html", "text/html; charset=utf-8"},
 	"/conversation-wakes.js":     {"web/conversation-wakes.js", "text/javascript; charset=utf-8"},
 	"/bot-ui.js":                 {"web/bot-ui.js", "text/javascript; charset=utf-8"},
+	"/bot-automations.js":        {"web/bot-automations.js", "text/javascript; charset=utf-8"},
 	"/bot-inbox.js":              {"web/bot-inbox.js", "text/javascript; charset=utf-8"},
 	"/bots.js":                   {"web/bots.js", "text/javascript; charset=utf-8"},
 	"/bots.css":                  {"web/bots.css", "text/css; charset=utf-8"},

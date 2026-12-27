@@ -37,13 +37,15 @@ Create/update accept --file <JSON file> or --stdin and flag overrides:
 Use an empty string to clear optional text. View replacement takes {"views":[...]}.
 All mutations accept --request-id UUID. Retry with the same ID and parameters.
 Chat returns a queue receipt. Use mira conversation wait <requestId> for the result.
-Add --json for a machine-readable envelope.` + botWorkHelp
+Add --json for a machine-readable envelope.` + botWorkHelp + botAutoHelp
 
 func (c *cliClient) runBot(ctx context.Context, args []string, stdin io.Reader) (any, error) {
 	if len(args) == 0 {
 		return nil, errors.New("see mira bot --help")
 	}
 	switch args[0] {
+	case "auto", "runs", "stats":
+		return c.runBotAuto(ctx, args, stdin)
 	case "item", "ask", "decision", "inbox":
 		return c.runBotWork(ctx, args, stdin)
 	}

@@ -83,18 +83,12 @@ func (spec scriptSpec) schedule() (cron.Schedule, error) {
 func validScriptText(value string, limit int) bool {
 	return len(value) <= limit && !strings.ContainsRune(value, 0) && utf8.ValidString(value)
 }
-func (task *scheduledTask) validate(now time.Time) error {
-	if !uuidPattern.MatchString(task.ID) || !uuidPattern.MatchString(task.NodeID) {
-		return scheduleError(400, "taskId and nodeId must be UUIDs")
-	}
-	if strings.TrimSpace(task.Name) == "" || !validScriptText(task.Name, 120) {
-		return scheduleError(400, "name requires 1–120 bytes")
-	}
-	if task.Command == "" || !validScriptText(task.Command, 4096) || !validScriptText(task.CWD, 32768) || task.CWD == "" || len(task.Args) > 128 {
+func validateScriptCommand(command, cwd string, args []string) error {
+	if command == "" || !validScriptText(command, 4096) || !validScriptText(cwd, 32768) || cwd == "" || len(args) > 128 {
 		return scheduleError(400, "command, cwd or arguments are invalid")
 	}
-	size := len(task.Command) + len(task.CWD)
-	for _, arg := range task.Args {
+	size := len(command) + len(cwd)
+	for _, arg := range args {
 		if !validScriptText(arg, 32768) {
 			return scheduleError(400, "invalid argument")
 		}
@@ -102,6 +96,18 @@ func (task *scheduledTask) validate(now time.Time) error {
 	}
 	if size > 48*1024 {
 		return scheduleError(400, "command and arguments exceed 48 KiB")
+	}
+	return nil
+}
+func (task *scheduledTask) validate(now time.Time) error {
+	if !uuidPattern.MatchString(task.ID) || !uuidPattern.MatchString(task.NodeID) {
+		return scheduleError(400, "taskId and nodeId must be UUIDs")
+	}
+	if strings.TrimSpace(task.Name) == "" || !validScriptText(task.Name, 120) {
+		return scheduleError(400, "name requires 1–120 bytes")
+	}
+	if err := validateScriptCommand(task.Command, task.CWD, task.Args); err != nil {
+		return err
 	}
 	if task.ExecutionContext != "" && task.ExecutionContext != "user" && task.ExecutionContext != "system" {
 		return scheduleError(400, "executionContext must be user or system")

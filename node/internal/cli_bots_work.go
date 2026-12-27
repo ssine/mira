@@ -214,6 +214,14 @@ func (c *cliClient) runBotWork(ctx context.Context, args []string, stdin io.Read
 			}
 			body["sourceConversationId"] = source
 		}
+	} else if strings.HasPrefix(op, "item ") || strings.HasPrefix(op, "decision ") {
+		source, e := collaborationSource(os.Getenv)
+		if e != nil {
+			return nil, e
+		}
+		if source != "" {
+			body["actorConversationId"] = source
+		}
 	}
 	if draftStdin || *read && op == "item work" {
 		text, e := io.ReadAll(io.LimitReader(stdin, (4<<20)+1))

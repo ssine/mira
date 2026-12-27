@@ -77,6 +77,8 @@ func (s *Server) startCollaboration(parent context.Context) func() {
 			case <-tick.C:
 			}
 		}
+		wg.Add(1)
+		go func() { defer wg.Done(); s.runAutomations(ctx) }()
 		for {
 			if err := s.queueDueWakes(ctx); err != nil && ctx.Err() == nil {
 				s.config.Logger.Printf("conversation wakes: %v", err)

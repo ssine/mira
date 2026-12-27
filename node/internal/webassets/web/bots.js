@@ -1,6 +1,7 @@
 import { listNodeAccountChoices } from "./conversation-batches.js";
 import { engineLabel } from "./engines.js";
 import { button, dialog, el, external, field, filePath, group, input, select, tabs, writer } from "./bot-ui.js";
+import { mountAutomations } from "./bot-automations.js";
 import { mountInbox } from "./bot-inbox.js";
 
 const pathFor = id => "/v1/bots/" + encodeURIComponent(id);
@@ -266,7 +267,7 @@ async function botHome(ctx, host) {
   host.append(area);
   if (tab === "config") configuration(ctx, area);
   else if (tab === "conversations") await conversations(ctx, area);
-  else if (tab === "automations") area.append(el("p", "bot-empty", "自动化将在下一阶段开放，届时可设置定时规则并查看每次运行记录。"));
+  else if (tab === "automations") await mountAutomations(ctx, area, { nodeName, agentChoices });
   else await mountInbox(ctx, area);
 }
 

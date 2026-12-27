@@ -262,3 +262,18 @@ func accountCostDelta(before costTotals, after costTotals) costTotals {
 	}
 	return delta
 }
+
+// ThreadCosts returns each current projection at most once, independent of
+// account handoffs. A partial checkpoint contributes only its priced prefix.
+func ThreadCosts(ctx context.Context, tx pgx.Tx, threads []string, from, to time.Time) (amount float64, covered int, partial bool, err error) {
+	err = tx.QueryRow(ctx, `WITH sources AS (`+accountCostSourcesSQL+`)
+ SELECT coalesce(sum(f.input+f.cached+f.write+f.output)/1000000000,0)::float8,
+ count(DISTINCT f.thread_id) FILTER(WHERE f.priced>0),
+ coalesce(bool_or(f.unpriced>0 OR c.item_seq<s.item_count OR c.error_code IS NOT NULL),false)
+ FROM mira_account_cost_entries f JOIN mira_account_cost_checkpoints c USING(store_id,thread_id)
+ JOIN sources s USING(store_id,thread_id)
+ WHERE f.store_id='personal' AND f.thread_id=ANY($1) AND c.generation=s.active_generation
+ AND c.revision=$2 AND c.source_key=s.source_key AND f.item_seq<=least(c.item_seq,s.item_count)
+ AND f.happened_at>=$3 AND f.happened_at<=$4`, threads, accountCostRevision, from, to).Scan(&amount, &covered, &partial)
+	return
+}

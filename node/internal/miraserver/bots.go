@@ -84,6 +84,8 @@ func (s *Server) routeBots(ctx context.Context, w http.ResponseWriter, r *http.R
 	path := strings.TrimPrefix(r.URL.Path, "/v1/bots")
 	key, part, _ := strings.Cut(strings.TrimPrefix(path, "/"), "/")
 	switch {
+	case key == "automations" || key == "runs" || part == "automations" || part == "runs" || part == "stats":
+		return s.routeAutomations(ctx, w, r, p, key, part)
 	case key == "items":
 		return s.routeBotItems(ctx, w, r, p, "", part)
 	case key == "decisions":
@@ -266,6 +268,9 @@ func (s *Server) botWrite(ctx context.Context, w http.ResponseWriter, r *http.Re
 	delete(op.Fields, "expectedRevision")
 	for k, v := range op.Fields {
 		if bytes.Equal(v, []byte("null")) {
+			if (k == "precheck" || k == "agentOverride") && strings.HasPrefix(action, "bot.automation.") {
+				continue
+			}
 			if k == "snoozeUntil" || k == "ownerConversationId" || k == "botId" {
 				op.Fields[k] = json.RawMessage(`""`)
 				continue
@@ -293,6 +298,21 @@ func (s *Server) botWrite(ctx context.Context, w http.ResponseWriter, r *http.Re
 			return err
 		}
 	} else {
+		work := strings.HasPrefix(action, "bot.item.") || strings.HasPrefix(action, "bot.decision.")
+		var writer string
+		if work && hasBotField(op.Fields, "actorConversationId") {
+			if json.Unmarshal(op.Fields["actorConversationId"], &writer) != nil || !claudeUUID(writer) {
+				return botError(400, "Invalid actorConversationId")
+			}
+			delete(op.Fields, "actorConversationId")
+			ep, e := conversationEndpointFrom(ctx, tx, writer)
+			if e != nil {
+				return e
+			}
+			if op.NodeID != "" && op.NodeID != ep.NodeID {
+				return botError(403, "Source conversation is on another Node")
+			}
+		}
 		botID, result, e := apply(tx, op)
 		var conflict *decisionConflict
 		if errors.As(e, &conflict) {
@@ -303,6 +323,11 @@ func (s *Server) botWrite(ctx context.Context, w http.ResponseWriter, r *http.Re
 		}
 		if e != nil {
 			return e
+		}
+		if work {
+			if e = touchAutomation(ctx, tx, op, writer, result); e != nil {
+				return e
+			}
 		}
 		response, e = json.Marshal(result)
 		if e != nil {
