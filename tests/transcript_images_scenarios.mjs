@@ -155,5 +155,80 @@ export async function runTranscriptScenarios() {
   verifyCompactions();
   const scrollAfter = scroll.scrollTop;
   const ordering = await verifyToolOrdering();
-  return { scrollBefore: before, scrollAfter, imageReads: initialReads, keys: keys(), ordering };
+  const streaming = await verifyStreamTail();
+  return { scrollBefore: before, scrollAfter, imageReads: initialReads, keys: keys(), ordering, streaming };
+}
+
+export async function verifyStreamTail() {
+  await until(() => $('[data-trace-key="normal-reply"]'), "initial history");
+  const { agent, handleAgentNotification, renderTranscript, loadAgentTranscript } = window.transcriptRegression;
+  const { threadId, transcriptItems } = agent;
+  const turnId = "stream-turn", itemId = "reply";
+  const send = (method, params) => handleAgentNotification({ method, params: { threadId, turnId, ...params } });
+  const delta = text => send("item/agentMessage/delta", { itemId, delta: text });
+  const body = card => card.querySelector(".trace-body");
+  const replies = () => [...document.querySelectorAll('#conversationTrace .trace-card.assistant[data-turn-id="stream-turn"]')];
+  const reconcile = trace => {
+    agent.transcriptItems = [...transcriptItems, ...trace];
+    renderTranscript(null, { preserveLive: true, anchorBottom: true });
+  };
+  try {
+    // A reconnected viewer may receive only the middle of an answer, before
+    // activity polling has learned the new turn and without item/completed.
+    delta("中间一段");
+    const live = $("#conversationTrace").lastElementChild;
+    check(live.dataset.turnId === turnId, "delta belongs to the notification turn even before turn/started");
+    const first = { key: "progress", turnId, kind: "assistant", phase: "commentary", body: "进度" };
+    reconcile([first]);
+    check(replies().at(-1) === live && body(live)._miraSource === "中间一段", "lagging history preserves live text");
+    const final = { key: "answer", turnId, kind: "assistant", phase: "final_answer",
+      body: "开头，中间一段，**最后一段**。", turnCompletedAt: "2026-12-01T00:01:02Z" };
+    reconcile([first, final]);
+    check(replies().length === 2 && replies().at(-1) === live, "stored final replaces the fragment once, after commentary");
+    delta("最后一段");
+    send("item/agentMessage/delta", { itemId: "replayed", delta: "旧片段" });
+    check(replies().length === 2, "history received before a replay cannot gain another fragment");
+    send("item/completed", { item: { id: itemId, type: "agentMessage", text: "中间一段" } });
+    check(body(live)._miraSource === final.body && body(live).querySelector("strong")?.textContent === "最后一段",
+      "late notifications cannot corrupt stored Markdown or its copy source");
+
+    // A large last frame must still follow the tail when completion cancels
+    // the queued text render before the next animation frame.
+    const next = "next-turn";
+    const append = text => send("item/agentMessage/delta", { turnId: next, itemId, delta: text });
+    append("第一行");
+    const nextCard = $("#conversationTrace").lastElementChild;
+    await until(() => nextCard._miraViewportVisible, "next answer mounts");
+    const rest = "\n\n正文".repeat(60) + "\n\n**结束**";
+    append(rest);
+    const text = "第一行" + rest;
+    send("item/completed", { turnId: next, item: { id: itemId, type: "agentMessage", text } });
+    append("结束");
+    await delay(100);
+    check(body(nextCard)._miraSource === text && body(nextCard).querySelector("strong")?.textContent === "结束",
+      "completion wins over late deltas in the same item");
+    const scroll = $("#conversationScroll");
+    check(scroll.scrollHeight - scroll.scrollTop - scroll.clientHeight < 3, "completion follows a large final chunk");
+    check(body(live)._miraSource === final.body, "the same item ID in a later turn is independent");
+
+    // The entire stream can also arrive before the first viewport callback.
+    const burst = "burst";
+    for (const part of ["第一行", rest]) send("item/agentMessage/delta", { turnId: burst, itemId, delta: part });
+    send("item/completed", { turnId: burst, item: { id: itemId, type: "agentMessage", text } });
+    await delay(100);
+    check(scroll.scrollHeight - scroll.scrollTop - scroll.clientHeight < 3, "completion follows a same-frame burst");
+
+    // Keep synthetic records out of the real reader's cache.
+    agent.transcriptItems = transcriptItems;
+    const version = (await state()).version + 1;
+    await fetch("/__test/state", { method: "POST", body: JSON.stringify({ version }) });
+    const read = loadAgentTranscript(threadId, null, { preserveLoaded: true });
+    send("thread/status/changed", { status: { type: "idle" } });
+    await read;
+    check(agent.transcriptActivityCount === version * 10, "status during the last history request cannot suppress reconciliation");
+    return "passed: turn ownership, partial stream, late events, final frame and history race";
+  } finally {
+    agent.transcriptItems = transcriptItems;
+    renderTranscript(null, { anchorBottom: true });
+  }
 }

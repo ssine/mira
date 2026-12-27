@@ -17,7 +17,14 @@ message inside the reading area must never be empty.
   differ. Cards, groups, expanded details, decoded images and mounted tool rows
   keep their elements. Nothing is detached and rebuilt.
 - A streamed message whose stored record arrives under another key keeps its
-  card; the old key remains an alias for late notifications.
+  card. Keep the old key as an alias. A delta can be the first event seen on
+  reconnect, so its turn ID takes precedence over the currently selected turn.
+  A stored final answer can replace an unfinished fragment from that turn even
+  when the rollout has no item ID. Once stored, it wins over delayed deltas and
+  duplicate completions.
+- Reconcile history with the cards present when the read returns. A concurrent
+  status notification must not discard the last read. If completion cancels a
+  queued frame, retain its bottom-follow decision unless the reader scrolled.
 - Footers and group summaries are written for changed turns and groups only.
 - An outline tool range is one page whatever snapshot its cursor names. It is
   re-read when the tool gained records, not once per background read.

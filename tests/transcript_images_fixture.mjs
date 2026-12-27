@@ -68,8 +68,13 @@ export async function startTranscriptFixture({ port = 0 } = {}) {
       response.setHeader("Content-Security-Policy", "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; connect-src 'self' ws: wss:");
       let content = await fs.readFile(file);
       if (resource === "app.js") content = content.toString().replace(/^void bootstrap\(\);$/m,
-        `window.transcriptRegression = { loadAgentTranscript, compactionSummaryKeys, mergeTranscriptItems, renderTranscript, upsertTrace, liveTraceKey, traceViewport, queueTraceStreamRender, agent };
+        `window.transcriptRegression = { loadAgentTranscript, compactionSummaryKeys, mergeTranscriptItems, renderTranscript, upsertTrace, liveTraceKey, traceViewport, queueTraceStreamRender, handleAgentNotification, agent };
         void bootstrap();
+        if (new URL(location.href).searchParams.has("streamTest")) {
+          import("/__test/scenarios.mjs").then(m => m.verifyStreamTail()).then(
+            result => document.documentElement.dataset.streamTest = result,
+            error => document.documentElement.dataset.streamTest = error.message);
+        }
         if (new URL(location.href).searchParams.has("scrollTest")) {
           import("/__test/scroll-scenarios.mjs").then(m => m.runScrollChecks()).then(
             result => document.documentElement.dataset.scrollTest = result,

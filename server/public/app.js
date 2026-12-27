@@ -295,6 +295,7 @@ const agent = {
   transcriptThreadId: null,
   transcriptGeneration: null,
   transcriptItems: [],
+  transcriptFinalAnswers: new Map(),
   transcriptCursor: null,
   transcriptTotal: 0,
   transcriptLoadingOlder: false,
@@ -4347,7 +4348,12 @@ function watchTraceBody(card) {
 }
 
 function traceNearBottom(_trace, threshold = 96) {
-  return conversationScroll(traceScroller()).nearBottom(threshold);
+  const scroller = traceScroller();
+  // A final chunk can grow by more than the threshold before its queued
+  // frame runs. Completion and history rendering can cancel that frame.
+  const pending = traceStreamRenders.get($("#conversationTrace").lastElementChild);
+  const following = pending?.follow && scroller.scrollTop === pending.scrollTop;
+  return conversationScroll(scroller).nearBottom(following ? Infinity : threshold);
 }
 
 function scrollTraceToBottom() {
@@ -4765,12 +4771,19 @@ function openNodeFile(path, line = null, context = {}, { type = "" } = {}) {
   return Promise.resolve();
 }
 
-function appendTraceText(key, kind, title, delta, status = "运行中") {
+function appendTraceText(params, fallbackId, kind, title, delta) {
   if (!delta) return;
-  const trace = $("#conversationTrace");
-  const existing = traceCard(key);
-  const effectiveTitle = existing?.dataset.traceTitle || title;
-  const card = existing ?? upsertTrace(key, kind, effectiveTitle, undefined, status, { autoScroll: false, turnId: agent.turnId });
+  if (kind === "assistant" && agent.transcriptFinalAnswers.has(params.turnId)) return;
+  const key = liveTraceKey(params, params.itemId ?? fallbackId);
+  const card = traceCard(key);
+  if (!card) {
+    // A resumed stream may start mid-item, before turn/started or a poll.
+    upsertTrace(key, kind, title, delta, "运行中", { turnId: params.turnId ?? agent.turnId });
+    // Mount a new tail before more chunks arrive within the same frame.
+    if (kind === "assistant" && traceNearBottom()) traceViewport().settle();
+    return;
+  }
+  if (kind === "assistant" && (card._miraItem || card._miraCompletedAt)) return;
   const body = card.querySelector(".trace-body");
   queueTraceStreamRender(card, `${body._miraSource ?? body.textContent ?? ""}${delta}`, kind, true, delta);
 }
@@ -4860,6 +4873,7 @@ function resetAgentTranscript(threadId = null) {
   agent.transcriptThreadId = threadId;
   agent.transcriptGeneration = null;
   agent.transcriptItems = [];
+  agent.transcriptFinalAnswers.clear();
   traceViewport.renderer?.clear();
   traceCardIndex.clear();
   agent.transcriptCursor = null;
@@ -5363,16 +5377,30 @@ function renderTranscript(fallbackThread, options = {}) {
     }
     return turnKnowledge.get(turnId);
   };
-  // A message that streamed here keeps its card when its stored record arrives
-  // under another key; a new card would briefly show an empty message.
+  // Rollout agent_message records often have no live item ID. A viewer
+  // joining mid-stream can have only a fragment, so exact text alone cannot
+  // reconcile the final reply. Only a finished answer may claim that tail.
+  const liveTail = new Map();
+  for (const card of liveCards) {
+    if (card.dataset.traceKind === "assistant" && card.dataset.turnId && !card._miraItem) {
+      liveTail.set(card.dataset.turnId, card);
+    }
+  }
   let liveByBody = null;
   const adoptLiveCard = (key, item) => {
     if (!["user", "assistant", "reasoning"].includes(item.kind) || !item.body) return undefined;
     liveByBody ??= new Map(previousCards.filter(card => isLive(card) && !visibleKeys.has(card.dataset.traceKey))
       .map(card => [narrativeKey(card.dataset.turnId, card.dataset.traceKind, narrativeBody(card)), card]));
-    const body = narrativeKey(item.turnId, item.kind, item.body), card = liveByBody.get(body);
+    const body = narrativeKey(item.turnId, item.kind, item.body);
+    let card = liveByBody.get(body);
+    if (!card && agent.transcriptFinalAnswers.get(item.turnId) === item) {
+      const tail = liveTail.get(item.turnId);
+      if (tail && !visibleKeys.has(tail.dataset.traceKey) &&
+          (!tail._miraCompletedAt || item.body.includes(narrativeBody(tail)))) card = tail;
+    }
     if (!card) return undefined;
-    liveByBody.delete(body);
+    liveByBody.delete(narrativeKey(item.turnId, item.kind, narrativeBody(card)));
+    if (liveTail.get(item.turnId) === card) liveTail.delete(item.turnId);
     card._miraLiveKey = card.dataset.traceKey; // Late live notifications still find it.
     card.dataset.traceKey = key;
     delete card.dataset.pendingUser;
@@ -5391,7 +5419,17 @@ function renderTranscript(fallbackThread, options = {}) {
   };
   const keyOf = item => item.itemId ? liveTraceKey({ turnId: item.turnId }, item.itemId) : item.key;
   const visibleKeys = new Set();
-  for (const item of visibleItems) if (!summaryKeys.has(item.key)) visibleKeys.add(keyOf(item));
+  agent.transcriptFinalAnswers.clear();
+  for (const item of visibleItems) {
+    if (summaryKeys.has(item.key)) continue;
+    visibleKeys.add(keyOf(item));
+    // Older rollouts omit phase. Their turn timing applies to every reply,
+    // so only the last answer is the terminal one.
+    if (item.kind === "assistant" && item.turnId && (item.phase === "final_answer" ||
+        !item.phase && (item.turnCompletedAt || Number.isFinite(item.turnElapsedMs)))) {
+      agent.transcriptFinalAnswers.set(item.turnId, item);
+    }
+  }
   for (const item of visibleItems) {
     if (summaryKeys.has(item.key)) continue;
     const diagnosticKey = item.kind === "error" ? JSON.stringify([agent.threadId, item.turnId ?? "unscoped"]) : null;
@@ -5589,7 +5627,6 @@ async function loadAgentTranscript(threadId, fallbackThread = null, options = {}
   if (isNativeEngine(engineOf(threadId))) return loadClaudeTranscript(threadId, options);
   const epoch = agent.selectionEpoch;
   const request = ++agent.transcriptRequest;
-  const liveRevision = agent.liveRevision;
   const transcript = await readCodexTranscript(threadId, options);
   if (agent.threadId !== threadId || agent.selectionEpoch !== epoch || request !== agent.transcriptRequest) return transcript;
 
@@ -5597,6 +5634,7 @@ async function loadAgentTranscript(threadId, fallbackThread = null, options = {}
   scheduleTranscriptCosts(threadId, transcript);
   const sameThread = agent.transcriptThreadId === threadId &&
     agent.transcriptGeneration === transcript.generation;
+  const firstRead = agent.transcriptThreadId === threadId && agent.transcriptGeneration === null;
   const tailVersion = transcript.storeVersion == null ? null
     : JSON.stringify([transcript.generation, transcript.storeVersion, transcript.itemCount]);
   if (sameThread && options.preserveLoaded && !options.prepend && options.cursor == null && tailVersion !== null &&
@@ -5633,11 +5671,11 @@ async function loadAgentTranscript(threadId, fallbackThread = null, options = {}
     agent.transcriptOutline = completeOutline;
   }
   agent.transcriptTotal = transcript.totalTraceItems ?? agent.transcriptItems.length;
-  // Do not replace live output that arrived after this HTTP snapshot began.
-  if (agent.liveRevision !== liveRevision && agent.transcriptThreadId === threadId && options.preserveLoaded) return transcript;
+  // Reconcile against the live cards at response time. Dropping the entire
+  // read on a concurrent notification can lose the only completion snapshot.
   renderTranscript(fallbackThread, {
     preserveViewport,
-    preserveLive: options.preserveLoaded && sameThread,
+    preserveLive: firstRead || (sameThread && options.preserveLoaded),
     anchorBottom,
   });
   if (!options.prepend && options.cursor == null) {
@@ -6071,6 +6109,9 @@ function handleAgentNotification(message) {
     const itemKey = liveTraceKey(params, item.id ?? (view.kind === "user" ? "current-user" : method));
     if (view.kind === "user") reconcilePendingUserTrace(itemKey, view.body);
     const existing = traceCard(itemKey);
+    // Late events can address an alias already adopted by canonical history.
+    if (view.kind === "assistant" && (agent.transcriptFinalAnswers.has(params.turnId) || existing?._miraItem ||
+        method === "item/started" && existing?._miraCompletedAt)) return;
     const emptyNarrative = ["assistant", "reasoning"].includes(view.kind) && !view.body;
     if (emptyNarrative && !existing) return;
     const completedAt = method.endsWith("completed") ? item.completedAt ?? new Date().toISOString() : undefined;
@@ -6085,7 +6126,7 @@ function handleAgentNotification(message) {
     return;
   }
   if (method === "item/agentMessage/delta") {
-    appendTraceText(liveTraceKey(params, params.itemId ?? "assistant"), "assistant", "Codex", params.delta ?? "");
+    appendTraceText(params, "assistant", "assistant", "Codex", params.delta ?? "");
     return;
   }
   if (method === "item/reasoning/summaryTextDelta") {
@@ -6097,11 +6138,11 @@ function handleAgentNotification(message) {
     return;
   }
   if (method === "item/plan/delta") {
-    appendTraceText(liveTraceKey(params, params.itemId ?? "plan"), "reasoning", "计划", params.delta ?? "");
+    appendTraceText(params, "plan", "reasoning", "计划", params.delta ?? "");
     return;
   }
   if (["item/commandExecution/outputDelta", "item/fileChange/outputDelta", "item/mcpToolCall/progress"].includes(method)) {
-    appendTraceText(liveTraceKey(params, params.itemId ?? "tool"), "tool", "工具输出", params.delta ?? params.message ?? "");
+    appendTraceText(params, "tool", "tool", "工具输出", params.delta ?? params.message ?? "");
     return;
   }
   if (method === "error" || method === "warning") {
