@@ -17,6 +17,9 @@ func (server *Server) routeNodeNotifications(ctx context.Context, w http.Respons
 	if r.URL.Path == "/v1/notifications/alerts" {
 		return true, server.postNodeAlert(ctx, w, r)
 	}
+	if r.URL.Path == "/v1/notifications/alerts/dismiss" {
+		return true, server.dismissNodeAlerts(ctx, w, r)
+	}
 	if r.URL.Path != "/v1/push/node-subscription" {
 		return false, nil
 	}
@@ -177,12 +180,12 @@ func (server *Server) processNodeNotificationWith(ctx context.Context, sender no
 	// or after its acknowledgement. Match the exact generation and reply in
 	// all three cases. Pending deliveries take priority over old dismissals.
 	err = tx.QueryRow(ctx, `SELECT d.delivery_id,d.node_id,d.thread_id,d.title,d.store_id,d.generation,d.expires_at,d.kind,d.body,d.level,d.url,
- r.item_count IS NOT NULL, d.dismiss_after IS NOT NULL
+ (r.item_count IS NOT NULL) OR (d.kind='alert' AND d.dismiss_after IS NOT NULL), d.dismiss_after IS NOT NULL
  FROM mira_node_notification_deliveries d
  JOIN mira_node_notification_subscriptions s USING(node_id) JOIN mira_admin_sessions a USING(session_id) JOIN codex_nodes n USING(node_id)
  LEFT JOIN mira_thread_read_positions r ON r.store_id=d.store_id AND r.thread_id=d.thread_id
  AND r.generation=d.generation AND r.item_count>=d.read_item_seq
- WHERE ((NOT d.finished AND d.next_attempt_at<=now()) OR (d.dismiss_after<=now() AND r.item_count IS NOT NULL))
+ WHERE ((NOT d.finished AND d.next_attempt_at<=now()) OR (d.dismiss_after<=now() AND (r.item_count IS NOT NULL OR d.kind='alert')))
  AND d.expires_at>now() AND a.revoked_at IS NULL AND a.expires_at>now() AND n.approval_status='approved'
  ORDER BY d.finished,CASE WHEN d.finished THEN d.dismiss_after ELSE d.next_attempt_at END,d.created_at
  LIMIT 1 FOR UPDATE OF d SKIP LOCKED`).Scan(
@@ -377,4 +380,57 @@ func (server *Server) postNodeAlert(ctx context.Context, w http.ResponseWriter, 
 		return err
 	}
 	return writeJSON(w, 202, map[string]any{"queued": len(deliveries), "deliveryIds": deliveries, "expiresInSeconds": int64(nodeAlertLifetime / time.Second)})
+}
+
+// dismissNodeAlerts cancels queued system alerts before delivery or schedules a
+// dismissal frame for alerts already posted to Android devices.
+func (server *Server) dismissNodeAlerts(ctx context.Context, w http.ResponseWriter, r *http.Request) error {
+	if r.Method != http.MethodPost {
+		return foundation.WriteErrorJSON(w, 405, "method not allowed", "method_not_allowed")
+	}
+	principal, err := server.authorize(ctx, w, r, "trusted", authOptions{CSRF: true, ClientType: "cli"})
+	if err != nil || principal == nil {
+		return err
+	}
+	var body struct {
+		DeliveryIDs []string `json:"deliveryIds"`
+	}
+	if err = foundation.ReadJSON(r, &body, 8*1024); err != nil {
+		return err
+	}
+	if len(body.DeliveryIDs) == 0 || len(body.DeliveryIDs) > 64 {
+		return &HTTPError{Status: 400, Code: "invalid_alert", Message: "provide 1 to 64 deliveryIds"}
+	}
+	ids := make([]string, 0, len(body.DeliveryIDs))
+	for _, id := range body.DeliveryIDs {
+		id = strings.ToLower(strings.TrimSpace(id))
+		if !claudeUUID(id) {
+			return &HTTPError{Status: 400, Code: "invalid_alert", Message: "deliveryIds must be UUIDs"}
+		}
+		ids = append(ids, id)
+	}
+	tx, err := server.pool.Begin(ctx)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback(ctx)
+	tagDismissed, err := tx.Exec(ctx, `UPDATE mira_node_notification_deliveries
+ SET dismiss_after=now(), expires_at=GREATEST(expires_at, now()+interval '1 hour')
+ WHERE delivery_id=ANY($1::uuid[]) AND kind='alert' AND finished`, ids)
+	if err != nil {
+		return err
+	}
+	tagCancelled, err := tx.Exec(ctx, `UPDATE mira_node_notification_deliveries
+ SET finished=true, dismiss_after=NULL
+ WHERE delivery_id=ANY($1::uuid[]) AND kind='alert' AND NOT finished`, ids)
+	if err != nil {
+		return err
+	}
+	if err = tx.Commit(ctx); err != nil {
+		return err
+	}
+	return writeJSON(w, 200, map[string]any{
+		"cancelled": tagCancelled.RowsAffected(),
+		"dismissed": tagDismissed.RowsAffected(),
+	})
 }

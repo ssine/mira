@@ -1755,11 +1755,19 @@ func RunCLI(ctx context.Context, args []string, stdin io.Reader, stdout, stderr 
 		result, err = client.runSite(commandCtx, remaining[1:])
 	case "notify":
 		result, err = client.runNotify(commandCtx, remaining[1:])
-	case "agent":
+	case "template", "templates":
 		if len(remaining) != 2 || remaining[1] != "list" {
-			err = errors.New("usage: mira agent list")
+			err = errors.New("usage: mira template list")
 		} else {
+			result, err = client.runCollaboration(commandCtx, []string{"templates"}, stdin)
+		}
+	case "agent":
+		if len(remaining) == 2 && remaining[1] == "list" {
 			result, err = client.runCollaboration(commandCtx, []string{"agents"}, stdin)
+		} else if len(remaining) == 2 && remaining[1] == "presets" {
+			result, err = client.runCollaboration(commandCtx, []string{"presets"}, stdin)
+		} else {
+			err = errors.New("usage: mira agent list|presets")
 		}
 	case "conversation", "conversations":
 		if len(remaining) > 1 && remaining[1] != "search" && remaining[1] != "read" {

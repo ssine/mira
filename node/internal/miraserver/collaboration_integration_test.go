@@ -662,3 +662,75 @@ func TestCollaborationScrubsOutstandingTopics(t *testing.T) {
 		}
 	}
 }
+
+func TestCollaborationDynamicTargetsAndTemplateCreate(t *testing.T) {
+	f := newClaudeFixture(t)
+	ctx := context.Background()
+	h := executionHistoryFixture{t: t, pool: f.server.pool}
+
+	// Register a custom template & preset and two Claude accounts on the node.
+	tplID := uuidClaude()
+	h.exec("INSERT INTO mira_prompt_templates(id,name,prompt) VALUES($1,'办公动态调研','参与者：{{selected_agents}}，目录：{{cwd}}')", tplID)
+	accA, accB := uuidClaude(), uuidClaude()
+	h.exec("INSERT INTO mira_claude_accounts(node_account_id,node_id,name,enabled,configured) VALUES($1,$3,'Alpha',true,true),($2,$3,'Beta',true,true)", accA, accB, f.nodeID)
+	presetTargets, _ := json.Marshal([]agentPresetTarget{
+		{Engine: "claude", NodeID: f.nodeID, NodeAccountID: accA, Model: "opus", Effort: "high"},
+		{Engine: "claude", NodeID: f.nodeID, NodeAccountID: accB, Model: "sonnet", Effort: "medium"},
+	})
+	h.exec("INSERT INTO mira_agent_presets(preset_id,name,targets) VALUES($1,'TwoAgents',$2::jsonb)", uuidClaude(), string(presetTargets))
+
+	// Node CLI can list templates & presets (read-only).
+	if st, raw := f.request("GET", collabPrefix+"templates", nil, map[string]string{"Authorization": "Bearer " + f.token, "X-Mira-Client-Type": "cli"}); st != 200 || !strings.Contains(string(raw), "办公动态调研") {
+		t.Fatalf("node GET templates failed: %d %s", st, raw)
+	}
+	if st, raw := f.request("GET", "/v1/agent-presets", nil, map[string]string{"Authorization": "Bearer " + f.token, "X-Mira-Client-Type": "cli"}); st != 200 || !strings.Contains(string(raw), "TwoAgents") {
+		t.Fatalf("node GET presets failed: %d %s", st, raw)
+	}
+	// Node CLI cannot mutate templates.
+	if st, _ := f.request("POST", collabPrefix+"templates", promptConfiguration{Name: "Bad", Prompt: "x"}, map[string]string{"Authorization": "Bearer " + f.token, "X-Mira-Client-Type": "cli"}); st != 403 {
+		t.Fatalf("node POST templates should be 403, got %d", st)
+	}
+
+	// Create a conversation using template + dynamic team via node CLI.
+	got := f.collabCLI("create", collaborationInput{
+		RequestID: uuidClaude(),
+		Agent:     accA,
+		Cwd:       "/work",
+		Message:   "调研存储架构边界",
+		Template:  "办公动态调研",
+		Preset:    "TwoAgents",
+	}, 200)
+	target, _ := got["targetId"].(string)
+	if !claudeUUID(target) {
+		t.Fatalf("missing created targetId: %v", got)
+	}
+	prompt1, err := f.server.withPrompt(ctx, target, "")
+	if err != nil || !strings.Contains(prompt1, "a1 (claude opus high)") || !strings.Contains(prompt1, "a2 (claude sonnet medium)") {
+		t.Fatalf("turn-1 template prompt not bound: %q %v", prompt1, err)
+	}
+
+	// Dynamically swap the research team to a single agent [Beta].
+	f.collabCLI("targets", collaborationInput{}, 400)
+	st, raw := f.request("POST", collabPrefix+"targets", promptConfiguration{ThreadID: target, Team: []string{"Beta"}}, map[string]string{"Authorization": "Bearer " + f.token, "X-Mira-Client-Type": "cli"})
+	if st != 200 || !strings.Contains(string(raw), accB) {
+		t.Fatalf("update targets failed: %d %s", st, raw)
+	}
+	prompt2, err := f.server.withPrompt(ctx, target, "")
+	if err != nil || !strings.Contains(prompt2, "a1 (claude  )") || strings.Contains(prompt2, "a2 (") {
+		t.Fatalf("updated prompt mismatch: %q %v", prompt2, err)
+	}
+	agents, err := f.server.collaborationAgents(ctx, target)
+	if err != nil || len(agents) != 1 || agents[0].NodeAccountID != accB {
+		t.Fatalf("updated agents mismatch: %+v %v", agents, err)
+	}
+
+	// Clear team -> reverts cleanly to single-agent.
+	st, raw = f.request("POST", collabPrefix+"targets", promptConfiguration{ThreadID: target}, map[string]string{"Authorization": "Bearer " + f.token, "X-Mira-Client-Type": "cli"})
+	if st != 200 {
+		t.Fatalf("clear targets failed: %d %s", st, raw)
+	}
+	prompt3, err := f.server.withPrompt(ctx, target, "")
+	if err != nil || !strings.Contains(prompt3, "单 Agent") {
+		t.Fatalf("cleared prompt mismatch: %q %v", prompt3, err)
+	}
+}

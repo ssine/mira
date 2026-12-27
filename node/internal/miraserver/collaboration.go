@@ -33,16 +33,26 @@ type originalTask struct {
 	Text        string               `json:"text"`
 	Attachments []originalAttachment `json:"attachments,omitempty"`
 }
+type collaborationTemplateSpec struct {
+	Name    string              `json:"name"`
+	Body    string              `json:"body"`
+	TopicID string              `json:"topicId,omitempty"`
+	Targets []agentPresetTarget `json:"targets,omitempty"`
+}
 type collaborationInput struct {
-	TopicID    string   `json:"topicId,omitempty"`
-	RequestID  string   `json:"requestId"`
-	Source     string   `json:"sourceId"`
-	Target     string   `json:"targetId"`
-	Agent      string   `json:"agent"`
-	Cwd        string   `json:"cwd"`
-	Message    string   `json:"message"`
-	Notify     bool     `json:"notify"`
-	RequestIDs []string `json:"requestIds,omitempty"`
+	TopicID    string              `json:"topicId,omitempty"`
+	RequestID  string              `json:"requestId"`
+	Source     string              `json:"sourceId"`
+	Target     string              `json:"targetId"`
+	Agent      string              `json:"agent"`
+	Cwd        string              `json:"cwd"`
+	Message    string              `json:"message"`
+	Notify     bool                `json:"notify"`
+	RequestIDs []string            `json:"requestIds,omitempty"`
+	Template   string              `json:"template,omitempty"`
+	Preset     string              `json:"preset,omitempty"`
+	Team       []string            `json:"team,omitempty"`
+	Targets    []agentPresetTarget `json:"targets,omitempty"`
 }
 type collaborationAgent struct {
 	agentPresetTarget
@@ -50,10 +60,11 @@ type collaborationAgent struct {
 	Name string `json:"name,omitempty"`
 }
 type collaborationPayload struct {
-	Attachments []originalAttachment `json:"attachments,omitempty"`
-	Agent       agentPresetTarget    `json:"agent"`
-	Cwd         string               `json:"cwd"`
-	Text        string               `json:"text"`
+	Attachments []originalAttachment       `json:"attachments,omitempty"`
+	Agent       agentPresetTarget          `json:"agent"`
+	Cwd         string                     `json:"cwd"`
+	Text        string                     `json:"text"`
+	Template    *collaborationTemplateSpec `json:"template,omitempty"`
 }
 type conversationEndpoint struct {
 	agentPresetTarget
@@ -160,11 +171,20 @@ func (s *Server) collaborationAgents(ctx context.Context, root string) ([]collab
 func (s *Server) routeCollaboration(ctx context.Context, w http.ResponseWriter, r *http.Request) error {
 	op := strings.TrimPrefix(r.URL.Path, collabPrefix)
 	scope := "node"
+	adminHandler := false
 	switch op {
-	case "wake":
+	case "wake", "targets":
 		scope = "trusted"
-	case "templates", "configure", "overview", "control", "render", "parents", "activity":
+	case "templates":
+		adminHandler = true
+		if r.Method == http.MethodGet {
+			scope = "trusted"
+		} else {
+			scope = "admin"
+		}
+	case "configure", "overview", "control", "render", "parents", "activity":
 		scope = "admin"
+		adminHandler = true
 	}
 	p, err := s.authorize(ctx, w, r, scope, authOptions{ClientType: "cli", CSRF: true})
 	if err != nil || p == nil {
@@ -173,7 +193,10 @@ func (s *Server) routeCollaboration(ctx context.Context, w http.ResponseWriter, 
 	if op == "wake" {
 		return s.routeWake(ctx, w, r, p.NodeID)
 	}
-	if scope == "admin" {
+	if op == "targets" {
+		return s.updateCollaborationTargets(ctx, w, r, p.NodeID)
+	}
+	if adminHandler {
 		return s.collaborationAdmin(ctx, w, r, op)
 	}
 	var in collaborationInput
@@ -323,6 +346,45 @@ func (s *Server) queueCollaboration(ctx context.Context, op, caller, root string
 		}
 		if !claudeCwd(body.Cwd, n.Platform) {
 			return collabError(400, "Choose an absolute --cwd on the execution Node")
+		}
+		if in.Template != "" || in.Preset != "" || len(in.Team) > 0 || len(in.Targets) > 0 {
+			if in.TopicID != "" {
+				return collabError(400, "Cannot combine --original with --template or --team")
+			}
+			tplName, tplBody, e := s.resolveCollaborationTemplate(ctx, in.Template)
+			if e != nil {
+				return e
+			}
+			tplTargets, e := s.resolveCollaborationTargets(ctx, in.Targets, in.Team, in.Preset)
+			if e != nil {
+				return e
+			}
+			if tplBody == "" && len(tplTargets) > 0 {
+				tplName = "动态协作"
+				tplBody = "你可以调用以下 Agent 参与调研与协作：{{selected_agents}}"
+			}
+			if len(tplTargets) == 0 && strings.Contains(tplBody, "{{selected_agents}}") {
+				return collabError(400, "请先选择参与协作的 Agent")
+			}
+			tplTopicID := ""
+			if len(tplTargets) > 0 {
+				tplTopicID = uuid.NewString()
+			}
+			if _, e = renderPrompt(promptConfiguration{
+				Name:    tplName,
+				Prompt:  tplBody,
+				Targets: tplTargets,
+				Cwd:     body.Cwd,
+				TopicID: tplTopicID,
+			}); e != nil {
+				return e
+			}
+			body.Template = &collaborationTemplateSpec{
+				Name:    tplName,
+				Body:    tplBody,
+				TopicID: tplTopicID,
+				Targets: tplTargets,
+			}
 		}
 	} else {
 		if in.Source != "" && strings.EqualFold(in.Target, in.Source) {

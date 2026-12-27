@@ -20,7 +20,10 @@ type promptConfiguration struct {
 	Prompt    string              `json:"prompt"`
 	Revision  int64               `json:"revision,omitempty"`
 	ThreadID  string              `json:"threadId,omitempty"`
+	SourceID  string              `json:"sourceId,omitempty"`
 	Targets   []agentPresetTarget `json:"targets,omitempty"`
+	Team      []string            `json:"team,omitempty"`
+	Preset    string              `json:"preset,omitempty"`
 	Cwd       string              `json:"cwd,omitempty"`
 	Action    string              `json:"action,omitempty"`
 	TopicID   string              `json:"topicId,omitempty"`
@@ -43,11 +46,21 @@ func renderPrompt(c promptConfiguration) (string, error) {
 	if id == "" {
 		id = "(mira conversation self)"
 	}
-	prompt := strings.NewReplacer("{{selected_agents}}", strings.Join(agents, ", "), "{{cwd}}", c.Cwd, "{{current_conversation_id}}", id).Replace(c.Prompt)
+	selectedLabel := strings.Join(agents, ", ")
+	if len(agents) == 0 {
+		selectedLabel = "（当前未指定协作 Agent，请单 Agent 直接完成）"
+	}
+	prompt := strings.NewReplacer("{{selected_agents}}", selectedLabel, "{{cwd}}", c.Cwd, "{{current_conversation_id}}", id).Replace(c.Prompt)
 	if len(agents) > 0 {
-		prompt += "\n\nMira CLI · 仅供主持人使用\n" +
-			"使用上文提供的 Mira CLI 绝对路径。逐个编号执行 conversation create --agent a1 --original " + c.TopicID + " --notify-on-complete，将 a1 换成对应编号。Mira 按课题 ID 直接投递原文和附件引用，重复执行相同命令返回同一请求。可加 --cwd 指定已准备好的绝对路径，默认使用本次课题的工作目录。后续新任务可用 --stdin 输入正文。\n" +
-			"用 conversation send <对话ID> --stdin 继续已有对话。create 和 send 可选 --notify-on-complete，订阅后可结束当前回合，待通知唤醒。也可用 conversation wait <请求ID> ... --timeout 30m 主动等待。用 conversation read <对话ID> 阅读成果，conversation cancel <请求ID> 中断指定任务。保留请求 ID，回执不确定时先查状态，不要重复发起任务。"
+		if c.TopicID != "" {
+			prompt += "\n\nMira CLI · 仅供主持人使用\n" +
+				"使用上文提供的 Mira CLI 绝对路径。逐个编号执行 conversation create --agent a1 --original " + c.TopicID + " --notify-on-complete，将 a1 换成对应编号。Mira 按课题 ID 直接投递原文和附件引用，重复执行相同命令返回同一请求。可加 --cwd 指定已准备好的绝对路径，默认使用本次课题的工作目录。后续新任务可用 --stdin 输入正文。\n" +
+				"用 conversation send <对话ID> --stdin 继续已有对话。create 和 send 可选 --notify-on-complete，订阅后可结束当前回合，待通知唤醒。也可用 conversation wait <请求ID> ... --timeout 30m 主动等待。用 conversation read <对话ID> 阅读成果，conversation cancel <请求ID> 中断指定任务。保留请求 ID，回执不确定时先查状态，不要重复发起任务。"
+		} else {
+			prompt += "\n\nMira CLI · 仅供主持人使用\n" +
+				"使用上文提供的 Mira CLI 绝对路径。当前可用参与者编号见上文（可用 mira agent list 核对最新分组），按需执行 conversation create --agent a1 --cwd <绝对路径> --stdin --notify-on-complete 创建子对话，将 a1 换成对应编号。\n" +
+				"用 conversation send <对话ID> --stdin 继续已有对话，用 conversation team --agents <选择器,...> 可随时动态调整参与者组。create 和 send 可选 --notify-on-complete，订阅后可结束当前回合，待通知唤醒。也可用 conversation wait <请求ID> ... --timeout 30m 主动等待。用 conversation read <对话ID> 阅读成果，conversation cancel <请求ID> 中断指定任务。保留请求 ID，回执不确定时先查状态，不要重复发起任务。"
+		}
 	}
 	return prompt, nil
 }
@@ -341,12 +354,210 @@ func (s *Server) collaborationOverview(ctx context.Context, w http.ResponseWrite
 		return err
 	}
 	var name, state string
-	var collaborative bool
-	err = s.pool.QueryRow(ctx, "SELECT template_name,state,jsonb_array_length(targets)>0 FROM mira_collaboration_runs WHERE root_id=$1", root).Scan(&name, &state, &collaborative)
+	var targets []agentPresetTarget
+	err = s.pool.QueryRow(ctx, "SELECT template_name,state,targets FROM mira_collaboration_runs WHERE root_id=$1", root).Scan(&name, &state, &targets)
 	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 		return err
 	}
-	return writeJSON(w, 200, map[string]any{"rootId": root, "name": name, "state": state, "collaborative": collaborative || len(data) > 0, "data": data})
+	if targets == nil {
+		targets = []agentPresetTarget{}
+	}
+	return writeJSON(w, 200, map[string]any{"rootId": root, "name": name, "state": state, "targets": targets, "collaborative": len(targets) > 0 || len(data) > 0, "data": data})
+}
+
+func (s *Server) resolveCollaborationTemplate(ctx context.Context, selector string) (name, body string, err error) {
+	selector = strings.TrimSpace(selector)
+	if selector == "" {
+		return "", "", nil
+	}
+	if strings.EqualFold(selector, "auto") || selector == "自动协作" {
+		return "自动协作", collaborationPrompt, nil
+	}
+	if claudeUUID(selector) {
+		err = s.pool.QueryRow(ctx, "SELECT name,prompt FROM mira_prompt_templates WHERE id=$1::uuid", selector).Scan(&name, &body)
+	} else {
+		err = s.pool.QueryRow(ctx, "SELECT name,prompt FROM mira_prompt_templates WHERE lower(name)=lower($1) ORDER BY updated_at DESC LIMIT 1", selector).Scan(&name, &body)
+	}
+	if errors.Is(err, pgx.ErrNoRows) {
+		return "", "", collabError(404, "Template not found: "+selector)
+	}
+	return name, body, err
+}
+
+func (s *Server) lookupPresetTargets(ctx context.Context, selector string) ([]agentPresetTarget, error) {
+	selector = strings.TrimSpace(selector)
+	if selector == "" {
+		return nil, nil
+	}
+	var raw []byte
+	var err error
+	if claudeUUID(selector) {
+		err = s.pool.QueryRow(ctx, "SELECT targets FROM mira_agent_presets WHERE preset_id=$1::uuid", selector).Scan(&raw)
+	} else {
+		err = s.pool.QueryRow(ctx, "SELECT targets FROM mira_agent_presets WHERE lower(name)=lower($1) ORDER BY updated_at DESC LIMIT 1", selector).Scan(&raw)
+	}
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, collabError(404, "Agent preset not found: "+selector)
+	}
+	if err != nil {
+		return nil, err
+	}
+	var targets []agentPresetTarget
+	if err = json.Unmarshal(raw, &targets); err != nil {
+		return nil, err
+	}
+	return targets, nil
+}
+
+func (s *Server) resolveCollaborationTargets(ctx context.Context, explicit []agentPresetTarget, team []string, preset string) ([]agentPresetTarget, error) {
+	var raw []agentPresetTarget
+	switch {
+	case len(explicit) > 0:
+		raw = explicit
+	case strings.TrimSpace(preset) != "":
+		var err error
+		raw, err = s.lookupPresetTargets(ctx, preset)
+		if err != nil {
+			return nil, err
+		}
+	case len(team) > 0:
+		catalog, err := s.collaborationAgents(ctx, "")
+		if err != nil {
+			return nil, err
+		}
+		for _, sel := range team {
+			sel = strings.TrimSpace(sel)
+			if sel == "" {
+				continue
+			}
+			if strings.HasPrefix(strings.ToLower(sel), "preset:") {
+				presetTargets, e := s.lookupPresetTargets(ctx, strings.TrimSpace(sel[len("preset:"):]))
+				if e != nil {
+					return nil, e
+				}
+				raw = append(raw, presetTargets...)
+				continue
+			}
+			var matched agentPresetTarget
+			for _, a := range catalog {
+				if a.ID != sel && !strings.EqualFold(a.Name, sel) && !strings.EqualFold(a.Engine, sel) {
+					continue
+				}
+				if matched.Engine != "" {
+					return nil, collabError(400, "Ambiguous team agent "+sel+", use its exact ID")
+				}
+				matched = a.agentPresetTarget
+			}
+			if matched.Engine == "" {
+				return nil, collabError(400, "Unknown team agent: "+sel)
+			}
+			raw = append(raw, matched)
+		}
+	default:
+		return []agentPresetTarget{}, nil
+	}
+	cleaned, err := validateTargets(raw, 0)
+	if err != nil {
+		return nil, err
+	}
+	for i := range cleaned {
+		if !claudeUUID(cleaned[i].NodeID) {
+			return nil, collabError(400, "Choose an execution Node for each team agent")
+		}
+		if cleaned[i].NodeAccountID == "claude-default" {
+			cleaned[i].NodeAccountID = ""
+		}
+	}
+	return cleaned, nil
+}
+
+// Dynamically adjust the active participant group on a conversation without
+// discarding its template or resetting its thread history.
+func (s *Server) updateCollaborationTargets(ctx context.Context, w http.ResponseWriter, r *http.Request, callerNode string) error {
+	if r.Method != http.MethodPost {
+		return collabError(405, "POST required")
+	}
+	var c promptConfiguration
+	if err := foundation.ReadJSON(r, &c, foundation.DefaultMaxBodyBytes); err != nil {
+		return err
+	}
+	threadID := strings.ToLower(strings.TrimSpace(c.ThreadID))
+	sourceID := strings.ToLower(strings.TrimSpace(c.SourceID))
+	if threadID == "" {
+		threadID = sourceID
+	}
+	if !claudeUUID(threadID) {
+		return collabError(400, "Conversation ID required")
+	}
+	ep, err := s.conversationEndpoint(ctx, threadID)
+	if err != nil {
+		return err
+	}
+	if callerNode != "" && sourceID != "" && sourceID == threadID && ep.NodeID != callerNode {
+		return collabError(403, "Conversation is not running on this Node")
+	}
+	root, _, err := s.collaborationRoot(ctx, threadID, ep)
+	if err != nil {
+		return err
+	}
+	if root == "" {
+		root = threadID
+	}
+	targets, err := s.resolveCollaborationTargets(ctx, c.Targets, c.Team, c.Preset)
+	if err != nil {
+		return err
+	}
+	tx, err := s.pool.Begin(ctx)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback(ctx)
+	if _, err = tx.Exec(ctx, "INSERT INTO mira_collaboration_runs(root_id) VALUES($1) ON CONFLICT DO NOTHING", root); err != nil {
+		return err
+	}
+	var name, body, activeTopic, state string
+	if err = tx.QueryRow(ctx, `SELECT template_name,template_body,coalesce(active_topic_id::text,''),state FROM mira_collaboration_runs WHERE root_id=$1 FOR UPDATE`, root).Scan(&name, &body, &activeTopic, &state); err != nil {
+		return err
+	}
+	if state == "stopped" {
+		return collabError(409, "Collaboration stopped")
+	}
+	if strings.TrimSpace(body) == "" {
+		if len(targets) > 0 {
+			if name == "" {
+				name = "动态协作"
+			}
+			body = "你可以调用以下 Agent 参与调研与协作：{{selected_agents}}"
+		}
+	}
+	rendered := ""
+	if strings.TrimSpace(body) != "" {
+		rendered, err = renderPrompt(promptConfiguration{
+			Name:     name,
+			Prompt:   body,
+			ThreadID: root,
+			Targets:  targets,
+			Cwd:      ep.Cwd,
+			TopicID:  activeTopic,
+		})
+		if err != nil {
+			return err
+		}
+	}
+	if _, err = tx.Exec(ctx, `UPDATE mira_collaboration_runs SET template_name=$2,prompt=$3,targets=$4,template_body=$5 WHERE root_id=$1`,
+		root, name, rendered, targets, body); err != nil {
+		return err
+	}
+	if err = tx.Commit(ctx); err != nil {
+		return err
+	}
+	return writeJSON(w, 200, map[string]any{
+		"rootId":       root,
+		"name":         name,
+		"targets":      targets,
+		"agents":       numberedAgents(targets),
+		"instructions": rendered,
+	})
 }
 
 func (s *Server) controlCollaboration(ctx context.Context, w http.ResponseWriter, c promptConfiguration) error {

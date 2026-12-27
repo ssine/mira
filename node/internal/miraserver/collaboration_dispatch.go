@@ -2,6 +2,8 @@ package miraserver
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"strings"
@@ -14,7 +16,7 @@ import (
 
 // A session is bound before starting its first model turn. In particular, a CLI
 // call made by that very first turn can already resolve its parent and shared run.
-func (s *Server) bindCreation(ctx context.Context, r *collaborationReceipt, target string) error {
+func (s *Server) bindCreation(ctx context.Context, r *collaborationReceipt, b collaborationPayload, target string) error {
 	if !claudeUUID(target) {
 		return errors.New("invalid created conversation ID")
 	}
@@ -27,10 +29,53 @@ func (s *Server) bindCreation(ctx context.Context, r *collaborationReceipt, targ
 	if err = tx.QueryRow(ctx, "SELECT state FROM mira_collaboration_runs WHERE root_id=$1 FOR UPDATE", r.Root).Scan(&state); err != nil {
 		return err
 	}
-	_, err = tx.Exec(ctx, `UPDATE mira_collaboration_requests SET target_id=$2,updated_at=now(),
+	newRoot := r.Root
+	if b.Template != nil {
+		targets := b.Template.Targets
+		if targets == nil {
+			targets = []agentPresetTarget{}
+		}
+		cfg := promptConfiguration{
+			Name:     b.Template.Name,
+			Prompt:   b.Template.Body,
+			ThreadID: target,
+			Targets:  targets,
+			Cwd:      b.Cwd,
+			TopicID:  b.Template.TopicID,
+		}
+		rendered, e := renderPrompt(cfg)
+		if e != nil {
+			return e
+		}
+		if _, err = tx.Exec(ctx, "INSERT INTO mira_collaboration_runs(root_id) VALUES($1) ON CONFLICT DO NOTHING", target); err != nil {
+			return err
+		}
+		if b.Template.TopicID != "" && len(targets) > 0 {
+			topic := &originalTask{Text: b.Text, Attachments: b.Attachments}
+			cfg.Topic = topic
+			raw, e := json.Marshal(cfg)
+			if e != nil {
+				return e
+			}
+			digest := sha256.Sum256(raw)
+			if _, err = tx.Exec(ctx, `INSERT INTO mira_collaboration_topics(topic_id,root_id,digest,targets,cwd,topic)
+ VALUES($1,$2,$3,$4,$5,$6) ON CONFLICT(topic_id) DO NOTHING`, b.Template.TopicID, target, digest[:], targets, b.Cwd, topic); err != nil {
+				return err
+			}
+		}
+		if _, err = tx.Exec(ctx, `UPDATE mira_collaboration_runs SET template_name=$2,prompt=$3,targets=$4,
+ template_body=$5,active_topic_id=NULLIF($6,'')::uuid,state='active' WHERE root_id=$1`,
+			target, b.Template.Name, rendered, targets, b.Template.Body, b.Template.TopicID); err != nil {
+			return err
+		}
+		if r.Source == "" {
+			newRoot = target
+		}
+	}
+	_, err = tx.Exec(ctx, `UPDATE mira_collaboration_requests SET target_id=$2,root_id=$5,updated_at=now(),
  remaining=CASE WHEN source_id IS NOT NULL THEN $3::int-(SELECT count(*)::int FROM mira_collaboration_requests
  WHERE root_id=$4 AND kind='create' AND source_id IS NOT NULL AND (target_id IS NOT NULL OR status NOT IN ('failed','cancelled'))) END
- WHERE id=$1 AND status='dispatching'`, r.ID, target, collaborationLimit, r.Root)
+ WHERE id=$1 AND status='dispatching'`, r.ID, target, collaborationLimit, r.Root, newRoot)
 	if err != nil {
 		return err
 	}
@@ -38,6 +83,7 @@ func (s *Server) bindCreation(ctx context.Context, r *collaborationReceipt, targ
 		return err
 	}
 	r.Target = target
+	r.Root = newRoot
 	return nil
 }
 
@@ -165,6 +211,17 @@ func (s *Server) dispatchCollaboration(ctx context.Context, r *collaborationRece
 				start["serviceTier"] = "priority"
 				params["serviceTier"] = "priority"
 			}
+			if b.Template != nil {
+				if rendered, e := renderPrompt(promptConfiguration{
+					Name:    b.Template.Name,
+					Prompt:  b.Template.Body,
+					Targets: b.Template.Targets,
+					Cwd:     b.Cwd,
+					TopicID: b.Template.TopicID,
+				}); e == nil && rendered != "" {
+					start["developerInstructions"] = rendered
+				}
+			}
 		} else {
 			var raw []byte
 			e = s.pool.QueryRow(ctx, `SELECT e.payload FROM codex_thread_projections p JOIN codex_thread_events e ON
@@ -183,7 +240,7 @@ func (s *Server) dispatchCollaboration(ctx context.Context, r *collaborationRece
 			return
 		}
 		turn, err = s.channel.CollaborationTurn(ctx, target, r.Target, r.ID, start, params, func() { attempted = true }, func(id string) error {
-			if e := s.bindCreation(ctx, r, id); e != nil {
+			if e := s.bindCreation(ctx, r, b, id); e != nil {
 				return e
 			}
 			attempted = false
@@ -237,7 +294,7 @@ func (s *Server) dispatchCollaboration(ctx context.Context, r *collaborationRece
 		} else if err = s.createAgySession(ctx, args, strings.TrimSpace(b.Text) != "", ignore); err != nil {
 			return
 		}
-		if err = s.bindCreation(ctx, r, id); err != nil {
+		if err = s.bindCreation(ctx, r, b, id); err != nil {
 			return "", true, err
 		}
 		delete(args, "title")

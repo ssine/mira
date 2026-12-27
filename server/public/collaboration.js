@@ -86,6 +86,7 @@ export class Collaboration {
     $("#collabSave").onclick = () => this.run(() => this.save());
     $("#collabDelete").onclick = () => this.run(() => this.remove());
     $("#collabApply").onclick = () => this.run(() => this.apply());
+    $("#collabUpdateTargets").onclick = () => this.run(() => this.updateTargets());
     $("#collabClear").onclick = () => { this.pending = null; this.paint(); this.syncComposer(); this.dialog.close(); };
     $("#collabPause").onclick = () => this.run(() => this.control(this.overview.state === "paused" ? "active" : "paused"));
     $("#collabStop").onclick = () => this.run(() => this.control("stopped"));
@@ -108,9 +109,11 @@ export class Collaboration {
     if (id !== this.getThreadId()) return;
     this.templates = templates.data;
     this.picker();
-    this.participantPicker.open(this.pending?.targets || this.templates[0].targets);
+    const initialTargets = this.pending?.targets || this.templates[0]?.targets || this.overview?.targets || [];
+    this.participantPicker.open(initialTargets);
     this.edit(this.pending || this.templates[0]);
     $("#collabClear").hidden = !this.pending;
+    $("#collabUpdateTargets").hidden = !id;
     $("#collabHost").textContent = "当前对话负责主持。每位参与者会各自收到完整原文，主持人按需安排独立工作目录。";
     this.paint();
     this.dialog.showModal();
@@ -156,6 +159,17 @@ export class Collaboration {
     this.templates = this.templates.filter(v => v.id !== t.id);
     this.picker();
     this.edit(this.templates[0]);
+  }
+  async updateTargets() {
+    const id = this.getThreadId();
+    if (!id) throw new Error("请先打开一个对话");
+    const targets = $("#collabUseAgents").checked ? this.participantPicker.selection() : [];
+    const res = await this.post("targets", { threadId: id, targets });
+    const count = (res.targets || []).length;
+    $("#collabError").textContent = count > 0
+      ? `已更新调研 Agent 组（共 ${count} 位，下轮生效）`
+      : "已清空参与者组，切换为单 Agent 执行";
+    await this.refresh(true);
   }
   async apply() {
     const data = this.template();
@@ -309,7 +323,8 @@ export class Collaboration {
     const area = $("#collabActivity");
     area.hidden = !o?.state && !o?.data?.length;
     if (area.hidden) return;
-    $("#collabState").textContent = [o.name, stateName[o.state]].filter(Boolean).join(" · ") || "消息来源";
+    const teamTag = o.targets?.length ? `参与者 ${o.targets.length} 位` : "";
+    $("#collabState").textContent = [o.name, stateName[o.state], teamTag].filter(Boolean).join(" · ") || "消息来源";
     $("#collabStop").hidden = !active;
     $("#collabStop").textContent = single ? "停用模板" : "停止协作";
     $("#collabPause").hidden = !active || single;

@@ -85,3 +85,72 @@ func TestCollaborationOriginalCLI(t *testing.T) {
 		}
 	}
 }
+
+func TestCollaborationTemplateAndTeamCLI(t *testing.T) {
+	id := "bbbbbbbb-cccc-4ddd-9eee-000000000000"
+	t.Setenv("MIRA_CONVERSATION_ID", "")
+	t.Setenv("CODEX_SESSION_ID", "")
+	t.Setenv("CLAUDE_CODE_SESSION_ID", "")
+
+	var lastPath string
+	var lastBody map[string]any
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		lastPath = r.URL.Path
+		lastBody = nil
+		if r.Method == http.MethodPost {
+			_ = json.NewDecoder(r.Body).Decode(&lastBody)
+		}
+		switch r.URL.Path {
+		case "/v1/collaboration/create":
+			_ = json.NewEncoder(w).Encode(map[string]any{"requestId": id, "targetId": id, "status": "running"})
+		case "/v1/collaboration/targets":
+			_ = json.NewEncoder(w).Encode(map[string]any{"rootId": id, "targets": []any{}, "agents": []any{}})
+		case "/v1/collaboration/templates", "/v1/agent-presets":
+			_ = json.NewEncoder(w).Encode(map[string]any{"data": []any{}})
+		default:
+			t.Errorf("unexpected path %s", r.URL.Path)
+		}
+	}))
+	defer server.Close()
+	client := &cliClient{identity: &persistedNodeState{ServerURL: server.URL}, http: server.Client()}
+
+	if _, err := client.runCollaboration(context.Background(), []string{
+		"create", "--agent", "codex", "--cwd", "/work",
+		"--template", "办公协作调研", "--team", "codex,claude", "--message", "调研课题",
+	}, strings.NewReader("")); err != nil {
+		t.Fatal(err)
+	}
+	if lastPath != "/v1/collaboration/create" || lastBody["template"] != "办公协作调研" {
+		t.Fatalf("unexpected create payload: %s %v", lastPath, lastBody)
+	}
+	team, _ := lastBody["team"].([]any)
+	if len(team) != 2 || team[0] != "codex" || team[1] != "claude" {
+		t.Fatalf("unexpected team: %v", lastBody["team"])
+	}
+
+	if _, err := client.runCollaboration(context.Background(), []string{
+		"team", id, "--agents", "a,b", "--agents", "c",
+	}, strings.NewReader("")); err != nil {
+		t.Fatal(err)
+	}
+	if lastPath != "/v1/collaboration/targets" || lastBody["threadId"] != id {
+		t.Fatalf("unexpected team payload: %s %v", lastPath, lastBody)
+	}
+	if agents, _ := lastBody["team"].([]any); len(agents) != 3 {
+		t.Fatalf("unexpected team agents: %v", lastBody["team"])
+	}
+
+	if _, err := client.runCollaboration(context.Background(), []string{"team", id, "--clear"}, strings.NewReader("")); err != nil {
+		t.Fatal(err)
+	}
+	if _, hasTeam := lastBody["team"]; hasTeam {
+		t.Fatalf("clear should omit team: %v", lastBody)
+	}
+
+	if _, err := client.runCollaboration(context.Background(), []string{"templates"}, strings.NewReader("")); err != nil || lastPath != "/v1/collaboration/templates" {
+		t.Fatalf("templates failed: %s %v", lastPath, err)
+	}
+	if _, err := client.runCollaboration(context.Background(), []string{"presets"}, strings.NewReader("")); err != nil || lastPath != "/v1/agent-presets" {
+		t.Fatalf("presets failed: %s %v", lastPath, err)
+	}
+}

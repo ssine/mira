@@ -45,12 +45,24 @@ func (c *cliClient) runCollaboration(ctx context.Context, args []string, stdin i
 	switch action {
 	case "wake":
 		return c.runWake(ctx, source, args, stdin)
-	case "agents", "self":
+	case "agents", "self", "templates":
 		if len(args) != 0 {
 			return nil, errors.New("unexpected arguments")
 		}
-		err = c.request(ctx, "GET", collaborationPath+action+"?sourceId="+url.QueryEscape(source), nil, &result)
+		route := collaborationPath + action
+		if action != "templates" {
+			route += "?sourceId=" + url.QueryEscape(source)
+		}
+		err = c.request(ctx, "GET", route, nil, &result)
 		return result, err
+	case "presets":
+		if len(args) != 0 {
+			return nil, errors.New("unexpected arguments")
+		}
+		err = c.request(ctx, "GET", "/v1/agent-presets", nil, &result)
+		return result, err
+	case "team":
+		return c.runCollaborationTeam(ctx, source, args)
 	case "wait", "cancel":
 		if len(args) == 0 || action == "cancel" && len(args) != 1 {
 			return nil, errors.New("provide request ID(s)")
@@ -79,7 +91,8 @@ func (c *cliClient) runCollaboration(ctx context.Context, args []string, stdin i
 	}
 	f := flag.NewFlagSet(action, flag.ContinueOnError)
 	f.SetOutput(io.Discard)
-	var agent, cwd, target, topicID string
+	var agent, cwd, target, topicID, template, preset string
+	var teamFlags stringList
 	if action == "send" {
 		if len(args) == 0 || !conversationIDPattern.MatchString(args[0]) {
 			return nil, errors.New("send requires a conversation UUID")
@@ -89,6 +102,9 @@ func (c *cliClient) runCollaboration(ctx context.Context, args []string, stdin i
 		f.StringVar(&topicID, "original", "", "topic UUID from the host instructions")
 		f.StringVar(&agent, "agent", "", "agent selector")
 		f.StringVar(&cwd, "cwd", "", "absolute execution directory")
+		f.StringVar(&template, "template", "", "prompt template ID or name")
+		f.StringVar(&preset, "preset", "", "agent preset ID or name")
+		f.Var(&teamFlags, "team", "comma-separated or repeated agent selectors for research team")
 	}
 	msg := f.String("message", "", "message")
 	read := f.Bool("stdin", false, "read exact message from stdin")
@@ -138,6 +154,15 @@ func (c *cliClient) runCollaboration(ctx context.Context, args []string, stdin i
 		return nil, errors.New("invalid --request-id")
 	}
 	body := map[string]any{"topicId": strings.ToLower(topicID), "sourceId": source, "requestId": *request, "targetId": target, "agent": agent, "cwd": cwd, "message": *msg, "notify": *notify}
+	if template != "" {
+		body["template"] = template
+	}
+	if preset != "" {
+		body["preset"] = preset
+	}
+	if team := splitTeamSelectors(teamFlags); len(team) > 0 {
+		body["team"] = team
+	}
 	for {
 		result = nil
 		if err := c.request(ctx, "POST", collaborationPath+action, body, &result); err != nil {
@@ -161,4 +186,64 @@ func (c *cliClient) runCollaboration(ctx context.Context, args []string, stdin i
 		case <-time.After(250 * time.Millisecond):
 		}
 	}
+}
+
+func splitTeamSelectors(raw []string) []string {
+	out := make([]string, 0, len(raw))
+	for _, entry := range raw {
+		for _, part := range strings.Split(entry, ",") {
+			if p := strings.TrimSpace(part); p != "" {
+				out = append(out, p)
+			}
+		}
+	}
+	return out
+}
+
+func (c *cliClient) runCollaborationTeam(ctx context.Context, source string, args []string) (any, error) {
+	threadID := ""
+	if len(args) > 0 && !strings.HasPrefix(args[0], "-") {
+		if !conversationIDPattern.MatchString(args[0]) {
+			return nil, errors.New("invalid conversation UUID")
+		}
+		threadID, args = strings.ToLower(args[0]), args[1:]
+	}
+	f := flag.NewFlagSet("team", flag.ContinueOnError)
+	f.SetOutput(io.Discard)
+	var preset string
+	var clear bool
+	var agents stringList
+	f.Var(&agents, "agents", "comma-separated or repeated agent selectors")
+	f.StringVar(&preset, "preset", "", "agent preset ID or name")
+	f.BoolVar(&clear, "clear", false, "clear active participant group")
+	if err := f.Parse(args); err != nil {
+		return nil, err
+	}
+	if f.NArg() != 0 {
+		return nil, errors.New("usage: mira conversation team [conversation-id] --agents <a,b> | --preset <name> | --clear")
+	}
+	team := splitTeamSelectors(agents)
+	if !clear && len(team) == 0 && strings.TrimSpace(preset) == "" {
+		return nil, errors.New("provide --agents, --preset or --clear")
+	}
+	if clear && (len(team) > 0 || strings.TrimSpace(preset) != "") {
+		return nil, errors.New("--clear cannot be combined with --agents or --preset")
+	}
+	if threadID == "" && source == "" {
+		return nil, errors.New("provide a conversation UUID or run inside a managed conversation")
+	}
+	body := map[string]any{"threadId": threadID, "sourceId": source}
+	if !clear {
+		if len(team) > 0 {
+			body["team"] = team
+		}
+		if strings.TrimSpace(preset) != "" {
+			body["preset"] = strings.TrimSpace(preset)
+		}
+	}
+	var result map[string]any
+	if err := c.request(ctx, "POST", collaborationPath+"targets", body, &result); err != nil {
+		return nil, err
+	}
+	return result, nil
 }

@@ -358,3 +358,82 @@ func TestNativeNotificationReadSync(t *testing.T) {
 		t.Fatalf("race: posted %v dismissed %v", posted, dismissed)
 	}
 }
+
+func TestNodeAlertDismiss(t *testing.T) {
+	server, _, _ := subscribedAndroid(t)
+	ctx := context.Background()
+	nodeID, _ := randomUUID()
+	credID, _ := randomUUID()
+	secret := strings.Repeat("a", 64)
+	tokenHash, ok := foundation.NodeSecretHash(secret)
+	if !ok {
+		t.Fatal("failed to hash node secret")
+	}
+	token := "mira_node_" + credID + "_" + secret
+	if _, err := server.pool.Exec(ctx, `INSERT INTO codex_nodes(node_id,node_key,hostname,platform,architecture,node_mode,node_version,capabilities,codex_installations,approval_status,approved_at)
+ VALUES($1,'caller-node','caller','linux','amd64','node','test','{}','[]','approved',NOW())`, nodeID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := server.pool.Exec(ctx, `INSERT INTO mira_node_credentials(credential_id,node_id,secret_hash) VALUES($1::uuid,$2::uuid,$3)`, credID, nodeID, tokenHash); err != nil {
+		t.Fatal(err)
+	}
+	call := func(path string, body any) *httptest.ResponseRecorder {
+		raw, _ := json.Marshal(body)
+		req := httptest.NewRequest(http.MethodPost, path, bytes.NewReader(raw))
+		req.Header.Set("Authorization", "Bearer "+token)
+		req.Header.Set("X-Mira-Client-Type", "cli")
+		w := httptest.NewRecorder()
+		handled, err := server.routeNodeNotifications(ctx, w, req)
+		if !handled || err != nil {
+			t.Fatalf("%s: handled=%t err=%v", path, handled, err)
+		}
+		return w
+	}
+
+	// Queue two alerts: deliver the first one, keep the second one pending.
+	w1 := call("/v1/notifications/alerts", map[string]any{"title": "Alert 1", "body": "Body 1"})
+	w2 := call("/v1/notifications/alerts", map[string]any{"title": "Alert 2", "body": "Body 2"})
+	if w1.Code != 202 || w2.Code != 202 {
+		t.Fatalf("post alerts: %d %d", w1.Code, w2.Code)
+	}
+	var r1, r2 struct {
+		DeliveryIDs []string `json:"deliveryIds"`
+	}
+	_ = json.Unmarshal(w1.Body.Bytes(), &r1)
+	_ = json.Unmarshal(w2.Body.Bytes(), &r2)
+
+	var posted, dismissed []string
+	sender := notificationTestSender(func(_ context.Context, _ string, p map[string]any) (any, error) {
+		id, _ := p["deliveryId"].(string)
+		if p["kind"] == "dismiss" {
+			dismissed = append(dismissed, id)
+		} else {
+			posted = append(posted, id)
+		}
+		return map[string]any{"accepted": true, "dismissible": true}, nil
+	})
+	if err := server.processNodeNotificationWith(ctx, sender); err != nil {
+		t.Fatal(err)
+	}
+	if len(posted) != 1 || posted[0] != r1.DeliveryIDs[0] {
+		t.Fatalf("expected only Alert 1 posted, got %v", posted)
+	}
+
+	// Dismiss both: Alert 1 should send a dismiss frame; Alert 2 should cancel before posting.
+	wd := call("/v1/notifications/alerts/dismiss", map[string]any{"deliveryIds": []string{r1.DeliveryIDs[0], r2.DeliveryIDs[0]}})
+	if wd.Code != 200 {
+		t.Fatalf("dismiss failed: %d %s", wd.Code, wd.Body.String())
+	}
+	if err := server.processNodeNotificationWith(ctx, sender); err != nil {
+		t.Fatal(err)
+	}
+	if err := server.processNodeNotificationWith(ctx, sender); err != nil {
+		t.Fatal(err)
+	}
+	if len(posted) != 1 {
+		t.Fatalf("cancelled Alert 2 should never be posted, got posted=%v", posted)
+	}
+	if len(dismissed) != 1 || dismissed[0] != r1.DeliveryIDs[0] {
+		t.Fatalf("expected Alert 1 dismissed, got dismissed=%v", dismissed)
+	}
+}

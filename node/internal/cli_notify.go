@@ -12,6 +12,22 @@ import (
 // runNotify queues a system alert for the administrator's Android devices that
 // have native notifications enabled. It authenticates with this Node's credential.
 func (client *cliClient) runNotify(ctx context.Context, args []string) (any, error) {
+	if len(args) > 0 && args[0] == "dismiss" {
+		ids := args[1:]
+		if len(ids) == 0 || len(ids) > 64 {
+			return nil, fmt.Errorf("usage: mira notify dismiss <delivery-id>...")
+		}
+		for _, id := range ids {
+			if !conversationIDPattern.MatchString(id) {
+				return nil, fmt.Errorf("invalid delivery UUID: %s", id)
+			}
+		}
+		var result map[string]any
+		err := client.request(ctx, http.MethodPost, "/v1/notifications/alerts/dismiss", map[string]any{
+			"deliveryIds": ids,
+		}, &result)
+		return result, err
+	}
 	flags := flag.NewFlagSet("notify", flag.ContinueOnError)
 	flags.SetOutput(io.Discard)
 	title := flags.String("title", "", "notification title (1-120 characters)")

@@ -45,6 +45,44 @@ func validPresetEngine(engine string) bool {
 	return engine == "codex" || engine == "claude" || engine == "antigravity"
 }
 
+func validateTargets(targets []agentPresetTarget, minTargets int) ([]agentPresetTarget, error) {
+	if len(targets) < minTargets || len(targets) > presetMaxTargets {
+		if minTargets > 0 {
+			return nil, &HTTPError{Status: 400, Code: "invalid_request", Message: "targets must contain between 2 and 8 entries"}
+		}
+		return nil, &HTTPError{Status: 400, Code: "invalid_request", Message: "targets must contain at most 8 entries"}
+	}
+	cleaned := make([]agentPresetTarget, 0, len(targets))
+	for _, target := range targets {
+		engine := strings.ToLower(strings.TrimSpace(target.Engine))
+		if !validPresetEngine(engine) {
+			return nil, &HTTPError{Status: 400, Code: "invalid_request", Message: "target engine must be codex, claude or antigravity"}
+		}
+		nodeID := strings.ToLower(strings.TrimSpace(target.NodeID))
+		if nodeID != "" && !claudeUUID(nodeID) {
+			return nil, &HTTPError{Status: 400, Code: "invalid_request", Message: "target nodeId must be a UUID"}
+		}
+		accountID := strings.TrimSpace(stringsNoNUL(target.NodeAccountID))
+		if len(accountID) > 128 || (accountID != "" && accountID != "claude-default" && !claudeUUID(accountID)) {
+			return nil, &HTTPError{Status: 400, Code: "invalid_request", Message: "invalid target nodeAccountId"}
+		}
+		model := strings.TrimSpace(stringsNoNUL(target.Model))
+		effort := strings.TrimSpace(stringsNoNUL(target.Effort))
+		if len(model) > 256 || len(effort) > 64 {
+			return nil, &HTTPError{Status: 400, Code: "invalid_request", Message: "target model or effort is too long"}
+		}
+		cleaned = append(cleaned, agentPresetTarget{
+			Engine:        engine,
+			NodeID:        nodeID,
+			NodeAccountID: accountID,
+			Model:         model,
+			Effort:        effort,
+			Fast:          target.Fast,
+		})
+	}
+	return cleaned, nil
+}
+
 func validateAgentPreset(name string, targets []agentPresetTarget) (string, []agentPresetTarget, error) {
 	cleanName := strings.TrimSpace(stringsNoNUL(name))
 	if runes := utf8.RuneCountInString(cleanName); runes < 1 || runes > presetMaxNameRunes {
@@ -55,36 +93,9 @@ func validateAgentPreset(name string, targets []agentPresetTarget) (string, []ag
 			return "", nil, &HTTPError{Status: 400, Code: "invalid_request", Message: "preset name contains invalid control characters"}
 		}
 	}
-	if len(targets) < presetMinTargets || len(targets) > presetMaxTargets {
-		return "", nil, &HTTPError{Status: 400, Code: "invalid_request", Message: "targets must contain between 2 and 8 entries"}
-	}
-	cleaned := make([]agentPresetTarget, 0, len(targets))
-	for _, target := range targets {
-		engine := strings.ToLower(strings.TrimSpace(target.Engine))
-		if !validPresetEngine(engine) {
-			return "", nil, &HTTPError{Status: 400, Code: "invalid_request", Message: "target engine must be codex, claude or antigravity"}
-		}
-		nodeID := strings.ToLower(strings.TrimSpace(target.NodeID))
-		if nodeID != "" && !claudeUUID(nodeID) {
-			return "", nil, &HTTPError{Status: 400, Code: "invalid_request", Message: "target nodeId must be a UUID"}
-		}
-		accountID := strings.TrimSpace(stringsNoNUL(target.NodeAccountID))
-		if len(accountID) > 128 || (accountID != "" && accountID != "claude-default" && !claudeUUID(accountID)) {
-			return "", nil, &HTTPError{Status: 400, Code: "invalid_request", Message: "invalid target nodeAccountId"}
-		}
-		model := strings.TrimSpace(stringsNoNUL(target.Model))
-		effort := strings.TrimSpace(stringsNoNUL(target.Effort))
-		if len(model) > 256 || len(effort) > 64 {
-			return "", nil, &HTTPError{Status: 400, Code: "invalid_request", Message: "target model or effort is too long"}
-		}
-		cleaned = append(cleaned, agentPresetTarget{
-			Engine:        engine,
-			NodeID:        nodeID,
-			NodeAccountID: accountID,
-			Model:         model,
-			Effort:        effort,
-			Fast:          target.Fast,
-		})
+	cleaned, err := validateTargets(targets, presetMinTargets)
+	if err != nil {
+		return "", nil, err
 	}
 	return cleanName, cleaned, nil
 }
@@ -111,7 +122,7 @@ func (server *Server) routeAgentPresets(ctx context.Context, response http.Respo
 }
 
 func (server *Server) listAgentPresets(ctx context.Context, response http.ResponseWriter, request *http.Request) error {
-	principal, err := server.authorize(ctx, response, request, "admin", authOptions{})
+	principal, err := server.authorize(ctx, response, request, "trusted", authOptions{ClientType: "cli"})
 	if err != nil || principal == nil {
 		return err
 	}
