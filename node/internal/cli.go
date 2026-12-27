@@ -41,6 +41,7 @@ type cliHTTPError struct {
 	Status  int
 	Code    string
 	Message string
+	Current json.RawMessage
 }
 
 func (value *cliHTTPError) Error() string { return value.Message }
@@ -166,14 +167,15 @@ func (client *cliClient) request(ctx context.Context, method, route string, body
 	}
 	if response.StatusCode < 200 || response.StatusCode >= 300 {
 		value := struct {
-			Error string `json:"error"`
-			Code  string `json:"code"`
+			Error   string          `json:"error"`
+			Code    string          `json:"code"`
+			Current json.RawMessage `json:"current"`
 		}{}
 		_ = json.Unmarshal(payload, &value)
 		if value.Error == "" {
 			value.Error = fmt.Sprintf("Mira Server returned HTTP %d", response.StatusCode)
 		}
-		return &cliHTTPError{Status: response.StatusCode, Code: value.Code, Message: value.Error}
+		return &cliHTTPError{Status: response.StatusCode, Code: value.Code, Message: value.Error, Current: value.Current}
 	}
 	if result != nil && len(payload) > 0 {
 		return json.Unmarshal(payload, result)
@@ -1115,7 +1117,7 @@ Commands:
   schedule       Manage scheduled scripts and execution history
   site           Register persistent public sites for Node loopback ports
   notify         Send a system alert to Android devices with notifications on
-  bot            Manage Bots, conversations and mounted views
+  bot            Manage Bots, conversations, views, items, decisions and inbox
   agent          List available agents
   conversation   Search, read, create, send, wait, cancel or show current session
   app-server     Inspect, start, stop or connect to Codex App Server
@@ -1564,7 +1566,11 @@ func printCLIError(writer io.Writer, options cliOptions, err error) {
 	if errors.As(err, &httpError) {
 		code, status = httpError.Code, httpError.Status
 	}
-	_ = json.NewEncoder(writer).Encode(map[string]any{"schemaVersion": 1, "error": map[string]any{"code": code, "message": err.Error(), "httpStatus": status}})
+	detail := map[string]any{"code": code, "message": err.Error(), "httpStatus": status}
+	if status == http.StatusConflict && code == "decision_conflict" && len(httpError.Current) != 0 {
+		detail["current"] = httpError.Current
+	}
+	_ = json.NewEncoder(writer).Encode(map[string]any{"schemaVersion": 1, "error": detail})
 }
 
 func RunCLI(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.Writer) int {

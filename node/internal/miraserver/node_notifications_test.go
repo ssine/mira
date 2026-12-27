@@ -3,6 +3,7 @@ package miraserver
 import (
 	"bytes"
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -364,7 +365,7 @@ func TestNodeAlertDismiss(t *testing.T) {
 	ctx := context.Background()
 	nodeID, _ := randomUUID()
 	credID, _ := randomUUID()
-	secret := strings.Repeat("a", 64)
+	secret := base64.RawURLEncoding.EncodeToString(make([]byte, 32))
 	tokenHash, ok := foundation.NodeSecretHash(secret)
 	if !ok {
 		t.Fatal("failed to hash node secret")

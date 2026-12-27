@@ -37,11 +37,15 @@ Create/update accept --file <JSON file> or --stdin and flag overrides:
 Use an empty string to clear optional text. View replacement takes {"views":[...]}.
 All mutations accept --request-id UUID. Retry with the same ID and parameters.
 Chat returns a queue receipt. Use mira conversation wait <requestId> for the result.
-Add --json for a machine-readable envelope.`
+Add --json for a machine-readable envelope.` + botWorkHelp
 
 func (c *cliClient) runBot(ctx context.Context, args []string, stdin io.Reader) (any, error) {
 	if len(args) == 0 {
 		return nil, errors.New("see mira bot --help")
+	}
+	switch args[0] {
+	case "item", "ask", "decision", "inbox":
+		return c.runBotWork(ctx, args, stdin)
 	}
 	action, args := args[0], args[1:]
 	if action == "view" {
@@ -194,43 +198,9 @@ func (c *cliClient) runBot(ctx context.Context, args []string, stdin io.Reader) 
 			provided[v.Name] = getter.Get()
 		}
 	})
-	body := map[string]any{}
-	if action != "chat" && (file != "" || read) {
-		if file != "" {
-			input, err := os.Open(file)
-			if err != nil {
-				return nil, err
-			}
-			defer input.Close()
-			stdin = input
-		}
-		raw, err := io.ReadAll(io.LimitReader(stdin, (8<<20)+1))
-		if err != nil {
-			return nil, err
-		}
-		if len(raw) > 8<<20 || !utf8.Valid(raw) || json.Unmarshal(raw, &body) != nil || body == nil {
-			return nil, errors.New("provide a UTF-8 JSON object up to 8 MiB")
-		}
-	}
-	if provided["expected-revision"] != nil {
-		if *revision < 1 {
-			return nil, errors.New("--expected-revision must be positive")
-		}
-		body["expectedRevision"] = *revision
-	}
-	if *request == "" && body["requestId"] == nil {
-		id, err := randomUUID()
-		if err != nil {
-			return nil, err
-		}
-		*request = id
-	}
-	if *request != "" {
-		body["requestId"] = *request
-	}
-	operation, _ := body["requestId"].(string)
-	if !conversationIDPattern.MatchString(operation) {
-		return nil, errors.New("invalid --request-id")
+	body, operation, err := botMutationBody(stdin, file, action != "chat" && read, *request, *revision, provided["expected-revision"] != nil)
+	if err != nil {
+		return nil, err
 	}
 	for flagName, key := range fields {
 		if v, ok := provided[flagName]; ok {
@@ -425,4 +395,46 @@ func (c *cliClient) botAgent(ctx context.Context, selector string) (map[string]a
 		return nil, errors.New("unknown --agent, use mira agent list")
 	}
 	return match, nil
+}
+
+func botMutationBody(stdin io.Reader, file string, read bool, request string, revision int64, revisionSet bool) (map[string]any, string, error) {
+	body := map[string]any{}
+	if file != "" || read {
+		if file != "" {
+			input, err := os.Open(file)
+			if err != nil {
+				return nil, "", err
+			}
+			defer input.Close()
+			stdin = input
+		}
+		raw, err := io.ReadAll(io.LimitReader(stdin, (8<<20)+1))
+		if err != nil {
+			return nil, "", err
+		}
+		if len(raw) > 8<<20 || !utf8.Valid(raw) || json.Unmarshal(raw, &body) != nil || body == nil {
+			return nil, "", errors.New("provide a UTF-8 JSON object up to 8 MiB")
+		}
+	}
+	if revisionSet {
+		if revision < 1 {
+			return nil, "", errors.New("--expected-revision must be positive")
+		}
+		body["expectedRevision"] = revision
+	}
+	if request == "" && body["requestId"] == nil {
+		id, err := randomUUID()
+		if err != nil {
+			return nil, "", err
+		}
+		request = id
+	}
+	if request != "" {
+		body["requestId"] = request
+	}
+	operation, _ := body["requestId"].(string)
+	if !conversationIDPattern.MatchString(operation) {
+		return nil, "", errors.New("invalid --request-id")
+	}
+	return body, operation, nil
 }

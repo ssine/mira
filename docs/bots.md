@@ -1,4 +1,4 @@
-# Mira Bots 的身份、会话和视图
+# Mira Bots 的身份、会话、事项与决策
 
 一个 Bot 保存一套可复用的执行目标、工作目录和持续指令。普通对话仍可直接创建。Bot 的业务知识保留在工作目录，Server 保存文件索引和配置快照。创建 Bot 不会启动模型、读取记忆文件或运行定时任务。
 
@@ -36,6 +36,50 @@ mira bot view remove office "$view_id" --expected-revision "$revision"
 
 文件视图仅保存 Node ID 和绝对路径，打开时通过现有文件预览申请临时授权。站点保存 Port Site UUID 与可选路径。站点和外部 HTTP(S) 链接由客户端在新窗口打开，沿用各自的访客认证。不要把临时授权链接或密钥存进配置。视图的显示顺序由数组顺序决定。
 
+## 事项和拍板
+
+下面是一条从发现问题到结案的路径。示例中的 `item_id` 取自 upsert 回执的 `id`，`decision_id` 取自 ask 回执的 `id`。每一步可加 `--json`，供 Agent 读取结构化结果。
+
+```sh
+mira bot item upsert --bot office --key report-42 --title 跟进周报 \
+  --summary "本周报告已生成" --done-means "确认后归档" --tag 周报
+mira bot item work "$item_id" --message "核对文案，有需要我决定的内容请提问"
+```
+
+`work` 返回协作排队回执，将事项置为 working，清掉等待原因和稍后提醒时间。已有活跃负责人会话时直接排队发送。若负责人为空或会话已归档、删除，所属 Bot 创建独立的 Task 主会话，不占 Home 的协作名额。绑定在首轮启动前完成，重启恢复也用同一流程。排队期间手动改派的负责人优先。普通事项可以用 `item update --owner-conversation` 指定活跃会话。
+
+在任务会话中提出问题后，Agent 可以结束本轮。人从收件箱阅读并回答，Agent 收到回复后执行后续工作。
+
+```sh
+mira bot ask "$item_id" --title 确认周报 --question "采用哪个版本？" \
+  --option 'short:简版*' --option 'full:完整版' --draft-stdin --draft-label 导语 \
+  --ref https://example.org/reports/42 --badge 本周 --notify push < intro.txt
+mira bot inbox summary
+mira bot inbox list --bucket needs_you --bot office
+mira bot decision get "$decision_id"
+mira bot decision answer "$decision_id" --option short --draft-stdin \
+  --comment "按这个版本归档" --expected-revision "$decision_revision" < revised.txt
+mira bot item done "$item_id" --result "简版已归档"
+```
+
+- `ask` 省略事项 ID 时会在同一事务里创建轻量事项。普通托管对话也可直接用 `mira bot ask --title "是否继续？"`。CLI 从 Codex、Claude 或 Antigravity 读取当前会话 ID，Server 核对来源 Node 并推断 Bot。普通终端可显式传 `--source-conversation UUID`。无 Bot 的普通会话默认自己负责。
+- 默认 `reply`，回复目标依次选显式的 `--reply-conversation`、事项负责人、本次请求的来源会话、Bot 的活跃 Home。发卡时需要可用目标。回答时也可覆盖目标。答案与 `[Mira 用户决策]` 消息在同一事务提交，后续动作由收到消息的 Agent 和 Skill 执行。Server 不直接调用业务命令。
+- `--record` 只记答案，无需会话，不调用模型。比如 `mira bot ask --record --title "归档提醒"`，随后 `mira bot decision answer "$decision_id" --close done` 静默关单。`--close` 也可用 `cancelled`。
+- 同一事项只能有一张 open 卡。`--supersede` 使旧卡进入 superseded，`decision withdraw` 主动撤卡，关单也会自动撤卡。三种路径及回答都会同步撤回旧提醒。已读只影响未读标记，未回答的卡仍需处理。
+- 选项末尾 `*` 表示推荐。`--multi` 开启多选，回答时重复 `--option ID`。草稿默认可编辑，`--editable=false` 禁止改写，省略回答草稿时采用原文。`--draft-stdin` 保留空格和换行。写命令可用 `--file` 或 `--stdin` 传完整 JSON 对象，显式参数覆盖对应字段。`item work --stdin` 读取原始任务文字。
+- `--notify` 默认 badge。none 和 badge 不入队手机推送。push 对每个已订阅的 Android 设备创建通用提醒，最多展示 Bot 名，不带事项、问题、草稿或答案正文。深链取配置中的 HTTPS 控制台源，指向 `/?view=inbox&decision=<id>`。没有可用 HTTPS 源时省略链接，没有设备时仍可建卡。已尝试投递的提醒按原 delivery ID 排队撤回，未尝试的直接取消。实际显示和撤回取决于客户端支持和设备连接。
+
+### 去重、再开与补发
+
+同一 Bot 中相同 `externalKey` 命中活动事项时只合并传入字段。普通事项按来源会话分开去重。没有 key 时新建事项。若没有活动事项，但在 `suppressDays` 内有同 key 的 cancelled 记录，返回 `{"skipped":true,"reason":"recently_cancelled","item":{…}}`，调用方应结束本次处理。默认 14 天，`--suppress-days 0` 关闭抑制。`--reopen` 可重新打开最近关闭的同 key 事项。按 ID 操作可用 `item cancel`、`item reopen` 或 `item update`。
+
+`answered` 表示已保存答案。实际投递进度看 `replyRequestId` 和 `deliveryStatus`。目标在回答前已归档或删除时，保留答案并返回 `deliveryUnavailable: true`。这时或旧投递已明确 failed、cancelled 时可以补发。以下两条任选一条。已排队、运行中、成功或结果未知的投递不能重复派发。record 决策也不允许补发。
+
+```sh
+mira bot decision dispatch "$decision_id" --reply-conversation "$conversation_id"
+mira bot decision dispatch "$decision_id" --new-side
+```
+
 ## HTTP 契约
 
 以下路径以 `/v1/bots` 为前缀，`{bot}` 可用 UUID 或 slug。Browser 使用管理员 Cookie，写请求附带 CSRF。CLI 使用已批准的 Node 身份。两端共享 trusted 路由。写请求传 JSON 对象，包含 `requestId` UUID。回执、权限来源和仅含元数据的审计记录在同一事务提交。写入来源为 `admin_web` 或 `cli`。
@@ -56,8 +100,64 @@ mira bot view remove office "$view_id" --expected-revision "$revision"
 
 配置中的 `defaultAgent` 复用团队目标格式，含 `engine/nodeId/nodeAccountId/model/effort/fast`。可选字段为 `description`、`templateId`、`presetId`、`instructions`、`contextFiles`、`views`、`status`、`pinned` 和 `sortOrder`。可选文本用空字符串清除，列表用空数组清除。状态、聊天和单个视图操作也接受 `expectedRevision`。版本过期时返回 409。
 
+### Item、Decision 和 Inbox
+
+以下路径以 `/v1` 为前缀，沿用相同的鉴权、请求回执和审计机制。对已有事项发卡时 `expectedRevision` 指事项版本。回答、撤回和补发时它指决策版本。并发回答仅一次生效，使用不同请求 ID 再次提交返回 409 和 `current`。CLI 的 `--json` 错误输出在 `error.current` 中提供这份状态。使用同一身份和同一请求 ID 原样重试得到原回执，最新执行态通过 GET 查询。
+
+| 方法和相对路径 | CLI 与请求字段 |
+| --- | --- |
+| GET /bots/items 或 /bots/{bot}/items | `item list` 按 `state` 过滤，默认 open，可选 needs_you、suggested、planned、working、waiting、snoozed、closed、all |
+| GET /bots/items/{id} | `item get` 附带 `openDecision` 和最近最多 20 条 `decisionHistory` |
+| POST /bots/items/upsert 或 /bots/{bot}/items/upsert | `item upsert` 可传 `botId`、`externalKey`、`sourceConversationId`、`sourceRunId`、`suppressDays`、`reopen` 及可编辑字段，新建需要 `title` |
+| PATCH /bots/items/{id} | `item update/done/cancel/reopen` 可编辑 `title, summary, doneMeans, state, waitingReason, priority, tags, references, snoozeUntil, resultNote, ownerConversationId`。时间用 RFC3339，时间和负责人可传 null 清除 |
+| POST /bots/items/{id}/work | `item work` 可传 `message` |
+| POST /bots/items/{id}/decisions 或 /bots/decisions | `ask`，后者允许省略 `itemId`，可传 `botId, sourceConversationId, sourceRunId, supersede` |
+| GET /bots/decisions 或 /bots/decisions/{id} | `decision list/get`，列表支持 `itemId` 和 `status=open/answered/withdrawn/superseded/all`，默认 all |
+| POST /bots/decisions/{id}/answer | `decision answer` 接收 `selected` 字符串数组和可选的 `draft, comment, replyConversationId, closeItem` |
+| POST /bots/decisions/{id}/withdraw | `decision withdraw` 撤回 open 卡 |
+| POST /bots/decisions/{id}/dispatch | `decision dispatch` 可指定 `replyConversationId` 或 `newSide: true` |
+| GET /inbox | `inbox list` 按 `bucket` 过滤，默认 needs_you，支持 all |
+| GET /inbox/summary | `inbox summary` 返回 `global` 和 `byBot` |
+| POST /inbox/read | `inbox read` 传 `itemId, itemRevision` 或 `decisionId, decisionRevision`。两组一起传时须属同一事项。只推进到客户端实际看过的版本，拒绝未来版本 |
+
+发卡支持以下 JSON 字段。`question` 省略标题时作为标题，同时提供标题时并入 `context`。`decisionKey` 在同一事项的全部历史中唯一，替换旧卡时使用新 key 或省略。引用仅保存元数据，URL 使用不含凭据的 HTTP(S) 地址。
+
+```json
+{
+  "decisionKey": "report-v2",
+  "title": "确认周报",
+  "context": "两个版本均已核对",
+  "recommendation": "先用简版",
+  "choice": {
+    "mode": "single",
+    "options": [{"id": "short", "label": "简版"}, {"id": "full", "label": "完整版", "description": "含明细"}],
+    "recommended": ["short"]
+  },
+  "draft": {"label": "导语", "text": "本周进度", "editable": true},
+  "allowComment": true,
+  "badges": ["周报"],
+  "references": [{"type": "url", "url": "https://example.org/reports/42"}],
+  "submitLabel": "确认版本",
+  "resolveMode": "reply",
+  "notifyLevel": "badge"
+}
+```
+
+列表返回 `data`、`nextCursor`，用 `cursor` 续页，`limit` 默认 50，范围 1–100。大量草稿会缩小单页条数，是否还有下一页以 `nextCursor` 为准。列表和汇总可按 `bot=<id|slug|unbound>` 过滤。事项列表只含当前卡摘要，详情和收件箱有完整卡片。两种列表的条目均包含 `bot` 摘要、`openDecision`、`needsYou`、`unread` 和最近回复的 `replyRequestStatus`。有 open 卡就有 `needsYou`，与已读无关。事项按原状态查询，收件箱每条只落入一个分组，优先顺序为 closed、snoozed、needs_you、suggested、waiting、active。稍后提醒到期后自动回到应在的组。汇总中 `working` 对应 active，含 planned 和 working，`closedRecent` 统计最近 7 天，`unreadItems` 独立统计事项或当前卡有未读版本的条数。
+
+```sh
+mira bot inbox read --item "$item_id" --item-revision "$item_revision" \
+  --decision "$decision_id" --decision-revision "$decision_revision"
+mira bot item list --state needs_you --bot unbound
+mira bot decision list --item "$item_id" --status all
+```
+
 ## 持久化和恢复
 
-Schema 68 新增八张表。身份、会话、视图在本阶段启用。其余表预留给事项、决策、自动化、运行和通知。会话关联以创建请求预留，原生会话 ID 在首轮开始前和协作创建记录一起提交。独立创建的 `source_id` 为空，完成通知地址单独保存。一次协作发送临时携带的根 ID 不影响 Bot 归属。
+Schema 68 新增八张表。本阶段启用身份、会话、视图、事项、决策、通知关联和写回执。自动化与运行留待后续启用。会话关联以创建请求预留，原生会话 ID 在首轮开始前和协作创建记录一起提交。独立创建的 `source_id` 为空，完成通知地址单独保存。一次协作发送临时携带的根 ID 不影响 Bot 归属。
 
 Server 重启时仅通过引擎的精确创建回执补齐绑定。缺少回合回执时保留 `unknown`，检查历史后再继续。旧版 Server 可使用原有表和协议。它无法注入 Bot 指令，回滚时需留意已排队或正在执行的 Bot 请求。
+
+## 验证
+
+常规检查运行 `go -C node test ./...`。用隔离的临时 PostgreSQL 实例设置 `MIRA_HISTORY_UPLOAD_TEST_DATABASE_URL` 后，运行 `go -C node test -race ./internal ./internal/miraserver -run '^Test(Bot|NodeAlert|NativeNotification|Collaboration|ConversationWake)' -count=1`。测试会创建和删除独立数据库，使用模拟 Node 接收投递。

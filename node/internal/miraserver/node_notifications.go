@@ -334,47 +334,12 @@ func (server *Server) postNodeAlert(ctx context.Context, w http.ResponseWriter, 
 		return err
 	}
 	defer tx.Rollback(ctx)
-	rows, err := tx.Query(ctx, `SELECT s.node_id FROM mira_node_notification_subscriptions s
- JOIN mira_admin_sessions a USING(session_id) JOIN codex_nodes n USING(node_id)
- WHERE a.revoked_at IS NULL AND a.expires_at>now() AND n.approval_status='approved'
- ORDER BY s.node_id FOR UPDATE OF s`)
+	deliveries, err := enqueueNodeAlerts(ctx, tx, body, source, "")
 	if err != nil {
 		return err
 	}
-	var targets []string
-	for rows.Next() {
-		var id string
-		if err = rows.Scan(&id); err != nil {
-			break
-		}
-		targets = append(targets, id)
-	}
-	rows.Close()
-	if err == nil {
-		err = rows.Err()
-	}
-	if err != nil {
-		return err
-	}
-	if len(targets) == 0 {
+	if len(deliveries) == 0 {
 		return &HTTPError{Status: 409, Code: "no_notification_device", Message: "no Android device has native notifications enabled"}
-	}
-	deliveries := make([]string, 0, len(targets))
-	for _, nodeID := range targets {
-		var deliveryID string
-		err = tx.QueryRow(ctx, `INSERT INTO mira_node_notification_deliveries
- (node_id,store_id,thread_id,generation,turn_id,title,kind,body,level,url,source_node_id,expires_at)
- VALUES($1,'alert',gen_random_uuid()::text,0,'alert',$2,'alert',$3,$4,$5,$6,now()+$7::bigint*interval '1 second')
- RETURNING delivery_id`, nodeID, body.Title, body.Body, body.Level, body.URL, source, int64(nodeAlertLifetime/time.Second)).Scan(&deliveryID)
-		if err != nil {
-			return err
-		}
-		_, err = tx.Exec(ctx, `UPDATE mira_node_notification_deliveries SET finished=true WHERE delivery_id IN
- (SELECT delivery_id FROM mira_node_notification_deliveries WHERE node_id=$1 AND NOT finished ORDER BY created_at DESC,delivery_id DESC OFFSET 128)`, nodeID)
-		if err != nil {
-			return err
-		}
-		deliveries = append(deliveries, deliveryID)
 	}
 	if err = tx.Commit(ctx); err != nil {
 		return err
@@ -414,15 +379,7 @@ func (server *Server) dismissNodeAlerts(ctx context.Context, w http.ResponseWrit
 		return err
 	}
 	defer tx.Rollback(ctx)
-	tagDismissed, err := tx.Exec(ctx, `UPDATE mira_node_notification_deliveries
- SET dismiss_after=now(), expires_at=GREATEST(expires_at, now()+interval '1 hour')
- WHERE delivery_id=ANY($1::uuid[]) AND kind='alert' AND finished`, ids)
-	if err != nil {
-		return err
-	}
-	tagCancelled, err := tx.Exec(ctx, `UPDATE mira_node_notification_deliveries
- SET finished=true, dismiss_after=NULL
- WHERE delivery_id=ANY($1::uuid[]) AND kind='alert' AND NOT finished`, ids)
+	cancelled, dismissed, err := dismissNodeAlertsTx(ctx, tx, ids)
 	if err != nil {
 		return err
 	}
@@ -430,7 +387,70 @@ func (server *Server) dismissNodeAlerts(ctx context.Context, w http.ResponseWrit
 		return err
 	}
 	return writeJSON(w, 200, map[string]any{
-		"cancelled": tagCancelled.RowsAffected(),
-		"dismissed": tagDismissed.RowsAffected(),
+		"cancelled": cancelled,
+		"dismissed": dismissed,
 	})
+}
+
+// The optional Decision link and every subscribed delivery share the caller's
+// transaction. An empty subscription list is a successful no-op for Decisions.
+func enqueueNodeAlerts(ctx context.Context, tx pgx.Tx, body nodeAlertRequest, source any, decisionID string) ([]string, error) {
+	rows, err := tx.Query(ctx, `SELECT s.node_id FROM mira_node_notification_subscriptions s
+ JOIN mira_admin_sessions a USING(session_id) JOIN codex_nodes n USING(node_id)
+ WHERE a.revoked_at IS NULL AND a.expires_at>now() AND n.approval_status='approved'
+ ORDER BY s.node_id FOR UPDATE OF s`)
+	if err != nil {
+		return nil, err
+	}
+	var targets []string
+	for rows.Next() {
+		var id string
+		if err = rows.Scan(&id); err != nil {
+			break
+		}
+		targets = append(targets, id)
+	}
+	rows.Close()
+	if err == nil {
+		err = rows.Err()
+	}
+	if err != nil {
+		return nil, err
+	}
+	deliveries := make([]string, 0, len(targets))
+	for _, nodeID := range targets {
+		var deliveryID string
+		err = tx.QueryRow(ctx, `INSERT INTO mira_node_notification_deliveries
+ (node_id,store_id,thread_id,generation,turn_id,title,kind,body,level,url,source_node_id,expires_at)
+ VALUES($1,'alert',gen_random_uuid()::text,0,'alert',$2,'alert',$3,$4,$5,$6,now()+$7::bigint*interval '1 second')
+ RETURNING delivery_id`, nodeID, body.Title, body.Body, body.Level, body.URL, source, int64(nodeAlertLifetime/time.Second)).Scan(&deliveryID)
+		if err != nil {
+			return nil, err
+		}
+		_, err = tx.Exec(ctx, `UPDATE mira_node_notification_deliveries SET finished=true WHERE delivery_id IN
+ (SELECT delivery_id FROM mira_node_notification_deliveries WHERE node_id=$1 AND NOT finished ORDER BY created_at DESC,delivery_id DESC OFFSET 128)`, nodeID)
+		if err != nil {
+			return nil, err
+		}
+		if decisionID != "" {
+			if _, err = tx.Exec(ctx, `INSERT INTO mira_bot_notification_links(decision_id,delivery_id,node_id) VALUES($1,$2,$3)`, decisionID, deliveryID, nodeID); err != nil {
+				return nil, err
+			}
+		}
+		deliveries = append(deliveries, deliveryID)
+	}
+
+	return deliveries, nil
+}
+
+// next_attempt_at is advanced before the worker releases its lock for the
+// device RPC. A lost acknowledgement can leave an unfinished alert visible.
+func dismissNodeAlertsTx(ctx context.Context, tx pgx.Tx, ids []string) (cancelled, dismissed int64, err error) {
+	err = tx.QueryRow(ctx, `WITH changed AS (
+        UPDATE mira_node_notification_deliveries SET finished=true,
+            dismiss_after=CASE WHEN finished OR next_attempt_at>created_at THEN now() END,
+            expires_at=greatest(expires_at,now()+interval '1 hour')
+        WHERE delivery_id=ANY($1::uuid[]) AND kind='alert' RETURNING dismiss_after)
+        SELECT count(*) FILTER(WHERE dismiss_after IS NULL),count(*) FILTER(WHERE dismiss_after IS NOT NULL) FROM changed`, ids).Scan(&cancelled, &dismissed)
+	return
 }

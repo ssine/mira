@@ -118,3 +118,131 @@ func TestBotCLI(t *testing.T) {
 		t.Fatal("accepted conflicting sessions")
 	}
 }
+
+func TestBotWorkCLI(t *testing.T) {
+	const item = "aa678901-abcd-4000-9000-0123456789ab"
+	const decision = "bc678901-abcd-4000-9000-0123456789ab"
+	const source = "cc678901-abcd-4000-9000-0123456789ab"
+	const items, decisions = "/v1/bots/items", "/v1/bots/decisions"
+	for _, key := range []string{"MIRA_CONVERSATION_ID", "CLAUDE_CODE_SESSION_ID", "CODEX_SESSION_ID"} {
+		t.Setenv(key, "")
+	}
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body := map[string]any{}
+		if r.Method != "GET" {
+			if err := json.NewDecoder(r.Body).Decode(&body); err != nil || !conversationIDPattern.MatchString(fmt.Sprint(body["requestId"])) {
+				t.Errorf("invalid request %v: %v", body, err)
+			}
+		}
+		body["route"] = r.Method + " " + r.URL.RequestURI()
+		_ = json.NewEncoder(w).Encode(body)
+	}))
+	defer server.Close()
+	c := &cliClient{identity: &persistedNodeState{ServerURL: server.URL}, http: server.Client()}
+	send := func(args, stdin, route string) map[string]any {
+		t.Helper()
+		result, err := c.runBot(context.Background(), strings.Fields(args), strings.NewReader(stdin))
+		if err != nil {
+			t.Fatal(args, err)
+		}
+		body := result.(map[string]any)
+		if body["route"] != route {
+			t.Fatal(args, body)
+		}
+		return body
+	}
+	send("item list --state open --bot office --limit 4 --cursor page", "", "GET "+items+"?bot=office&cursor=page&limit=4&state=open")
+	send("item get "+item, "", "GET "+items+"/"+item)
+	t.Setenv("CLAUDE_CODE_SESSION_ID", source)
+	v := send("item upsert --title 周报 --bot office --key report --suppress-days 3 --reopen --priority 2 --tag a --tag b --ref https://example.org --request-id "+decision, "", "POST "+items+"/upsert")
+	if v["sourceConversationId"] != source || v["externalKey"] != "report" || v["suppressDays"] != float64(3) || v["reopen"] != true || v["requestId"] != decision || len(v["tags"].([]any)) != 2 || v["priority"] != float64(2) {
+		t.Fatal(v)
+	}
+	v = send("item update "+item+" --stdin --expected-revision 2 --state waiting --waiting-reason approval", `{"summary":"new","snoozeUntil":null}`, "PATCH "+items+"/"+item)
+	if v["expectedRevision"] != float64(2) || v["summary"] != "new" || v["waitingReason"] != "approval" || v["sourceConversationId"] != nil {
+		t.Fatal(v)
+	}
+	for cmd, state := range map[string]string{"done": "done", "cancel": "cancelled", "reopen": "planned"} {
+		v = send("item "+cmd+" "+item, "", "PATCH "+items+"/"+item)
+		if v["state"] != state {
+			t.Fatal(v)
+		}
+	}
+	const text = "  保留换行\n"
+	if v = send("item work "+item+" --stdin", text, "POST "+items+"/"+item+"/work"); v["message"] != text {
+		t.Fatal(v)
+	}
+	v = send("ask "+item+" --bot office --title 报告 --question 选择 --option a:选项一* --option b:选项二 --multi --draft-stdin --draft-label 备注 --badge 加急 --ref https://example.org --record --notify push --supersede --allow-comment=false", text, "POST "+items+"/"+item+"/decisions")
+	choice, draft := v["choice"].(map[string]any), v["draft"].(map[string]any)
+	if v["sourceConversationId"] != source || v["resolveMode"] != "record" || v["allowComment"] != false || v["notifyLevel"] != "push" || v["supersede"] != true || choice["mode"] != "multiple" || choice["recommended"].([]any)[0] != "a" || draft["text"] != text || draft["editable"] != true || draft["label"] != "备注" || len(v["badges"].([]any)) != 1 || len(v["references"].([]any)) != 1 {
+		t.Fatal(v)
+	}
+	file := filepath.Join(t.TempDir(), "ask.json")
+	if err := os.WriteFile(file, []byte(`{"title":"test","decisionKey":"key","draft":{"text":"old","editable":false}}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	v = send("ask --file "+file+" --draft-stdin", text, "POST "+decisions)
+	if d := v["draft"].(map[string]any); d["editable"] != false || d["text"] != text || v["decisionKey"] != "key" {
+		t.Fatal(v)
+	}
+	v = send("ask --stdin", `{"title":"test","resolveMode":"record"}`, "POST "+decisions)
+	if v["title"] != "test" || v["sourceConversationId"] != source {
+		t.Fatal(v)
+	}
+	send("decision list --status open --item "+item, "", "GET "+decisions+"?itemId="+item+"&status=open")
+	path := decisions + "/" + decision
+	send("decision get "+decision, "", "GET "+path)
+	v = send("decision answer "+decision+" --draft-stdin --option a --option b --comment 通过 --close done", text, "POST "+path+"/answer")
+	if v["draft"] != text || v["comment"] != "通过" || v["closeItem"] != "done" || len(v["selected"].([]any)) != 2 {
+		t.Fatal(v)
+	}
+	v = send("decision answer "+decision+" --stdin --reply-conversation "+source, `{"draft":"确认"}`, "POST "+path+"/answer")
+	if v["replyConversationId"] != source || v["draft"] != "确认" {
+		t.Fatal(v)
+	}
+	send("decision withdraw "+decision, "", "POST "+path+"/withdraw")
+	if v = send("decision dispatch "+decision+" --new-side", "", "POST "+path+"/dispatch"); v["newSide"] != true {
+		t.Fatal(v)
+	}
+	send("inbox list --bot unbound --bucket needs_you", "", "GET /v1/inbox?bot=unbound&bucket=needs_you")
+	send("inbox summary", "", "GET /v1/inbox/summary")
+	v = send("inbox read --item "+item+" --item-revision 3 --decision "+decision+" --decision-revision 2", "", "POST /v1/inbox/read")
+	if v["itemId"] != item || v["decisionId"] != decision || v["itemRevision"] != float64(3) || v["decisionRevision"] != float64(2) {
+		t.Fatal(v)
+	}
+	for _, bad := range []string{
+		"item", "item get bad", "item list --limit 101", "item work " + item + " --message text --stdin", "item update " + item + " --expected-revision -1",
+		"ask --option a:x --option a:y", "ask --multi", "ask --option a:x* --option b:y*", "ask --ref javascript:alert", "ask --record --reply-conversation " + source,
+		"ask --draft x --draft-stdin", "ask --draft-stdin --stdin", "ask --source-conversation " + item, "ask --stdin", "ask --request-id bad",
+		"decision dispatch " + decision + " --new-side --reply-conversation " + source, "decision answer " + decision + " --close open", "inbox read", "inbox list --state working",
+	} {
+		if _, err := c.runBot(context.Background(), strings.Fields(bad), strings.NewReader("invalid")); err == nil {
+			t.Errorf("accepted %s", bad)
+		}
+	}
+	t.Setenv("CODEX_SESSION_ID", item)
+	if _, err := c.runBot(context.Background(), []string{"item", "upsert", "--title", "test"}, strings.NewReader("")); err == nil {
+		t.Fatal("accepted conflicting sessions")
+	}
+}
+
+func TestBotCLIConflictIncludesCurrentDecision(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusConflict)
+		fmt.Fprint(w, `{"code":"decision_conflict","error":"already answered","current":{"status":"answered","revision":2}}`)
+	}))
+	defer server.Close()
+	c := &cliClient{identity: &persistedNodeState{ServerURL: server.URL}, http: server.Client()}
+	_, err := c.runBot(context.Background(), []string{"decision", "answer", "aa678901-abcd-4000-9000-0123456789ab"}, strings.NewReader(""))
+	if err == nil {
+		t.Fatal("expected conflict")
+	}
+	var out strings.Builder
+	printCLIError(&out, cliOptions{JSON: true}, err)
+	var envelope struct {
+		Error struct{ Current struct{ Status string } }
+	}
+	if err := json.Unmarshal([]byte(out.String()), &envelope); err != nil || envelope.Error.Current.Status != "answered" {
+		t.Fatal(out.String(), err)
+	}
+}

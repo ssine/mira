@@ -78,8 +78,19 @@ func (s *Server) routeBots(ctx context.Context, w http.ResponseWriter, r *http.R
 	if err != nil || p == nil {
 		return err
 	}
+	if strings.HasPrefix(r.URL.Path, "/v1/inbox") {
+		return s.routeBotInbox(ctx, w, r, p)
+	}
 	path := strings.TrimPrefix(r.URL.Path, "/v1/bots")
 	key, part, _ := strings.Cut(strings.TrimPrefix(path, "/"), "/")
+	switch {
+	case key == "items":
+		return s.routeBotItems(ctx, w, r, p, "", part)
+	case key == "decisions":
+		return s.routeBotDecisions(ctx, w, r, p, part)
+	case key != "" && (part == "items" || part == "items/upsert"):
+		return s.routeBotItems(ctx, w, r, p, key, strings.TrimPrefix(strings.TrimPrefix(part, "items"), "/"))
+	}
 	if key == "self" && part == "" && r.Method == "GET" {
 		return s.botSelf(ctx, w, r.URL.Query().Get("sourceId"), p.NodeID)
 	}
@@ -244,12 +255,21 @@ func (s *Server) botWrite(ctx context.Context, w http.ResponseWriter, r *http.Re
 	if err != nil {
 		return err
 	}
+	// PostgreSQL text and jsonb cannot store U+0000. Ignore escaped
+	// backslashes so literal text such as a JSON example stays intact.
+	if bytes.Contains(raw, []byte(`\u0000`)) && bytes.Contains(bytes.ReplaceAll(raw, []byte(`\\`), nil), []byte(`\u0000`)) {
+		return botError(400, "Bot fields cannot contain NUL")
+	}
 	digest := sha256.Sum256(append([]byte(scope+"\n"), raw...))
 	op.Digest = digest[:]
 	delete(op.Fields, "requestId")
 	delete(op.Fields, "expectedRevision")
-	for _, v := range op.Fields {
+	for k, v := range op.Fields {
 		if bytes.Equal(v, []byte("null")) {
+			if k == "snoozeUntil" || k == "ownerConversationId" || k == "botId" {
+				op.Fields[k] = json.RawMessage(`""`)
+				continue
+			}
 			return botError(400, "Use empty strings or arrays to clear fields")
 		}
 	}
@@ -274,6 +294,13 @@ func (s *Server) botWrite(ctx context.Context, w http.ResponseWriter, r *http.Re
 		}
 	} else {
 		botID, result, e := apply(tx, op)
+		var conflict *decisionConflict
+		if errors.As(e, &conflict) {
+			if err = tx.Rollback(ctx); err != nil {
+				return err
+			}
+			return writeJSON(w, 409, map[string]any{"code": "decision_conflict", "error": conflict.Error(), "current": conflict.current})
+		}
 		if e != nil {
 			return e
 		}

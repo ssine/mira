@@ -14,7 +14,7 @@ import (
 
 func (server *Server) route(ctx context.Context, response http.ResponseWriter, request *http.Request) error {
 	path := request.URL.Path
-	if path == "/v1/bots" || strings.HasPrefix(path, "/v1/bots/") {
+	if path == "/v1/bots" || strings.HasPrefix(path, "/v1/bots/") || path == "/v1/inbox" || strings.HasPrefix(path, "/v1/inbox/") {
 		return server.routeBots(ctx, response, request)
 	}
 	if strings.HasPrefix(path, "/v1/antigravity/") {

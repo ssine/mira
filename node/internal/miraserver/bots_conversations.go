@@ -32,7 +32,7 @@ func (b botSnapshot) prompt() string {
 		return ""
 	}
 	files, _ := json.Marshal(b.ContextFiles)
-	return fmt.Sprintf("MIRA_BOT_CONTEXT_V1_BEGIN\nBot: %s (%s, %s)\nCWD: %s\nContext file index (read as needed): %s\n%s\nUse the supplied Mira CLI path with bot self --json for current ownership, bot get %s and bot conversations %s for details.\nMIRA_BOT_CONTEXT_V1_END",
+	return fmt.Sprintf("MIRA_BOT_CONTEXT_V1_BEGIN\nBot: %s (%s, %s)\nCWD: %s\nContext file index (read as needed): %s\n%s\nUse the supplied Mira CLI path with bot self --json for current ownership, bot get %s and bot conversations %s for details. Use bot item list/upsert/work/done to track work, bot ask to request a decision then end the turn, bot decision get to check the answer and bot inbox list to review pending work.\nMIRA_BOT_CONTEXT_V1_END",
 		b.Name, b.Slug, b.BotID, b.Cwd, files, b.Instructions, b.BotID, b.BotID)
 }
 
@@ -239,8 +239,21 @@ func bindBotConversation(ctx context.Context, tx pgx.Tx, request, target string)
 			return err
 		}
 	}
-	_, err := tx.Exec(ctx, "UPDATE mira_bot_conversations SET conversation_id=$2 WHERE request_id=$1", request, target)
-	return err
+	if _, err := tx.Exec(ctx, "UPDATE mira_bot_conversations SET conversation_id=$2 WHERE request_id=$1", request, target); err != nil {
+		return err
+	}
+	if role == "task" {
+		_, err := tx.Exec(ctx, `UPDATE mira_bot_items i SET owner_conversation_id=$2,updated_at=now(),revision=revision+1,updated_source=c.source
+            FROM mira_bot_conversations c WHERE c.request_id=$1 AND i.id=c.item_id AND i.closed_at IS NULL AND i.owner_conversation_id IS NULL`, request, target)
+		return err
+	}
+	if role == "side" {
+		_, err := tx.Exec(ctx, `UPDATE mira_bot_decisions d SET reply_conversation_id=$2,updated_at=now(),updated_source=c.source,
+            read_revision=CASE WHEN read_revision=revision THEN revision+1 ELSE read_revision END,revision=revision+1
+            FROM mira_bot_conversations c WHERE c.request_id=$1 AND d.reply_request_id=c.request_id`, request, target)
+		return err
+	}
+	return nil
 }
 
 // A crash can occur between native creation and binding. Only restore the
