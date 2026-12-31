@@ -206,10 +206,7 @@ func (channel *Channel) ContinueRecoveredThread(ctx context.Context, store, thre
 			if recoveryObject(recoveryObject(state["thread"])["status"])["type"] != "notLoaded" {
 				continue
 			}
-			var raw []byte
-			err = channel.db.QueryRow(ctx, `SELECT e.payload FROM codex_thread_projections p
- JOIN codex_thread_events e ON e.store_id=p.store_id AND e.thread_id=p.thread_id AND e.generation=p.active_generation
- WHERE p.store_id=$1 AND p.thread_id=$2 AND e.payload->>'type'='turn_context' ORDER BY e.item_seq DESC LIMIT 1`, store, ancestor).Scan(&raw)
+			raw, err := LatestTurnContext(ctx, channel.db, store, ancestor, 0)
 			if err != nil {
 				return errors.New("父节点缺少恢复设置，请先打开主对话")
 			}

@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/gorilla/websocket"
+	"github.com/ssine/mira/node/internal/miraserver/channel"
 )
 
 func (f *claudeFixture) collabCLI(op string, body any, want int) map[string]any {
@@ -382,6 +383,24 @@ func TestCollaborationCodex(t *testing.T) {
 			in.Target = h.thread
 			wantStatus = "failed"
 			want = "[Mira Agent · " + host + "]\n\n" + in.Message
+			// Both send and wake must resume past tool output containing a NUL.
+			// Nested type fields must not override the real turn's permissions.
+			h.append("v2",
+				map[string]any{"type": "turn_context", "payload": map[string]any{
+					"approval_policy": "never", "sandbox_policy": map[string]any{"type": "read-only"},
+					"unknown": "preserve\x00this",
+				}},
+				map[string]any{"type": "response_item", "payload": map[string]any{
+					"type": "function_call_output", "output": "before\x00after", "nested": map[string]any{"type": "turn_context"},
+				}})
+			raw, err := channel.LatestTurnContext(ctx, h.pool, h.store, h.thread, 1)
+			if err != nil || !strings.Contains(string(raw), `preserve\u0000this`) {
+				t.Fatalf("lost the original turn context: %v", err)
+			}
+			settings, err := channel.RecoveryResumeSettings(raw)
+			if err != nil || settings["sandbox"] != "read-only" || settings["approvalPolicy"] != "never" {
+				t.Fatalf("incorrect resume permissions: %v, %v", settings, err)
+			}
 		}
 		r := f.collabCLI(op, in, 200)
 		if r["targetId"] != h.thread {
@@ -411,9 +430,13 @@ func TestCollaborationCodex(t *testing.T) {
 		}
 	}
 	// A scheduled send uses the original conversation and does not create a child.
+	stop()
 	wake := wakeCommand{Thread: h.thread, Action: "create", ID: uuidClaude(), After: "1s", Message: "continue"}
 	f.collabCLI("wake", wake, 200)
-	stop()
+	// Restart the same account's App Server before the scheduled delivery.
+	restarted := uuidClaude()
+	h.exec(`UPDATE mira_node_codex_accounts SET reported=jsonb_build_object('status','running','runtimeId',$2::text)
+ WHERE node_account_id=$1`, acct, restarted)
 	stopRestarted := f.server.startCollaboration(ctx)
 	defer stopRestarted()
 	select {
@@ -434,6 +457,11 @@ func TestCollaborationCodex(t *testing.T) {
 			t.Fatal(entry)
 		}
 		time.Sleep(50 * time.Millisecond)
+	}
+	var rebound bool
+	if err := f.server.pool.QueryRow(ctx, `SELECT node_account_id=$2 AND runtime_id=$3
+ FROM mira_codex_execution_routes WHERE store_id='personal' AND thread_id=$1`, h.thread, acct, restarted).Scan(&rebound); err != nil || !rebound {
+		t.Fatalf("wake did not resume on the restarted runtime: %v", err)
 	}
 	edges := f.call("GET", collabPrefix+"parents?archived=0", nil)["data"].([]any)
 	if len(edges) != 1 || object(edges[0])["threadId"] != h.thread || object(edges[0])["engine"] != "codex" {

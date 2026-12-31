@@ -38,9 +38,8 @@ func (channel *Channel) claimExecution(ctx context.Context, proxy *proxy, thread
 	if err != nil || handled {
 		return revision, err
 	}
-	// Automatic messages must never undo a concurrent user account switch.
-	if !handoff || proxy.actorKey == "internal:"+collaborationActor {
-		return 0, errors.New("此对话或父子会话已切换到其他账号，请重新打开主会话后再发送")
+	if !handoff {
+		return 0, errExecutionChanged
 	}
 	return channel.claimExecutionHandoff(ctx, proxy, threadID, root, turn)
 }
@@ -276,6 +275,8 @@ type executionMember struct {
 
 type executionSource struct{ Node, Binding, Runtime string }
 
+var errExecutionChanged = errors.New("此对话或父子会话已切换到其他账号，请重新打开主会话后再发送")
+
 func (source executionSource) key() string {
 	return source.Node + ":" + source.Binding + ":" + source.Runtime
 }
@@ -285,10 +286,21 @@ func (channel *Channel) executionSource(ctx context.Context, tx pgx.Tx, member e
 		if member.Previous.Binding == proxy.nodeAccountID && member.Previous.Runtime == proxy.runtimeID {
 			return nil, nil
 		}
+		// After a restart, a scheduled wake or queued send can rebind the same
+		// account through the regular root handoff. Check each member again under
+		// the store gate so automatic delivery cannot undo a user's account switch.
+		if proxy.actorKey == "internal:"+collaborationActor &&
+			(member.SourceNode != proxy.targetNodeID || member.Previous.Binding != proxy.nodeAccountID ||
+				member.Previous.Generation != member.Generation || member.Previous.Runtime == "" || proxy.runtimeID == "") {
+			return nil, errExecutionChanged
+		}
 		return &executionSource{member.SourceNode, member.Previous.Binding, member.Previous.Runtime}, nil
 	}
 	if member.LegacyNode == "" || (member.LegacyNode == proxy.targetNodeID && defaultAccount) {
 		return nil, nil
+	}
+	if proxy.actorKey == "internal:"+collaborationActor {
+		return nil, errExecutionChanged
 	}
 	node, err := channel.executionNode(ctx, tx, member.LegacyNode)
 	if err != nil {

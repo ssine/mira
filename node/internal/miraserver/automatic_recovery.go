@@ -464,9 +464,7 @@ func (server *Server) automaticRecoveryFailureCount(ctx context.Context, job aut
 // Preserve the failed turn's execution options; never broaden an explicit
 // sandbox or approval policy when creating the continuation.
 func (server *Server) automaticRecoveryResume(ctx context.Context, job automaticRecoveryJob, generation int64) (map[string]any, error) {
-	var raw []byte
-	err := server.pool.QueryRow(ctx, `SELECT payload FROM codex_thread_events_versioned WHERE store_id=$1 AND thread_id=$2 AND generation=$3
- AND payload->>'type'='turn_context' ORDER BY item_seq DESC LIMIT 1`, job.Store, job.Thread, generation).Scan(&raw)
+	raw, err := channel.LatestTurnContext(ctx, server.pool, job.Store, job.Thread, generation)
 	if err != nil {
 		return nil, errors.New("缺少原轮次的运行设置，请手动继续")
 	}

@@ -258,10 +258,7 @@ func (s *Server) dispatchCollaboration(ctx context.Context, r *collaborationRece
 				start["developerInstructions"] = strings.TrimSpace(b.Bot.prompt() + "\n\n" + extra)
 			}
 		} else {
-			var raw []byte
-			e = s.pool.QueryRow(ctx, `SELECT e.payload FROM codex_thread_projections p JOIN codex_thread_events e ON
-     e.store_id=p.store_id AND e.thread_id=p.thread_id AND e.generation=p.active_generation
-     WHERE p.store_id='personal' AND p.thread_id=$1 AND e.payload->>'type'='turn_context' ORDER BY e.item_seq DESC LIMIT 1`, r.Target).Scan(&raw)
+			raw, e := channel.LatestTurnContext(ctx, s.pool, "personal", r.Target, 0)
 			if e == nil {
 				start, e = channel.RecoveryResumeSettings(raw)
 				if e != nil {

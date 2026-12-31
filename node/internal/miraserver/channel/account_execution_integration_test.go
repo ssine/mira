@@ -277,6 +277,11 @@ func TestAccountExecutionHandoffMovesWholeCurrentGenerationTree(t *testing.T) {
 	}
 	assertBindings(false)
 	exec(`INSERT INTO mira_codex_account_protocols(node_account_id,runtime_id,protocol) VALUES($1::uuid,$2::uuid,2)`, b, runtimeB)
+	automatic := &proxy{targetNodeID: testNodeA, nodeAccountID: b, runtimeID: runtimeB, storeID: store, actorKey: "internal:" + collaborationActor}
+	if _, err := channel.claimExecution(ctx, automatic, "root", true, false); err == nil {
+		t.Fatal("background resume moved the tree to another account")
+	}
+	assertBindings(false)
 	// A child cannot split itself away from its owning root.
 	if _, err := channel.claimExecution(ctx, client, "child", true, false); err == nil || !strings.Contains(err.Error(), "主会话") {
 		t.Fatalf("child-only handoff accepted: %v", err)
@@ -322,6 +327,29 @@ func TestAccountExecutionHandoffMovesWholeCurrentGenerationTree(t *testing.T) {
 		}
 	}
 	assertBindings(true)
+
+	// A restart may change only the runtime, and only on a root resume.
+	const restarted = "123e4567-e89b-12d3-a456-426614174015"
+	registry.values[testNodeA].CodexAccounts[1].Reported["runtimeId"] = restarted
+	automatic.runtimeID = restarted
+	exec(`INSERT INTO mira_codex_account_protocols(node_account_id,runtime_id,protocol) VALUES($1::uuid,$2::uuid,2)`, b, restarted)
+	if _, err := channel.claimExecution(ctx, automatic, "root", false, true); err == nil {
+		t.Fatal("turn/start alone rebound the runtime")
+	}
+	if _, err := channel.claimExecution(ctx, automatic, "child", true, false); err == nil {
+		t.Fatal("child-only background resume moved the tree")
+	}
+	if _, err := channel.claimExecution(ctx, automatic, "root", true, false); err != nil {
+		t.Fatal(err)
+	}
+	assertBindings(true)
+	var moved int
+	if err := pool.QueryRow(ctx, `SELECT count(*) FROM mira_codex_execution_routes WHERE store_id=$1 AND runtime_id=$2`, store, restarted).Scan(&moved); err != nil || moved != 5 {
+		t.Fatalf("restarted runtime owns %d members, want 5: %v", moved, err)
+	}
+	if _, err := channel.claimExecution(ctx, client, "root", true, false); err == nil {
+		t.Fatal("stale runtime reclaimed the tree")
+	}
 }
 
 func TestExecutionClaimRejectsThreadDeletedAfterFamilyRead(t *testing.T) {

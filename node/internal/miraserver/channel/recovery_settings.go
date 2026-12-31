@@ -1,9 +1,25 @@
 package channel
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
+
+	"github.com/ssine/mira/node/internal/miraserver/foundation"
 )
+
+// LatestTurnContext reads the active generation, optionally pinned by recovery.
+// PostgreSQL's json ->> decodes even unrelated strings and rejects escaped NUL
+// in tool output. Substitute only in the type check, never in the returned JSON.
+func LatestTurnContext(ctx context.Context, db foundation.DBTX, store, thread string, generation int64) ([]byte, error) {
+	var raw []byte
+	err := db.QueryRow(ctx, `SELECT e.payload FROM codex_thread_projections p
+ JOIN codex_thread_events e ON e.store_id=p.store_id AND e.thread_id=p.thread_id AND e.generation=p.active_generation
+ WHERE p.store_id=$1 AND p.thread_id=$2 AND ($3::bigint=0 OR p.active_generation=$3)
+ AND replace(e.payload::text, '\u0000', '\ufffd')::json->>'type'='turn_context'
+ ORDER BY e.item_seq DESC LIMIT 1`, store, thread, generation).Scan(&raw)
+	return raw, err
+}
 
 // RecoveryResumeSettings preserves the recorded approval and sandbox policy.
 func RecoveryResumeSettings(raw []byte) (map[string]any, error) {
