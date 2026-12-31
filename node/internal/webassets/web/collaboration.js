@@ -274,7 +274,7 @@ export class Collaboration {
     if (!changed) return;
     this.sources.clear();
     for (const r of data.data) {
-      if (r.targetId === id && r.turnId && (r.sourceId || r.kind === "completion")) this.sources.set(r.turnId, r);
+      if (r.kind !== "steer" && r.targetId === id && r.turnId && (r.sourceId || r.kind === "completion")) this.sources.set(r.turnId, r);
       if (r.kind === "create" && r.sourceId && r.targetId) this.parents.set(r.targetId, r.sourceId);
     }
     this.paint();
@@ -286,7 +286,8 @@ export class Collaboration {
   markSources() {
     if (!this.sources.size || this.markPending) return;
     // Renderers may build the cards detached or prepend earlier pages. Only
-    // the first input in each turn came from the dispatcher. Steers are human.
+    // the first input in each turn belongs to its origin. Agent steers carry
+    // their own sender in the message and must not relabel the initial input.
     this.markPending = true;
     queueMicrotask(() => {
       this.markPending = false;
@@ -336,7 +337,8 @@ export class Collaboration {
     $("#collabCompare").hidden = count < 2;
     $("#collabCompare").textContent = count > 8 ? "并排看最近 8 条" : "并排看";
     for (const r of rows) {
-      const el = make("button", [engineLabel(r.engine), r.kind === "create" ? "新建" : "追问", r.targetId?.slice(0,8), statusName[r.status], r.reason].filter(Boolean).join(" · "), "ghost");
+      const kind = r.kind === "create" ? "新建" : r.kind === "steer" ? "回合内追加" : "追问";
+      const el = make("button", [engineLabel(r.engine), kind, r.targetId?.slice(0,8), statusName[r.status], r.reason].filter(Boolean).join(" · "), "ghost");
       el.type = "button";
       el.disabled = !r.targetId;
       el.onclick = () => { this.dialog.close(); this.openThread(r.targetId); };

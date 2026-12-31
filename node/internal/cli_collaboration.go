@@ -93,11 +93,13 @@ func (c *cliClient) runCollaboration(ctx context.Context, args []string, stdin i
 	f.SetOutput(io.Discard)
 	var agent, cwd, target, topicID, template, preset string
 	var teamFlags stringList
+	var steer bool
 	if action == "send" {
 		if len(args) == 0 || !conversationIDPattern.MatchString(args[0]) {
 			return nil, errors.New("send requires a conversation UUID")
 		}
 		target, args = strings.ToLower(args[0]), args[1:]
+		f.BoolVar(&steer, "steer", false, "add input to the current turn only")
 	} else {
 		f.StringVar(&topicID, "original", "", "topic UUID from the host instructions")
 		f.StringVar(&agent, "agent", "", "agent selector")
@@ -112,6 +114,10 @@ func (c *cliClient) runCollaboration(ctx context.Context, args []string, stdin i
 	request := f.String("request-id", "", "idempotency UUID")
 	if err := f.Parse(args); err != nil {
 		return nil, err
+	}
+	if steer {
+		// A separate route makes older Servers reject this instead of queuing it.
+		action = "steer"
 	}
 	if f.NArg() != 0 || *read && *msg != "" {
 		return nil, errors.New("use --message or --stdin")
@@ -176,6 +182,9 @@ func (c *cliClient) runCollaboration(ctx context.Context, args []string, stdin i
 		}
 		if result["status"] == "failed" || result["status"] == "unknown" {
 			return nil, fmt.Errorf("request %s: %v (%v)", *request, result["status"], result["reason"])
+		}
+		if turn, _ := result["turnId"].(string); steer && turn == "" {
+			return nil, fmt.Errorf("steer %s: %v, no turn acknowledgement. Check conversation wait before continuing", *request, result["status"])
 		}
 		if action != "create" || result["targetId"] != "" || result["status"] == "cancelled" {
 			return result, nil

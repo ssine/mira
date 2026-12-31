@@ -60,12 +60,13 @@ type collaborationAgent struct {
 	Name string `json:"name,omitempty"`
 }
 type collaborationPayload struct {
-	Bot         *botSnapshot               `json:"bot,omitempty"`
-	Attachments []originalAttachment       `json:"attachments,omitempty"`
-	Agent       agentPresetTarget          `json:"agent"`
-	Cwd         string                     `json:"cwd"`
-	Text        string                     `json:"text"`
-	Template    *collaborationTemplateSpec `json:"template,omitempty"`
+	ExpectedTurn string                     `json:"expectedTurnId,omitempty"`
+	Bot          *botSnapshot               `json:"bot,omitempty"`
+	Attachments  []originalAttachment       `json:"attachments,omitempty"`
+	Agent        agentPresetTarget          `json:"agent"`
+	Cwd          string                     `json:"cwd"`
+	Text         string                     `json:"text"`
+	Template     *collaborationTemplateSpec `json:"template,omitempty"`
 }
 type conversationEndpoint struct {
 	agentPresetTarget
@@ -125,7 +126,7 @@ func (s *Server) collaborationRoot(ctx context.Context, id string, ep conversati
 	}
 	var root, parent string
 	err := s.pool.QueryRow(ctx, `SELECT coalesce(
- (SELECT root_id FROM mira_collaboration_requests WHERE target_id=$1 AND $2 AND
+ (SELECT root_id FROM mira_collaboration_requests WHERE target_id=$1 AND $2 AND kind<>'steer' AND
  status IN ('running','dispatching') AND (turn_id=$3 OR (engine<>'codex' AND id::text=$3)) ORDER BY created_at DESC LIMIT 1),
  (SELECT root_id FROM mira_collaboration_requests WHERE target_id=$1 AND kind='create' AND source_id IS NOT NULL),$1::uuid)::text,
  coalesce((SELECT source_id::text FROM mira_collaboration_requests WHERE target_id=$1 AND kind='create'),'')`, id, ep.Busy, ep.Turn).Scan(&root, &parent)
@@ -208,7 +209,7 @@ func (s *Server) routeCollaboration(ctx context.Context, w http.ResponseWriter, 
 	switch {
 	case r.Method == "GET" && (op == "self" || op == "agents"):
 		in.Source = r.URL.Query().Get("sourceId")
-	case r.Method == "POST" && (op == "create" || op == "send" || op == "wait" || op == "cancel"):
+	case r.Method == "POST" && (op == "create" || op == "send" || op == "steer" || op == "wait" || op == "cancel"):
 		if err := foundation.ReadJSON(r, &in, 8<<20); err != nil {
 			return err
 		}
@@ -402,6 +403,12 @@ func (s *Server) queueCollaboration(ctx context.Context, op, caller, root string
 		if err != nil {
 			return err
 		}
+		if op == "steer" {
+			if !target.Busy || target.Turn == "" {
+				return collabError(409, "No running turn to steer. Use send without --steer to queue a new turn.")
+			}
+			body.ExpectedTurn = target.Turn
+		}
 		body.Agent = target.agentPresetTarget
 		body.Cwd = target.Cwd
 	}
@@ -412,6 +419,20 @@ func (s *Server) queueCollaboration(ctx context.Context, op, caller, root string
 	defer tx.Rollback(ctx)
 	if err = enqueueCollaborationTx(ctx, tx, op, caller, root, source, in, body, digest); err != nil {
 		return err
+	}
+	if op == "steer" {
+		// Claim in the insertion transaction. Even a concurrent identical
+		// request or a rollback to an older worker cannot queue a new turn.
+		tag, err := tx.Exec(ctx, "UPDATE mira_collaboration_requests SET status='dispatching' WHERE id=$1 AND status='queued'", in.RequestID)
+		if err != nil || tag.RowsAffected() == 0 {
+			return err
+		}
+		if err = tx.Commit(ctx); err != nil {
+			return err
+		}
+		dispatch, done := context.WithTimeout(context.WithoutCancel(ctx), 45*time.Second)
+		defer done()
+		return s.processCollaboration(dispatch, in.RequestID, "dispatching", false)
 	}
 	return tx.Commit(ctx)
 }
@@ -529,5 +550,51 @@ func (s *Server) collaborationStatus(ctx context.Context, w http.ResponseWriter,
 		result = append(result, v)
 		pending = pending || v.pending()
 	}
+	// Polling (including a partial multi-request wait) must not consume any
+	// subscription. Only the original recipient collecting the final result
+	// can acknowledge its own pending notifications.
+	if op == "wait" && !pending && in.Source != "" {
+		if err := s.acknowledgeCollaboration(ctx, caller, in); err != nil {
+			return err
+		}
+	}
 	return writeJSON(w, 200, map[string]any{"pending": pending, "data": result})
+}
+
+func (s *Server) acknowledgeCollaboration(ctx context.Context, caller string, in collaborationInput) error {
+	ep, err := s.conversationEndpoint(ctx, in.Source)
+	if err != nil {
+		var typed *HTTPError
+		if errors.As(err, &typed) && typed.Status == 404 {
+			return nil // Archived callers can still read their receipts.
+		}
+		return err
+	}
+	if ep.NodeID != caller {
+		return collabError(403, "Conversation is not running on this Node")
+	}
+	tx, err := s.pool.Begin(ctx)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback(ctx)
+	// Contend on the same subscription as notifyCollaboration. If it won,
+	// the next statement's fresh snapshot also sees its committed callback.
+	_, err = tx.Exec(ctx, `UPDATE mira_collaboration_requests q SET notify=false
+ WHERE id=ANY($1::uuid[]) AND caller_node=$2 AND notify
+ AND coalesce(source_id,(SELECT notify_conversation_id FROM mira_bot_conversations WHERE request_id=q.id))=$3`,
+		in.RequestIDs, caller, in.Source)
+	if err != nil {
+		return err
+	}
+	// Withdraw the body even while the worker is checking for a busy host.
+	// Never interrupt a turn that has already crossed the dispatch boundary.
+	_, err = tx.Exec(ctx, `UPDATE mira_collaboration_requests SET payload=NULL,updated_at=now(),
+ status=CASE WHEN status='queued' THEN 'cancelled' ELSE status END
+ WHERE kind='completion' AND origin_request=ANY($1::uuid[]) AND target_id=$2
+ AND status IN ('queued','dispatching') AND turn_id IS NULL`, in.RequestIDs, in.Source)
+	if err != nil {
+		return err
+	}
+	return tx.Commit(ctx)
 }

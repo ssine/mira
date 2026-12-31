@@ -154,3 +154,44 @@ func TestCollaborationTemplateAndTeamCLI(t *testing.T) {
 		t.Fatalf("presets failed: %s %v", lastPath, err)
 	}
 }
+
+func TestCollaborationSteerCLI(t *testing.T) {
+	source, target := "bbbbbbbb-cccc-4ddd-9eee-000000000000", "aaaaaaaa-cccc-4ddd-9eee-000000000000"
+	t.Setenv("MIRA_CONVERSATION_ID", source)
+	t.Setenv("CODEX_SESSION_ID", "")
+	t.Setenv("CLAUDE_CODE_SESSION_ID", "")
+	const msg = "  保留已有工作\n"
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var b map[string]any
+		if r.Method != "POST" || json.NewDecoder(r.Body).Decode(&b) != nil || b["targetId"] != target || b["sourceId"] != source || b["message"] != msg {
+			t.Errorf("unexpected request %v", b)
+		}
+		switch r.URL.Path {
+		case collaborationPath + "steer":
+			if b["requestId"] != source || b["notify"] != true {
+				t.Errorf("lost request options %v", b)
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{"kind": "steer", "status": "running", "turnId": "active"})
+		case collaborationPath + "send":
+			_ = json.NewEncoder(w).Encode(map[string]any{"status": "queued"})
+		default:
+			t.Errorf("unexpected path %s", r.URL.Path)
+		}
+	}))
+	defer server.Close()
+	client := &cliClient{identity: &persistedNodeState{ServerURL: server.URL}, http: server.Client()}
+	run := func(args ...string) (map[string]any, error) {
+		out, err := client.runCollaboration(t.Context(), args, strings.NewReader(msg))
+		data, _ := out.(map[string]any)
+		return data, err
+	}
+	if got, err := run("send", target, "--steer", "--stdin", "--request-id", source, "--notify-on-complete"); err != nil || got["turnId"] != "active" {
+		t.Fatal(got, err)
+	}
+	if got, err := run("send", target, "--message", msg); err != nil || got["status"] != "queued" {
+		t.Fatal(got, err)
+	}
+	if _, err := run("create", "--agent", "a1", "--steer", "--stdin"); err == nil {
+		t.Fatal("create accepted --steer")
+	}
+}

@@ -166,6 +166,23 @@ test("sidebar activity is shared across selections and expires on a prolonged ou
   assert.equal(changes, 2);
 });
 
+test("steering an existing turn does not change who initiated it", async () => {
+  const view = Object.assign(Object.create(Collaboration.prototype), {
+    threadId: "target", getThreadId: () => "target", sources: new Map(), parents: new Map(),
+    async api() {
+      return { data: [
+        { kind: "send", targetId: "target", turnId: "delegated", sourceId: "host" },
+        { kind: "steer", targetId: "target", turnId: "delegated", sourceId: "editor" },
+        { kind: "steer", targetId: "target", turnId: "manual", sourceId: "editor" },
+      ] };
+    },
+    paint() {}, rerender() {}, markSources() {},
+  });
+  await view.refresh(true);
+  assert.equal(view.sources.get("delegated").sourceId, "host");
+  assert.equal(view.sources.has("manual"), false);
+});
+
 test("a human follow-up in an Agent turn keeps its ordinary user label", async () => {
   const cards = ["first", "steer", "other"].map((key, i) => ({
     key, dataset: { turnId: i < 2 ? "delegated" : "manual" },

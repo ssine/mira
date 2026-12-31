@@ -163,7 +163,11 @@ func (s *Server) dispatchCollaboration(ctx context.Context, r *collaborationRece
 		if e != nil {
 			return "", false, e
 		}
-		if ep.Busy {
+		if r.Kind == "steer" {
+			if !ep.Busy || ep.Turn == "" || ep.Turn != b.ExpectedTurn || ep.NodeID != a.NodeID || ep.NodeAccountID != a.NodeAccountID {
+				return "", false, collabError(409, "The selected turn has finished or changed.")
+			}
+		} else if ep.Busy {
 			return "", false, channel.ErrConversationBusy
 		}
 		if ep.Engine != r.Engine {
@@ -175,7 +179,7 @@ func (s *Server) dispatchCollaboration(ctx context.Context, r *collaborationRece
 	before := func() error {
 		var cancelled, approved bool
 		var state string
-		err := s.pool.QueryRow(ctx, `SELECT cancel_requested,state,
+		err := s.pool.QueryRow(ctx, `SELECT cancel_requested OR q.status<>'dispatching' OR (q.kind='completion' AND q.payload IS NULL),state,
   (q.caller_node IS NULL OR EXISTS(SELECT 1 FROM codex_nodes WHERE node_id=q.caller_node AND approval_status='approved'))
   AND EXISTS(SELECT 1 FROM codex_nodes WHERE node_id=NULLIF($2,'')::uuid AND approval_status='approved')
   FROM mira_collaboration_requests q JOIN mira_collaboration_runs USING(root_id) WHERE q.id=$1`, r.ID, a.NodeID).Scan(&cancelled, &state, &approved)
@@ -200,8 +204,11 @@ func (s *Server) dispatchCollaboration(ctx context.Context, r *collaborationRece
 		return
 	}
 	text := b.Text
-	if r.Kind == "send" && r.Source != "" {
+	if (r.Kind == "send" || r.Kind == "steer") && r.Source != "" {
 		text = fmt.Sprintf("[Mira Agent · %s]\n\n%s", r.Source, text)
+	}
+	if r.Kind == "steer" {
+		return s.steerCollaboration(ctx, r, a, b.ExpectedTurn, text, before)
 	}
 	if a.Engine == "codex" {
 		target, e := s.collaborationCodexNode(ctx, a, before)
@@ -362,6 +369,81 @@ func (s *Server) dispatchCollaboration(ctx context.Context, r *collaborationRece
 		}
 	}
 	return r.ID, true, nil
+}
+
+func (s *Server) steerCollaboration(ctx context.Context, r *collaborationReceipt, a agentPresetTarget, expected, text string, before func() error) (string, bool, error) {
+	n, err := s.nodes.Get(ctx, a.NodeID, false)
+	if err != nil {
+		return "", false, err
+	}
+	if n == nil || n.ApprovalStatus != "approved" {
+		return "", false, collabError(403, "Execution Node unavailable")
+	}
+	var result any
+	switch a.Engine {
+	case "codex":
+		// Never start a runtime for a steer. Use the account and instance
+		// already owning this exact turn, even if the default has changed.
+		var runtime string
+		err = s.pool.QueryRow(ctx, `SELECT runtime_id FROM mira_codex_execution_routes
+ WHERE store_id='personal' AND thread_id=$1 AND node_account_id=$2 AND state='running' AND turn_id=$3`,
+			r.Target, a.NodeAccountID, expected).Scan(&runtime)
+		if err != nil {
+			return "", false, err
+		}
+		acc, err := nodes.SelectAccount(n, a.NodeAccountID)
+		if err != nil || acc == nil || runtime == "" || acc.Reported["runtimeId"] != runtime || acc.Reported["status"] != "running" || n.Capabilities["appServer"] != true {
+			return "", false, collabError(409, "The owning Codex runtime is unavailable.")
+		}
+		attempted := false
+		turn, err := s.channel.CollaborationSteer(ctx, nodes.AccountNode(n, *acc), r.Target, expected, text, func() error {
+			if err := before(); err != nil {
+				return err
+			}
+			attempted = true
+			return nil
+		})
+		if errors.Is(err, channel.ErrSteerRejected) {
+			return "", false, collabError(409, err.Error())
+		}
+		return turn, attempted, err
+	case "claude":
+		if n.Capabilities["claudeSteerV1"] != true {
+			return "", false, collabError(409, "Execution Node does not support Claude steering.")
+		}
+		if err = before(); err != nil {
+			return "", false, err
+		}
+		result, err = s.channel.Invoke(ctx, a.NodeID, "claude", map[string]any{
+			"action": "steer", "turnId": expected, "steerId": r.ID, "text": text,
+		}, 30*time.Second)
+	case agyEngine:
+		var runtime string
+		err = s.pool.QueryRow(ctx, `SELECT runtime_id FROM mira_agy_turns
+ WHERE id=$1 AND session_id=$2 AND node_id=$3 AND status='running'`, expected, r.Target, a.NodeID).Scan(&runtime)
+		if err != nil {
+			return "", false, err
+		}
+		if err = before(); err != nil {
+			return "", false, err
+		}
+		result, err = s.agyInvoke(ctx, a.NodeID, map[string]any{
+			"action": "steer", "turn": expected, "runtimeId": runtime, "requestId": r.ID, "text": text,
+		})
+	default:
+		return "", false, collabError(409, "This engine does not support steering.")
+	}
+	if err != nil {
+		return "", true, err
+	}
+	ack, _ := result.(map[string]any)
+	if ack["accepted"] == false {
+		return "", false, collabError(409, "The worker rejected the additional input.")
+	}
+	if ack["accepted"] != true || a.Engine == agyEngine && ack["turnId"] != expected {
+		return "", true, errors.New("unconfirmed steer acknowledgement")
+	}
+	return expected, true, nil
 }
 
 func (s *Server) interruptCollaboration(ctx context.Context, v collaborationReceipt) error {

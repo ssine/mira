@@ -41,7 +41,7 @@ func (s *Server) recoverCollaboration(ctx context.Context) error {
 		return err
 	}
 	_, err = tx.Exec(ctx, `UPDATE mira_collaboration_requests q SET turn_id=id::text
- WHERE status='dispatching' AND turn_id IS NULL AND
+ WHERE status='dispatching' AND turn_id IS NULL AND kind<>'steer' AND
  ((engine='claude' AND EXISTS(SELECT 1 FROM mira_claude_turns WHERE session_id=q.target_id AND turn_id=q.id))
  OR (engine='antigravity' AND EXISTS(SELECT 1 FROM mira_agy_turns WHERE session_id=q.target_id AND id=q.id)))`)
 	if err != nil {
@@ -99,7 +99,9 @@ func (s *Server) startCollaboration(parent context.Context) func() {
 func (s *Server) collaborationTick(ctx context.Context, wg *sync.WaitGroup) error {
 	rows, err := s.pool.Query(ctx, `SELECT id::text,status,cancel_requested FROM mira_collaboration_requests q WHERE
  (status='queued' AND updated_at<=now() AND (cancel_requested OR EXISTS(SELECT 1 FROM mira_collaboration_runs r WHERE r.root_id=q.root_id AND r.state='active'))
- AND NOT EXISTS(SELECT 1 FROM mira_collaboration_requests earlier WHERE earlier.target_id=q.target_id AND earlier.status IN ('queued','dispatching','running') AND (earlier.created_at,earlier.id)<(q.created_at,q.id)))
+ AND q.kind<>'steer' AND NOT EXISTS(SELECT 1 FROM mira_collaboration_requests earlier
+ WHERE earlier.target_id=q.target_id AND earlier.kind<>'steer' AND earlier.status IN ('queued','dispatching','running')
+ AND (earlier.created_at,earlier.id)<(q.created_at,q.id)))
  OR status='running' OR (notify AND status IN ('completed','failed','cancelled','unknown'))
  ORDER BY updated_at`)
 	if err != nil {
@@ -154,13 +156,13 @@ func (s *Server) processCollaboration(ctx context.Context, id, status string, ca
 	}
 	if status == "dispatching" {
 		var payload collaborationPayload
-		if err = s.pool.QueryRow(ctx, "SELECT payload FROM mira_collaboration_requests WHERE id=$1", id).Scan(&payload); err != nil {
+		if err = s.pool.QueryRow(ctx, "SELECT coalesce(payload,'{}'::json) FROM mira_collaboration_requests WHERE id=$1", id).Scan(&payload); err != nil {
 			return err
 		}
 		timeout, stop := context.WithTimeout(ctx, 22*time.Minute)
 		defer stop()
 		turn, attempted, e := s.dispatchCollaboration(timeout, &v, payload)
-		if errors.Is(e, channel.ErrConversationBusy) || errors.Is(e, errCollaborationOffline) {
+		if v.Kind != "steer" && (errors.Is(e, channel.ErrConversationBusy) || errors.Is(e, errCollaborationOffline)) {
 			return s.retryCollaboration(ctx, id)
 		}
 		state, reason := "running", ""
@@ -174,6 +176,9 @@ func (s *Server) processCollaboration(ctx context.Context, id, status string, ca
 			default:
 				state = "failed"
 				reason = "Could not start the selected runtime or conversation."
+				if v.Kind == "steer" {
+					reason = "Could not steer the selected turn. No new turn was queued."
+				}
 				var typed *HTTPError
 				if errors.As(e, &typed) {
 					reason = typed.Message
@@ -190,6 +195,11 @@ func (s *Server) processCollaboration(ctx context.Context, id, status string, ca
 		return err
 	}
 	if status == "running" {
+		// A steer observes an existing turn. It never owns its interruption.
+		if cancel && v.Kind == "steer" {
+			_, err = s.pool.Exec(ctx, "UPDATE mira_collaboration_requests SET status='cancelled',notify=false,updated_at=now() WHERE id=$1 AND status='running'", id)
+			return err
+		}
 		final, err := s.collaborationTerminal(ctx, v)
 		if err != nil {
 			return err

@@ -1184,7 +1184,7 @@ List selected or available account targets, or team presets for --preset.`,
       --request-id and input after a lost reply. Already dispatched turns continue.
   mira conversation create --agent <id> [--cwd <absolute-path>] (--original <topic-id> | --message <text> | --stdin)
       [--notify-on-complete] [--request-id <uuid>] [--json]
-  mira conversation send <conversation-id> (--message <text> | --stdin)
+  mira conversation send <conversation-id> [--steer] (--message <text> | --stdin)
       [--notify-on-complete] [--request-id <uuid>] [--json]
   mira conversation wait <request-id>... [--timeout 30m] [--json]
   mira conversation cancel <request-id> [--json]
@@ -1193,7 +1193,10 @@ Use mira agent list for selectors. The caller is the managed main conversation.
 --original <topic-id> uses the task and attachment references for the UUID in the host instructions.
 Retry the same command for the same topic and slot to recover its receipt.
 For other messages, retry with the same --request-id and exact input.
-wait and cancel take request IDs. Notifications are one-shot and opt-in.
+send queues a new turn by default. --steer adds input only to the current
+running turn and returns its turnId on acceptance. It never starts a turn.
+wait and cancel take request IDs. Cancelling a steer leaves its turn running.
+Notifications are opt-in. A completed wait by the sender consumes pending notices.
 
   mira conversation search <terms...> [--any] [--engine codex|claude|antigravity] [--since YYYY-MM-DD]
       [--archived include|exclude|only] [--limit 20] [--json]

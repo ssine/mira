@@ -61,6 +61,7 @@ mira conversation self --json
 mira conversation create --agent a1 --original "$topic_id" --notify-on-complete --json
 mira conversation create --agent a2 --original "$topic_id" --cwd "$prepared_workspace" --notify-on-complete --json
 mira conversation send "$conversation_id" --message "请核对升级风险。" --json
+mira conversation send "$conversation_id" --steer --message "保留已通过验收的部分，只修改新增逻辑。" --json
 mira conversation wait "$request_id" --timeout 30m --json
 mira conversation read "$conversation_id" --no-tools
 mira conversation cancel "$request_id"
@@ -68,15 +69,21 @@ mira conversation cancel "$request_id"
 
 - `--original <课题ID>` 只供主持人使用，必须显式指定 ID。Mira 按课题 ID 和参与者编号确定请求 ID。重试同一条命令会返回原请求的回执，修改输入会被拒绝。每个课题的所有编号入队后，Server 清除该课题的暂存原文和附件引用。停止协作或删除主持对话时，清除这个主持对话下所有课题的暂存内容。
 - `create` 创建一条普通主会话。同一 Node 默认继承调用者的工作目录，其他情况需提供目标节点上的绝对路径 `--cwd`。只有自动创建的回执会附带 `remainingCreates`。一次协作共用 32 个新建名额，主持对话、引擎原生子 Agent、已有对话和续聊均不占用。确认创建失败会释放预留名额。已创建的对话结束后仍计数。
-- `send` 按对话 ID 续聊。发送者信息单独放在正文前。它保留原创建关系，接收方在该回合新建的对话计入本次委派所在的协作。
-- `wait` 接受一个或多个请求 ID。`cancel` 只接受一个请求 ID。CLI 超时仅结束本地等待。用回执中的请求 ID 查询状态。普通消息需要恢复丢失的提交响应时，使用相同的 `--request-id` 与原始输入重试。请求 ID 重用时更改输入会被拒绝。
-- `--notify-on-complete` 可用于 `create` 或 `send`。回合结束时向调用者投递一次系统消息，包含请求 ID、目标对话、回合和状态。原文委派的回执和通知还会标明课题 ID。通知也会等待目标空闲。通知自身不会再订阅通知。
+- `send` 按对话 ID 排队续聊。`queued` 表示还在等候，等目标空闲后才会开启新回合。发送者信息单独放在正文前。它保留原创建关系，接收方在该回合新建的对话计入本次委派所在的协作。
+- 需要马上修正正在执行的任务时，用 `send --steer`。它绕过待发队列，只向提交时正在执行的回合追加输入。支持 Codex、Claude Code 和 Antigravity，执行节点需要支持对应引擎的追加功能。回执中的 `turnId` 表示运行时已接收，模型可能要到下一次处理输入时才读到。空闲、离线或回合已切换时不会自动排队或另起回合。已经排队的其他消息保持原样。
+- 追加不改变原回合的协作归属。`wait` 和 `--notify-on-complete` 跟踪该回合的结果。若原请求已订阅通知，追加时通常无需再订阅。取消追加请求只停止跟踪，无法撤回已送达的内容，也不会中断被追加的回合。
+- `wait` 接受一个或多个请求 ID。CLI 超时仅结束本地等待。普通消息需要恢复丢失的提交响应时，使用相同的 `--request-id` 与原始输入重试。请求 ID 重用时更改输入会被拒绝。
+- 要撤回排队消息，在发起请求的 Node 上运行 `conversation cancel <请求ID>`，一次只处理一条。Server 处理取消时如果请求还在 `queued`，就清除正文并返回 `cancelled`。普通任务一旦进入 `dispatching` 就可能已经送达，取消会尝试中断它启动的回合。已产生的外部效果会保留。
+- `--notify-on-complete` 可用于 `create` 或 `send`。回合结束时向调用者投递一次系统消息，包含请求 ID、目标对话、回合和状态。原文委派的回执和通知还会标明课题 ID。通知会等待调用者空闲，自身不会再订阅通知。
+- 原发起对话用 `wait` 等到全部所列请求结束后，Server 撤回对应的待发通知。仍有请求未完成时，轮询或超时不会消耗通知。其他对话和普通终端查询也不会撤回通知。已开始执行的通知回合照常继续。普通停止只结束当前回合，要取消整组待办与回调，请用「停止协作」。
 
 ## 归属与持久化
 
 Codex、Claude Code、Antigravity 分别使用 `CODEX_SESSION_ID`、`CLAUDE_CODE_SESSION_ID`、`MIRA_CONVERSATION_ID`。Antigravity 由 Worker 启动时注入 Mira 主会话 ID。命令、脚本和原生子 Agent 依赖进程环境的正常继承。缺失身份时按普通终端处理，不能订阅返回通知。冲突或非法身份会报错。身份只提供归属线索，Server 用已批准 Node 的凭据验证权限并核对来源对话的执行节点。网页配置和控制操作要求管理员会话及 CSRF 校验。
 
-迁移 63 添加模板、协作、课题和请求表。跨引擎创建关系独立于 Codex 原生子线程图、账号交接和 fork。Server 在根记录上串行预留名额，先绑定目标对话再启动首个回合。内置的投递器沿用 Web 的 Codex 代理以及 Claude Code、Antigravity 各自的会话创建与启动流程。每条目标对话依次接收消息，避免把后台消息插入正在执行的用户回合。
+迁移 63 添加模板、协作、课题和请求表。跨引擎创建关系独立于 Codex 原生子线程图、账号交接和 fork。Server 在根记录上串行预留名额，先绑定目标对话再启动首个回合。内置的投递器沿用 Web 的 Codex 代理以及 Claude Code、Antigravity 各自的会话创建与启动流程。普通消息和系统通知按目标依次投递。
+
+迁移 69 增加 `steer` 请求类型。CLI 通过独立的 `POST /v1/collaboration/steer` 投递，旧 Server 会拒绝这个操作。Server 在同一事务中登记请求并取得投递权，按目标回合 ID 调用 Codex 的 `turn/steer` 或原生 Worker 的 `steer`。追加请求不会进入普通投递队列。运行时确认后，Server 按原回合 ID 跟踪结束状态。回执不确定时检查历史，不自动重放。
 
 请求可处于 `queued`、`dispatching`、`running`、`completed`、`cancelled`、`failed` 或 `unknown`。投递后清除队列里的正文。重启后继续处理排队请求，按准确回合凭据恢复已启动任务。缺少投递凭据时进入「待确认」，先检查目标历史，避免自动重放工具副作用。永久删除会话会清除对应模板快照和相关待投递正文。
 

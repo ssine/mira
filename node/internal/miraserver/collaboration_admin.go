@@ -52,15 +52,14 @@ func renderPrompt(c promptConfiguration) (string, error) {
 	}
 	prompt := strings.NewReplacer("{{selected_agents}}", selectedLabel, "{{cwd}}", c.Cwd, "{{current_conversation_id}}", id).Replace(c.Prompt)
 	if len(agents) > 0 {
+		prompt += "\n\nMira CLI · 仅供主持人使用\n使用上文提供的 Mira CLI 绝对路径。"
 		if c.TopicID != "" {
-			prompt += "\n\nMira CLI · 仅供主持人使用\n" +
-				"使用上文提供的 Mira CLI 绝对路径。逐个编号执行 conversation create --agent a1 --original " + c.TopicID + " --notify-on-complete，将 a1 换成对应编号。Mira 按课题 ID 直接投递原文和附件引用，重复执行相同命令返回同一请求。可加 --cwd 指定已准备好的绝对路径，默认使用本次课题的工作目录。后续新任务可用 --stdin 输入正文。\n" +
-				"用 conversation send <对话ID> --stdin 继续已有对话。create 和 send 可选 --notify-on-complete，订阅后可结束当前回合，待通知唤醒。也可用 conversation wait <请求ID> ... --timeout 30m 主动等待。用 conversation read <对话ID> 阅读成果，conversation cancel <请求ID> 中断指定任务。保留请求 ID，回执不确定时先查状态，不要重复发起任务。"
+			prompt += "逐个编号执行 conversation create --agent a1 --original " + c.TopicID + " --notify-on-complete，将 a1 换成对应编号。Mira 按课题 ID 直接投递原文和附件引用，重复执行相同命令返回同一请求。可加 --cwd 指定已准备好的绝对路径，默认使用本次课题的工作目录。后续新任务可用 --stdin 输入正文。\n"
 		} else {
-			prompt += "\n\nMira CLI · 仅供主持人使用\n" +
-				"使用上文提供的 Mira CLI 绝对路径。当前可用参与者编号见上文（可用 mira agent list 核对最新分组），按需执行 conversation create --agent a1 --cwd <绝对路径> --stdin --notify-on-complete 创建子对话，将 a1 换成对应编号。\n" +
-				"用 conversation send <对话ID> --stdin 继续已有对话，用 conversation team --agents <选择器,...> 可随时动态调整参与者组。create 和 send 可选 --notify-on-complete，订阅后可结束当前回合，待通知唤醒。也可用 conversation wait <请求ID> ... --timeout 30m 主动等待。用 conversation read <对话ID> 阅读成果，conversation cancel <请求ID> 中断指定任务。保留请求 ID，回执不确定时先查状态，不要重复发起任务。"
+			prompt += "当前可用参与者编号见上文（可用 mira agent list 核对最新分组），按需执行 conversation create --agent a1 --cwd <绝对路径> --stdin --notify-on-complete 创建子对话，将 a1 换成对应编号。用 conversation team --agents <选择器,...> 可随时动态调整参与者组。\n"
 		}
+		prompt += "用 conversation send <对话ID> --stdin 排队续聊。需及时修正正在执行的任务时加 --steer，确认回执带有 turnId。queued 只表示已排队。\n" +
+			"create 和 send 可选 --notify-on-complete，订阅后可结束当前回合，待通知唤醒。用 conversation wait <请求ID> ... --timeout 30m 主动等到结果后，待发通知会撤回。用 conversation read <对话ID> 阅读成果，conversation cancel <请求ID> 中断指定任务。取消追加请求只停止跟踪。保留请求 ID，回执不确定时先查状态，不要重复发起任务。"
 	}
 	return prompt, nil
 }

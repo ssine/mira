@@ -12,11 +12,12 @@ import (
 
 const collaborationActor = "mira-collaboration"
 
+var ErrSteerRejected = errors.New("Codex rejected the additional input")
 var ErrConversationBusy = errors.New("Mira conversation is busy")
 
-// CollaborationTurn uses precisely the Web proxy, including its runtime tools,
-// storage gates and detached-subscription lifetime. A browser is never required.
-func (c *Channel) CollaborationTurn(ctx context.Context, target *nodes.Node, thread, requestID string, start, turn map[string]any, willCreate func(), created func(string) error, willStart func() error) (string, error) {
+type collaborationCall func(string, map[string]any) (map[string]any, error)
+
+func (c *Channel) collaborationRPC(ctx context.Context, target *nodes.Node, run func(*proxy, collaborationCall) (string, error)) (string, error) {
 	replies := make(chan map[string]any, 8)
 	closed := make(chan struct{})
 	transport := &socket{internalClose: func() { close(closed) }, internalWrite: func(raw []byte) error {
@@ -62,6 +63,9 @@ func (c *Channel) CollaborationTurn(ctx context.Context, target *nodes.Node, thr
 				if stringValue(recoveryObject(msg["error"])["message"]) == ErrConversationBusy.Error() {
 					return nil, ErrConversationBusy
 				}
+				if method == "turn/steer" {
+					return nil, ErrSteerRejected
+				}
 				return nil, fmt.Errorf("%s rejected by Codex", method)
 			}
 			return recoveryObject(msg["result"]), nil
@@ -73,42 +77,71 @@ func (c *Channel) CollaborationTurn(ctx context.Context, target *nodes.Node, thr
 	if err := c.forwardProxyClientMessage(ctx, client, []byte(`{"method":"initialized"}`)); err != nil {
 		return "", err
 	}
-	method := "thread/start"
-	if thread != "" {
-		method = "thread/resume"
-		start["threadId"] = thread
-	} else {
-		willCreate()
-	}
-	result, err := call(method, start)
-	if err != nil {
-		return "", err
-	}
-	bound := stringValue(recoveryObject(result["thread"])["id"])
-	if bound == "" || thread != "" && bound != thread {
-		return "", errors.New("unexpected Codex conversation")
-	}
-	if thread == "" {
-		if err = created(bound); err != nil {
+	return run(client, call)
+}
+
+// CollaborationSteer goes through the same account and deletion gates, but never
+// resumes a thread, claims a new turn, or takes over its completion subscription.
+func (c *Channel) CollaborationSteer(ctx context.Context, target *nodes.Node, thread, expected, text string, before func() error) (string, error) {
+	return c.collaborationRPC(ctx, target, func(_ *proxy, call collaborationCall) (string, error) {
+		if err := before(); err != nil {
 			return "", err
 		}
-	}
-	if err = willStart(); err != nil {
-		return "", err
-	}
-	client.mu.Lock()
-	client.collaborationRequest = requestID
-	client.mu.Unlock()
-	turn["threadId"] = bound
-	result, err = call("turn/start", turn)
-	if err != nil {
-		return "", err
-	}
-	id := stringValue(recoveryObject(result["turn"])["id"])
-	if id == "" {
-		return "", errors.New("missing Codex turn acknowledgement")
-	}
-	return id, nil
+		result, err := call("turn/steer", map[string]any{
+			"threadId": thread, "expectedTurnId": expected,
+			"input": []any{map[string]any{"type": "text", "text": text, "text_elements": []any{}}},
+		})
+		if err != nil {
+			return "", err
+		}
+		if result["turnId"] != expected {
+			return "", errors.New("unexpected Codex steer acknowledgement")
+		}
+		return expected, nil
+	})
+}
+
+// CollaborationTurn uses precisely the Web proxy, including its runtime tools,
+// storage gates and detached-subscription lifetime. A browser is never required.
+func (c *Channel) CollaborationTurn(ctx context.Context, target *nodes.Node, thread, requestID string, start, turn map[string]any, willCreate func(), created func(string) error, willStart func() error) (string, error) {
+	return c.collaborationRPC(ctx, target, func(client *proxy, call collaborationCall) (string, error) {
+		method := "thread/start"
+		if thread != "" {
+			method = "thread/resume"
+			start["threadId"] = thread
+		} else {
+			willCreate()
+		}
+		result, err := call(method, start)
+		if err != nil {
+			return "", err
+		}
+		bound := stringValue(recoveryObject(result["thread"])["id"])
+		if bound == "" || thread != "" && bound != thread {
+			return "", errors.New("unexpected Codex conversation")
+		}
+		if thread == "" {
+			if err = created(bound); err != nil {
+				return "", err
+			}
+		}
+		if err = willStart(); err != nil {
+			return "", err
+		}
+		client.mu.Lock()
+		client.collaborationRequest = requestID
+		client.mu.Unlock()
+		turn["threadId"] = bound
+		result, err = call("turn/start", turn)
+		if err != nil {
+			return "", err
+		}
+		id := stringValue(recoveryObject(result["turn"])["id"])
+		if id == "" {
+			return "", errors.New("missing Codex turn acknowledgement")
+		}
+		return id, nil
+	})
 }
 
 // Record the acknowledgement before returning control to the dispatcher.

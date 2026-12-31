@@ -288,7 +288,7 @@ func (s *Server) retryCollaboration(ctx context.Context, id string) error {
         RETURNING w.id
     )
     UPDATE mira_collaboration_requests SET
-        status=CASE WHEN EXISTS(SELECT FROM withdrawn) THEN 'cancelled' ELSE 'queued' END,
+        status=CASE WHEN EXISTS(SELECT FROM withdrawn) OR (kind='completion' AND payload IS NULL) THEN 'cancelled' ELSE 'queued' END,
         payload=CASE WHEN EXISTS(SELECT FROM withdrawn) THEN NULL ELSE payload END,
         updated_at=now()+interval '750 milliseconds'
     WHERE id=$1 AND status='dispatching'`, id)
