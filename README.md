@@ -5,6 +5,8 @@ Mira 把 Windows、WSL、Linux、NAS 和 Android 组织成一个由用户批准�
 `home_nodes` dynamicTools 或 `mira` CLI 操作其他在线设备。PostgreSQL 保存全部 thread 元数据、
 顺序和热历史。可选的对象存储保存按哈希校验的[冷历史](docs/cold-history.md)和[媒体对象](docs/media-storage.md)。
 
+1.1.3 为手机和桌面控制台增加[对话图片缓存](docs/web-client-cache.md#history-images)。在同一登录会话内，切换对话或重开页面可复用已下载的图片。退出登录时清除缓存。升级 Server 即可生效，数据库仍为 Schema 69。
+
 1.1.2 修复 Codex 重启后定时唤醒和排队投递无法恢复原账号的问题。历史工具输出含空字符时也能正常读取回合设置。升级 Server 即可生效，数据库仍为 Schema 69。
 
 1.1.1 支持通过 [`conversation send --steer`](docs/agent-collaboration.md#cli) 向正在执行的回合追加指令，普通发送仍按顺序排队。发起对话用 `wait` 等到结果后，Mira 会撤回对应的待发通知，避免旧任务再次唤醒对话。升级 Server 和发起指令的 Node 即可使用（Schema 69）。
@@ -370,13 +372,13 @@ Supervisor 和 Web 已合并进同一个原生 Mira 镜像，运行时不需要 
 Linux（也适用于 WSL，支持 amd64/arm64）：
 
 ```sh
-curl -fsSL https://raw.githubusercontent.com/ssine/mira/main/scripts/install.sh | sh -s -- --role node --server https://mira.example.com --version 1.1.2
+curl -fsSL https://raw.githubusercontent.com/ssine/mira/main/scripts/install.sh | sh -s -- --role node --server https://mira.example.com --version 1.1.3
 ```
 
 Windows x64（在管理员 PowerShell 中运行）：
 
 ```powershell
-powershell.exe -NoProfile -ExecutionPolicy Bypass -Command "& ([scriptblock]::Create((irm 'https://raw.githubusercontent.com/ssine/mira/main/scripts/install.ps1'))) -Role node -Server 'https://mira.example.com' -Version '1.1.2'"
+powershell.exe -NoProfile -ExecutionPolicy Bypass -Command "& ([scriptblock]::Create((irm 'https://raw.githubusercontent.com/ssine/mira/main/scripts/install.ps1'))) -Role node -Server 'https://mira.example.com' -Version '1.1.3'"
 ```
 
 命令会下载并校验指定 Release、安装并启动 Node，然后向 Server 提交注册申请。显式版本可以避免查询
