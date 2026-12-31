@@ -36,6 +36,7 @@
     check(!image().blob && !image().objectUrl, "image retained");
     visible(true);
     await until(() => image()?.blob && image().objectUrl !== first, "image remount");
+    check((await control({})).imageRequests === 1, "freeze and resume downloaded the image again");
     const input = $("#conversationInput");
     input.value = "unsent"; input.dispatchEvent(new Event("input", { bubbles: true }));
     addComposerFiles([new File(["saved"], "note.txt")]);

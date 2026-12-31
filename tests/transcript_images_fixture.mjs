@@ -5,6 +5,7 @@ import fs from "node:fs/promises";
 import { fileURLToPath } from "node:url";
 
 export const threadId = "00000000-0000-4000-8000-0000000000a1";
+const otherId = "00000000-0000-4000-8000-0000000000b2";
 export async function startTranscriptFixture({ port = 0 } = {}) {
   let version = 1, detailRequests = 0, imageRequests = 0, nodeReads = 0;
   const png = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGP4z8DwHwAFAAH/iZk9HQAAAABJRU5ErkJggg==";
@@ -29,7 +30,11 @@ export async function startTranscriptFixture({ port = 0 } = {}) {
       await new Promise(resolve => setTimeout(resolve, 700));
       return json({ ...row(), turnCostEstimates: { turn: { amount: 0.21, status: "complete" } } });
     }
+    if (path === `/v1/codex/threads/${otherId}`) return json({ ...row(), threadId: otherId, activity: { state: "idle" } });
+    if (path === `/v1/codex/threads/${otherId}/transcript`) return json({ generation: 1, itemCount: 1,
+      storeVersion: 1, nextCursor: null, trace: [{ key: "other", kind: "assistant", body: "Other thread", sourceItemSeq: 1 }] });
     if (path.endsWith("/transcript/image")) {
+      response.setHeader("Cache-Control", "no-store");
       imageRequests++;
       await new Promise(resolve => setTimeout(resolve, url.searchParams.get("itemSeq") === "2" ? 120 : 10));
       return json({ url: png });
@@ -68,7 +73,7 @@ export async function startTranscriptFixture({ port = 0 } = {}) {
       response.setHeader("Content-Security-Policy", "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; connect-src 'self' ws: wss:");
       let content = await fs.readFile(file);
       if (resource === "app.js") content = content.toString().replace(/^void bootstrap\(\);$/m,
-        `window.transcriptRegression = { loadAgentTranscript, compactionSummaryKeys, mergeTranscriptItems, renderTranscript, upsertTrace, liveTraceKey, traceViewport, queueTraceStreamRender, handleAgentNotification, agent };
+        `window.transcriptRegression = { resumeAgentThread, otherId: "${otherId}", historyImages, loadAgentTranscript, compactionSummaryKeys, mergeTranscriptItems, renderTranscript, upsertTrace, liveTraceKey, traceViewport, queueTraceStreamRender, handleAgentNotification, agent };
         void bootstrap();
         if (new URL(location.href).searchParams.has("streamTest")) {
           import("/__test/scenarios.mjs").then(m => m.verifyStreamTail()).then(

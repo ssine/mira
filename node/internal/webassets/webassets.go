@@ -83,6 +83,7 @@ var specs = map[string]assetSpec{
 	"/automatic-recovery.js":     {"web/automatic-recovery.js", "text/javascript; charset=utf-8"},
 	"/account-recovery.js":       {"web/account-recovery.js", "text/javascript; charset=utf-8"},
 	"/trace-activity.js":         {"web/trace-activity.js", "text/javascript; charset=utf-8"},
+	"/history-image-cache.js":    {"web/history-image-cache.js", "text/javascript; charset=utf-8"},
 	"/trace-images.js":           {"web/trace-images.js", "text/javascript; charset=utf-8"},
 	"/composer-commands.js":      {"web/composer-commands.js", "text/javascript; charset=utf-8"},
 	"/composer-drafts.js":        {"web/composer-drafts.js", "text/javascript; charset=utf-8"},

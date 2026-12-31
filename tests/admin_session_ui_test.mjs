@@ -17,6 +17,7 @@ function startupFixture({ failAt, error } = {}) {
   const context = vm.createContext({
     csrfToken: "existing-token", window: { location: { origin: "https://mira.test" } },
     view: null, restored: false, clientCache: { setVersion() {} },
+    historyImages: { async authenticate(token) { context.authenticated = token; } },
     $(id) {
       if (!elements.has(id)) {
         const classes = new Set();
@@ -38,7 +39,7 @@ function startupFixture({ failAt, error } = {}) {
     },
     show(view) { context.view = view; },
   });
-  for (const name of ["isAdminSessionExpired", "showStartupError", "bootstrap"]) load(context, name);
+  for (const name of ["acceptAdminSession", "isAdminSessionExpired", "showStartupError", "bootstrap"]) load(context, name);
   return context;
 }
 
@@ -69,6 +70,7 @@ for (const [failAt, error] of [
   await page.bootstrap();
   assert.equal(page.view, "agentView");
   assert.equal(page.csrfToken, "same-session");
+  assert.equal(page.authenticated, "same-session");
   assert.equal(page.$("#healthDot").classList.contains("bad"), false);
 });
 

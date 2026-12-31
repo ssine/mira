@@ -10,6 +10,7 @@ let items = Array.from({ length: 2400 }, (_, index) => ({
   body: index === 2399 ? "Latest reply\n\n" + "Reading surface.\n\n".repeat(150)
     : index % 10 === 0 ? `Thinking ${index}\n\n**Cached reasoning**` : `Output ${index}\n${"saved output ".repeat(40)}`,
 }));
+let imageRequests = 0;
 const android = process.env.MIRA_TEST_ANDROID_READER === "1";
 if (android) {
   items = Array.from({ length: 2400 }, (_, i) => ({
@@ -18,7 +19,7 @@ if (android) {
     title: "Tool", status: "完成", body: `Message ${i + 1}\n\n${"Example text. ".repeat(40)}`,
   }));
   items[2396] = { ...items[2396], kind: "image", body: "", image: {
-    url: "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=",
+    href: `/v1/codex/threads/${threadId}/transcript/image?storeId=personal&generation=1&itemSeq=2397&index=0`,
   } };
 }
 let generation = 1, holdTail = !android, version = 1, replacement = false;
@@ -52,7 +53,12 @@ const server = http.createServer(async (request, response) => {
       }
       if (!holdTail) for (const finish of pending.splice(0)) finish();
     }
-    return reply(response, { requests, pending: pending.length, generation });
+    return reply(response, { requests, pending: pending.length, generation, imageRequests });
+  }
+  if (path.endsWith("/transcript/image")) {
+    imageRequests++;
+    response.setHeader("Cache-Control", "no-store");
+    return reply(response, { url: "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=" });
   }
   if (path === "/__test/cache") return reply(response, { engine: "codex", generation, items, cursor: null,
     total: items.length, tailVersion: JSON.stringify([generation, version, items.length]), activityCount: items.length });

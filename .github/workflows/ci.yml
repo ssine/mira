@@ -84,6 +84,7 @@ jobs:
             tests/automatic_recovery_test.mjs \
             tests/recovery_notices_test.mjs \
             tests/account_overview_test.mjs \
+            tests/history_image_cache_test.mjs \
             tests/account_history_cache_test.mjs \
             tests/quota_reference.mjs \
             tests/composer_commands_test.mjs \

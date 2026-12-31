@@ -36,6 +36,7 @@ import { AutomaticRecovery } from "/automatic-recovery.js";
 import { RecoveryNotices, encryptedContextError, recoveryNoticeLabel } from "/recovery-notices.js";
 import { AccountRecovery } from "/account-recovery.js";
 import { compactTokenUsage, compactTokenCount, tokenCount, tokenUsageTitle, formatEstimatedCost, compactCost, threadTimestamp } from "/thread-usage.js";
+import { historyImages } from "/history-image-cache.js";
 import { TraceImages } from "/trace-images.js";
 import { collectCodexTranscript, collectImages, embedDiagrams, exportedImages, exportFilename, exportMarkdownRenderer, renderConversationHtml } from "/conversation-export.js";
 import { invalidateModelCatalog, readModelCatalog, readSkills } from "/thread-model.js";
@@ -1709,6 +1710,26 @@ function updateReplyProgress(entry, values) {
 }
 const nodeFileChunkBytes = 4 * 1024 * 1024;
 
+const imageSessionChannel = typeof BroadcastChannel === "function" ? new BroadcastChannel("mira.images.session") : null;
+imageSessionChannel?.addEventListener("message", () => { void clearHistoryImages(false); });
+
+function clearHistoryImages(notify = true) {
+  if (notify && historyImages.session) imageSessionChannel?.postMessage("clear");
+  traceImages.clear();
+  conversationBatches.compareImages?.clear();
+  if (agent.fileObjectUrl) {
+    $("#nodeFileDialog").close();
+    resetNodeFileDialog();
+  }
+  return historyImages.clear();
+}
+
+async function acceptAdminSession(token) {
+  if (token === csrfToken && historyImages.session) return;
+  csrfToken = token;
+  await historyImages.authenticate(token);
+}
+
 function isAdminSessionExpired(error) {
   return error.status === 401 && error.code === "authentication_required";
 }
@@ -1723,9 +1744,10 @@ async function refreshAdminCsrf() {
         const error = new Error(body.error ?? "暂时无法验证登录状态，请稍后重试");
         error.status = response.status;
         error.code = body.code;
+        if (isAdminSessionExpired(error)) void clearHistoryImages();
         throw error;
       }
-      csrfToken = body.csrfToken;
+      await acceptAdminSession(body.csrfToken);
       return csrfToken;
     })().finally(() => { csrfRefreshPromise = null; });
   }
@@ -1747,6 +1769,7 @@ async function api(path, options = {}, retryCsrf = true) {
     const error = new Error(body.error ?? `HTTP ${response.status}`);
     error.status = response.status;
     error.code = body.code;
+    if (isAdminSessionExpired(error)) void clearHistoryImages();
     error.current = body.current;
     throw error;
   }
@@ -5741,6 +5764,9 @@ async function loadAgentTranscript(threadId, fallbackThread = null, options = {}
   scheduleTranscriptCosts(threadId, transcript);
   const sameThread = agent.transcriptThreadId === threadId &&
     agent.transcriptGeneration === transcript.generation;
+  if (!sameThread && Number.isSafeInteger(transcript.generation)) {
+    void historyImages.forget(threadId, transcript.generation);
+  }
   const firstRead = agent.transcriptThreadId === threadId && agent.transcriptGeneration === null;
   const tailVersion = transcript.storeVersion == null ? null
     : JSON.stringify([transcript.generation, transcript.storeVersion, transcript.itemCount]);
@@ -7678,6 +7704,7 @@ function removeThreadFromWindow(threadId, deleted) {
   if (deleted) {
     void composerDrafts.write(`personal:thread:${threadId}`, undefined).catch(() => toast("对话已删除，但本机草稿清理失败。"));
     clientCache.remove(transcriptCacheKey(threadId));
+    void historyImages.forget(threadId);
   }
   renderAgentThreads();
 }
@@ -8826,7 +8853,7 @@ $("#loginForm").addEventListener("submit", async (event) => {
   $("#loginError").classList.add("hidden");
   try {
     const result = await api("/v1/admin/login", { method: "POST", body: JSON.stringify({ username: $("#username").value, password: $("#password").value }) });
-    csrfToken = result.csrfToken;
+    await acceptAdminSession(result.csrfToken);
     $("#password").value = "";
     try { await restoreBrowserRoute(); }
     catch (error) { showStartupError(error); }
@@ -8846,7 +8873,7 @@ $("#logoutButton").addEventListener("click", async () => {
     await api("/v1/admin/logout", { method: "POST", body: "{}" });
   } finally {
     await completionNotifications?.logout().catch(() => {});
-    await clientCache.clear();
+    await Promise.all([clientCache.clear(), clearHistoryImages()]);
     clientSnapshotsRestored = false;
     csrfToken = null;
     agent.diagnostics.clear();
@@ -9850,7 +9877,7 @@ async function bootstrap() {
     }
     if (!health.adminConfigured) { show("setupView"); return; }
     const session = await sessionRequest;
-    csrfToken = session.csrfToken;
+    await acceptAdminSession(session.csrfToken);
     await restoreBrowserRoute();
   } catch (error) {
     showStartupError(error);

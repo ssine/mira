@@ -1,3 +1,5 @@
+import { historyImages } from "./history-image-cache.js";
+
 // Presentation only: retain the original image payload in the canonical history.
 export function imagePath(value) {
   if (typeof value !== "string") return "";
@@ -65,9 +67,18 @@ export class TraceImages {
     this.cleanup.observe(root, { childList: true, subtree: true });
   }
 
+  clear() {
+    for (const [body, entry] of this.entries) {
+      this.remove(body, entry);
+      body.replaceChildren();
+    }
+    this.queue.length = 0;
+  }
+
   suspend() {
     if (this.suspended) return;
     this.suspended = true;
+    historyImages.releaseMemory();
     this.observer.disconnect();
     const heights = [...this.entries.values()].map(entry => [entry, entry.body.getBoundingClientRect().height]);
     for (const [entry, height] of heights) {
@@ -153,20 +164,40 @@ export class TraceImages {
   }
 
   async load(entry) {
-    const { source, controller, img, status, retry, link } = entry;
+    const { source, controller, status, retry, link } = entry;
     retry.hidden = true;
     status.hidden = Boolean(entry.blob);
     status.textContent = "正在加载图片…";
+    const download = async signal => {
+      const url = imageDataUrl(source.url ?? (await this.readHistory(source.href, signal)).url);
+      if (!url) throw new Error("历史记录没有可显示的图片数据");
+      return imageBlob(url, signal);
+    };
+    try {
+      await historyImages.use(source.url == null ? source.href : null, controller.signal, download,
+        (blob, shared) => this.display(entry, blob, shared));
+    } catch (error) {
+      if (controller.signal.aborted) return;
+      entry.img.hidden = true;
+      link.disabled = true;
+      entry.blob = null;
+      if (entry.objectUrl) { URL.revokeObjectURL(entry.objectUrl); entry.objectUrl = null; }
+      status.textContent = `图片暂时无法显示：${error.message}`;
+      status.hidden = false;
+      retry.hidden = false;
+    }
+  }
+
+  async display(entry, blob, shared) {
+    const { controller, img, status, link } = entry;
+    controller.signal.throwIfAborted();
     let objectUrl;
     try {
-      const url = imageDataUrl(source.url ?? (await this.readHistory(source.href, controller.signal)).url);
-      if (!url) throw new Error("历史记录没有可显示的图片数据");
-      const blob = await imageBlob(url, controller.signal);
-      controller.signal.throwIfAborted();
       objectUrl = URL.createObjectURL(blob);
       const nextImage = img.cloneNode(false);
       nextImage.src = objectUrl;
       await nextImage.decode();
+      shared.throwIfAborted();
       controller.signal.throwIfAborted();
       const follow = this.followImage();
       // Commit only after decoding; request completion order never moves cards.
@@ -182,15 +213,6 @@ export class TraceImages {
       link.disabled = false;
       status.hidden = true;
       follow();
-    } catch (error) {
-      if (controller.signal.aborted) return;
-      img.hidden = true;
-      link.disabled = true;
-      entry.blob = null;
-      if (entry.objectUrl) { URL.revokeObjectURL(entry.objectUrl); entry.objectUrl = null; }
-      status.textContent = `图片暂时无法显示：${error.message}`;
-      status.hidden = false;
-      retry.hidden = false;
     } finally {
       if (objectUrl) URL.revokeObjectURL(objectUrl);
     }

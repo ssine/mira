@@ -232,3 +232,62 @@ export async function verifyStreamTail() {
     renderTranscript(null, { anchorBottom: true });
   }
 }
+
+export async function verifyImageCache() {
+  const { agent, historyImages, resumeAgentThread, otherId } = window.transcriptRegression;
+  await verifyImages();
+  const original = agent.threadId;
+  const reads = (await state()).imageRequests;
+  check(reads === 2, "only the initial two image reads should reach the server");
+  for (let i = 0; i < 10; i++) {
+    await resumeAgentThread(otherId);
+    check(!keys().length, "previous images detached on switch");
+    if (i === 5) historyImages.releaseMemory();
+    await resumeAgentThread(original);
+    await verifyImages();
+  }
+  check((await state()).imageRequests === reads, "switching back fetched an image again");
+  const stored = async () => {
+    const db = await historyImages.store.open();
+    return new Promise((resolve, reject) => {
+      const request = db.transaction("blobs").objectStore("blobs").count();
+      request.onsuccess = () => resolve(request.result);
+      request.onerror = () => reject(request.error);
+    });
+  };
+  check(await stored() === 2, "both decoded images are persisted");
+  $("#logoutButton").click();
+  await until(() => document.body.dataset.view === "loginView", "logout");
+  check(!historyImages.bytes && !historyImages.jobs.size && !await stored(), "logout erases both tiers");
+  check(!document.querySelector(".trace-card.image img"), "logout removes mounted images");
+  await verifyDiskCache(original);
+  return { switches: 10, imageReads: reads, loggedOut: true };
+}
+
+async function verifyDiskCache(threadId) {
+  const { HistoryImageCache } = await import("/history-image-cache.js");
+  const cache = new HistoryImageCache({ memoryBytes: 0, diskBytes: 8 });
+  const counters = new Map();
+  const read = async (seq, generation = 1) => {
+    const key = `/v1/codex/threads/${threadId}/transcript/image?storeId=personal&generation=${generation}&itemSeq=${seq}&index=0`;
+    await cache.use(key, new AbortController().signal, () => {
+      counters.set(seq, (counters.get(seq) ?? 0) + 1);
+      return new Blob(["data"]);
+    }, async blob => check(await blob.text() === "data", "disk blob round trip"));
+  };
+  await cache.authenticate("first");
+  for (const seq of [1, 2, 1, 3, 1, 2]) await read(seq);
+  check(counters.get(1) === 1 && counters.get(2) === 2, "disk LRU keeps the most recently read bytes");
+  await read(1, 2);
+  await cache.forget(threadId, 2);
+  await read(1, 2);
+  await read(1);
+  check(counters.get(1) === 3, "generation change removes only obsolete copies");
+  await cache.forget(threadId);
+  await read(1);
+  check(counters.get(1) === 4, "deleted thread evicted");
+  await cache.authenticate("second");
+  await read(1);
+  check(counters.get(1) === 5, "a different session cannot reuse a previous session's bytes");
+  await cache.clear();
+}

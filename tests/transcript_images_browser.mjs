@@ -18,6 +18,8 @@ try {
   await page.bringToFront();
   await page.reload();
   await page.evaluate(async () => (await import("/__test/scenarios.mjs")).verifyImages());
+  const cache = await page.evaluate(async () => (await import("/__test/scenarios.mjs")).verifyImageCache());
+  assert.deepEqual(cache, { switches: 10, imageReads: 2, loggedOut: true });
   assert.deepEqual(errors, []);
   console.log("PASS: history-only images, tool order across repeated reconciliation, reload/second window, detail updates and reading position", result);
 } finally {

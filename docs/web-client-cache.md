@@ -18,7 +18,7 @@ disposable, may be stale, and is replaced by the next successful Server read.
   skeleton, see `conversation-index.md`); conversations never opened are not
   prefetched.
 
-Every record carries the Server version reported by `/healthz`. A different version
+Every record in `mira-client-cache` carries the Server version reported by `/healthz`. A different version
 never reads it, so projection changes between releases cannot surface old shapes.
 Writes are coalesced per key and flushed after one second (at most every 30
 seconds for a copy above 1 MiB), when switching
@@ -26,6 +26,30 @@ conversations, and when the page is hidden. A write may be a function evaluated 
 flush time; it returns `undefined` to keep the previous copy when the current state
 is inconsistent. Signing out clears the whole database. Storage failures (quota,
 private browsing) only lose copies.
+
+## History images
+
+The main transcript and comparison view share a cache of compressed image
+Blobs. Each page retains up to 32 MiB in memory. A separate IndexedDB database,
+`mira-history-images`, retains up to 256 MiB per origin. Both tiers are LRU
+with a 2,048-entry limit each. The disk index and blobs change in one transaction.
+Quota or storage failures leave the network reader usable.
+
+Keys are the Server's relative image references, including the store, thread,
+generation, item sequence and content index for Codex, or the session and
+record coordinates for Claude and Antigravity. Switching routes within the same
+page keeps the key. Live files, grants and inline images are excluded.
+Identical reads in one page share an in-flight download until the last reader
+leaves. Only a successfully decoded image is admitted. Each card still releases
+its own object URL on removal. Android background release drops the memory tier.
+
+A verified login or session enables reuse. The database stores a one-way,
+domain-separated fingerprint of the stable session proof, never the proof
+itself. Changing sessions discards the old disk contents. Logout or an explicit
+authentication failure cancels pending jobs, clears the cache and tells other
+tabs on the origin. Removing a conversation or observing a newer Codex generation
+evicts obsolete images. API responses remain `no-store` and outside the Service
+Worker cache. No image is prefetched.
 
 ## Android app
 
