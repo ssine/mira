@@ -1,6 +1,6 @@
 # Antigravity 托管会话 v1
 
-Mira Server 的 PostgreSQL 保存 Antigravity 托管会话的有序事件和原生恢复状态。Mira Node 通过反向通道接收控制请求，通过带 Node 身份的 HTTPS 请求向 Server 持久化。每次执行都在新的私有目录中启动 Google 的 `agy acp`。项目工作目录由用户选择，独立于临时运行目录。
+Mira Server 的 PostgreSQL 保存 Antigravity 托管会话的有序事件和原生恢复状态。Mira Node 通过反向通道接收控制请求，通过带 Node 身份的 HTTPS 请求向 Server 持久化。每次执行都为 Google 的 `agy acp` 指定私有的原生状态目录。项目工作目录由用户选择，与原生状态目录分开。
 
 ## 配置与运行
 
@@ -11,6 +11,14 @@ Mira Server 的 PostgreSQL 保存 Antigravity 托管会话的有序事件和原�
 Mira 启动 AGY 时设置 `AGY_CLI_DISABLE_AUTO_UPDATE=true`。这样查询额度的 `agy usage --json` 也会跳过后台更新，托管版本随 Mira 发布升级。
 
 Mira 为登录及执行设置 `AGY_CLI_FORCE_FILE_TOKEN_STORAGE=1`。每个 Google 账号保留自己的 `antigravity-oauth-token`。登录成功后，Node 只从临时目录取走该文件。每个会话、模型探测和额度查询各用独立的原生目录，支持同时使用同一账号。短时文件锁保护账号令牌的比较与原子替换。worker 在运行期间同步原生刷新结果，结束时再次核对，旧副本不能覆盖已轮换的刷新令牌。已过期令牌的启动刷新通过账号专属锁协调。退出账号删除本地托管令牌。
+
+### 托管命令的家目录
+
+从 Mira 1.1.4 开始，Linux 和 WSL 上的托管回合通过 `agy acp --gemini-dir <会话目录>/home/.gemini` 保留现有的原生会话、指令、设置和 Google 令牌路径。`HOME`、数据和缓存目录继承执行 Node 的用户环境。由此，同一用户在终端、Codex 和 AGY 中运行的命令可以共用 `~/.volcengine` 等配置。旧会话目录里第三方工具的文件不会自动迁入用户家目录。
+
+AGY 1.5.25 还会在 `XDG_CONFIG_HOME/antigravity` 下读写或删除 `credential-user-scope`。Mira 为 ACP 进程单独设置 `XDG_CONFIG_HOME`，通过私有 `BASH_ENV` 初始化文件在 `run_command` 的非交互 Bash 中恢复原变量和用户的 Bash 初始化文件。升级 AGY 时需复查命令壳和凭据路径。登录、刷新令牌、查询额度、模型探测、标题生成、本地 `mira agy` 启动器及其他平台继续使用各自的私有家目录。
+
+### 会话交互
 
 共用对话页使用 ACP 协商的模型选项：`describe` 优先读取 `configOptions` 中的基础 `model` 列表并按模型探测各自的 `thought_level` 可选档位（含不支持思考强度的模型，如 Orchestrator）；旧会话或账号中遗留的带档位后缀变体 ID（如 `gemini-4-neon-xhigh`）在前端与 worker 均自动规范到基础模型与对应思考档，且切换模型时同步刷新 `thought_level` 配置项。可发送附件、查看工具活动与编辑、回答问题、在运行中追加输入或中断，再从另一浏览器打开。工具默认获准执行。Node 收到 ACP `session/request_permission` 时选择 `allow_once`，或使用可用的 `allow_always`，将原始请求和自动答复保存为 `permission` 事件后回复原生进程。`elicitation/create` 继续显示问答表单，等待用户输入。历史权限问答仍可回放。项目规则由原生 AGY 加载，Mira 的 Node 指令及 CLI 路径写入本轮私有 `GEMINI.md`。stdio MCP 适配器使用本轮的回环地址和临时凭据调用共享设备工具，Mira Node 身份留在父 worker。命令行可以使用 `mira conversation search <关键词> --engine antigravity` 和 `mira conversation read <会话 ID>`。
 

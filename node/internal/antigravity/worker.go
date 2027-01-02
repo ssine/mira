@@ -15,6 +15,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -189,7 +190,10 @@ func RunWorker(parentCtx context.Context, stdin io.Reader, stdout io.Writer) err
 			return err
 		}
 	}
-	home := filepath.Join(spec.Dir, "home")
+	home, err := filepath.Abs(filepath.Join(spec.Dir, "home"))
+	if err != nil {
+		return err
+	}
 	nativeDir := filepath.Join(home, ".gemini", "antigravity-cli")
 	cwd := spec.Cwd
 	if cwd == "" {
@@ -1351,7 +1355,29 @@ func pickTitleModel(session, modelOpt map[string]any, requested string) string {
 	return ""
 }
 
-func (w *agyWorker) buildChildEnv() []string {
+// AGY 1.5.25 uses bash -c for Linux run_command. Keep AGY's own
+// credential-user-scope under private XDG_CONFIG_HOME even with --gemini-dir.
+// Pass paths as data, never as shell source, and restore unset vs empty.
+const toolBashInit = `unset BASH_ENV XDG_CONFIG_HOME MIRA_AGY_BASH_INIT
+if [[ -v MIRA_AGY_XDG_CONFIG_HOME ]]; then
+    export XDG_CONFIG_HOME="$MIRA_AGY_XDG_CONFIG_HOME"
+    unset MIRA_AGY_XDG_CONFIG_HOME
+fi
+if [[ -v MIRA_AGY_BASH_ENV ]]; then
+    export BASH_ENV="$MIRA_AGY_BASH_ENV"
+    unset MIRA_AGY_BASH_ENV
+    if [[ -n "$BASH_ENV" && -f "$BASH_ENV" ]]; then
+        # Bash reads a relative BASH_ENV from cwd, without a PATH search.
+        if [[ "$BASH_ENV" == /* ]]; then
+            builtin source -- "$BASH_ENV"
+        else
+            builtin source -- "./$BASH_ENV"
+        fi
+    fi
+fi
+`
+
+func (w *agyWorker) buildChildEnv(bashInit string) []string {
 	envMap := map[string]string{}
 	for _, kv := range os.Environ() {
 		k, v, ok := strings.Cut(kv, "=")
@@ -1365,13 +1391,25 @@ func (w *agyWorker) buildChildEnv() []string {
 	}
 	envMap[disableAutoUpdate] = "true"
 	envMap["AGY_CLI_FORCE_FILE_TOKEN_STORAGE"] = "1"
-	envMap["HOME"] = w.home
-	envMap["USERPROFILE"] = w.home
-	envMap["APPDATA"] = filepath.Join(w.home, "config")
-	envMap["LOCALAPPDATA"] = filepath.Join(w.home, "local")
+	if bashInit == "" {
+		envMap["HOME"] = w.home
+		envMap["USERPROFILE"] = w.home
+		envMap["APPDATA"] = filepath.Join(w.home, "config")
+		envMap["LOCALAPPDATA"] = filepath.Join(w.home, "local")
+		envMap["XDG_DATA_HOME"] = filepath.Join(w.home, "data")
+		envMap["XDG_CACHE_HOME"] = filepath.Join(w.home, "cache")
+	} else {
+		for _, key := range []string{"XDG_CONFIG_HOME", "BASH_ENV"} {
+			if value, ok := envMap[key]; ok {
+				envMap["MIRA_AGY_"+key] = value
+			}
+		}
+		// Bash expands BASH_ENV. A single variable reference prevents shell
+		// syntax in the installation path from being interpreted.
+		envMap["MIRA_AGY_BASH_INIT"] = bashInit
+		envMap["BASH_ENV"] = "$MIRA_AGY_BASH_INIT"
+	}
 	envMap["XDG_CONFIG_HOME"] = filepath.Join(w.home, "config")
-	envMap["XDG_DATA_HOME"] = filepath.Join(w.home, "data")
-	envMap["XDG_CACHE_HOME"] = filepath.Join(w.home, "cache")
 	if w.spec.Config.AuthType == "api_key" {
 		envMap["GEMINI_API_KEY"] = w.spec.Config.APIKey
 		if w.spec.Config.BaseURL != "" {
@@ -1383,6 +1421,22 @@ func (w *agyWorker) buildChildEnv() []string {
 		out = append(out, k+"="+v)
 	}
 	return out
+}
+
+func (w *agyWorker) acpCommand() (*exec.Cmd, error) {
+	args := []string{"acp", "--disable-telemetry"}
+	var bashInit string
+	if w.spec.Action == "start" && runtime.GOOS == "linux" {
+		args = append(args, "--gemini-dir", filepath.Dir(w.nativeDir))
+		bashInit = filepath.Join(w.home, "tool-env.bash")
+		if err := atomicReplaceFile(bashInit, []byte(toolBashInit)); err != nil {
+			return nil, err
+		}
+	}
+	cmd := exec.Command(w.spec.Binary, args...)
+	cmd.Dir = w.cwd
+	cmd.Env = append(w.buildChildEnv(bashInit), "MIRA_CONVERSATION_ID="+w.spec.Session)
+	return cmd, nil
 }
 
 func (w *agyWorker) run() error {
@@ -1434,7 +1488,8 @@ func (w *agyWorker) run() error {
 	}
 
 	network := accountegress.New(w.spec.IdentityDir)
-	env := w.buildChildEnv()
+	// The usage CLI (including refresh before an ACP turn) has no --gemini-dir.
+	env := w.buildChildEnv("")
 	if w.login != nil {
 		refreshed, err := w.login.RefreshExpired(w.ctx, func() (any, error) {
 			u, uErr := readPlanUsage(w.ctx, w.spec.Binary, env, w.cwd, network, w.spec.AccountID)
@@ -1491,9 +1546,10 @@ func (w *agyWorker) run() error {
 		}
 	}
 
-	cmd := exec.Command(w.spec.Binary, "acp", "--disable-telemetry")
-	cmd.Dir = w.cwd
-	cmd.Env = append(env, "MIRA_CONVERSATION_ID="+w.spec.Session)
+	cmd, err := w.acpCommand()
+	if err != nil {
+		return err
+	}
 	procgroup.Configure(cmd)
 	childIn, err := cmd.StdinPipe()
 	if err != nil {

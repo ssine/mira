@@ -97,8 +97,20 @@ func fixtureBField(num uint64, data []byte) []byte {
 	return append(out, data...)
 }
 
+func fixtureNativeDir() string {
+	gemini := filepath.Join(os.Getenv("HOME"), ".gemini")
+	if i := slices.Index(os.Args, "--gemini-dir"); i != -1 {
+		gemini = os.Args[i+1]
+	}
+	// Fail before a missing or incorrect flag could write into the tester's profile.
+	if filepath.Join(filepath.Dir(gemini), "config") != os.Getenv("XDG_CONFIG_HOME") {
+		os.Exit(2)
+	}
+	return filepath.Join(gemini, "antigravity-cli")
+}
+
 func fixturePermission() {
-	native := filepath.Join(os.Getenv("HOME"), ".gemini", "antigravity-cli", "conversations")
+	native := filepath.Join(fixtureNativeDir(), "conversations")
 	var requests [][]map[string]any
 	if err := json.Unmarshal([]byte(os.Getenv("FIXTURE_PERMISSIONS")), &requests); err != nil {
 		os.Exit(2)
@@ -203,7 +215,7 @@ func fixturePermission() {
 }
 
 func fixtureMedia() {
-	root := filepath.Join(os.Getenv("HOME"), ".gemini", "antigravity-cli")
+	root := fixtureNativeDir()
 	dbFile := filepath.Join(root, "conversations", testNativeID+".db")
 	mediaDir := filepath.Join(root, "brain", testNativeID, ".system_generated", "logs", "media")
 	png, _ := base64.StdEncoding.DecodeString(testPNG1x1B64)
@@ -289,7 +301,7 @@ func fixtureTitle() {
 		case "authenticate":
 			fixtureSend(map[string]any{"id": m["id"], "result": map[string]any{}})
 		case "session/new":
-			raw, err := os.ReadFile(filepath.Join(os.Getenv("HOME"), ".gemini", "antigravity-cli", "settings.json"))
+			raw, err := os.ReadFile(filepath.Join(fixtureNativeDir(), "settings.json"))
 			if err != nil {
 				os.Exit(2)
 			}
@@ -347,7 +359,7 @@ func fixtureTitle() {
 }
 
 func fixtureCompact() {
-	dbFile := filepath.Join(os.Getenv("HOME"), ".gemini", "antigravity-cli", "conversations", testNativeID+".db")
+	dbFile := filepath.Join(fixtureNativeDir(), "conversations", testNativeID+".db")
 	makeUsageMeta := func(input, output, cached uint64) []byte {
 		inner := append(fixtureVField(2, input), fixtureVField(3, output)...)
 		inner = append(inner, fixtureVField(5, cached)...)
@@ -410,7 +422,7 @@ func fixtureCompact() {
 func fixtureFork() {
 	oldID := os.Getenv("FIXTURE_OLD_ID")
 	newID := os.Getenv("FIXTURE_NEW_ID")
-	root := filepath.Join(os.Getenv("HOME"), ".gemini", "antigravity-cli")
+	root := fixtureNativeDir()
 	scanner := bufio.NewScanner(os.Stdin)
 	for scanner.Scan() {
 		var m map[string]any
@@ -452,7 +464,7 @@ func fixtureFork() {
 }
 
 func fixtureGoogleTurn() {
-	root := filepath.Join(os.Getenv("HOME"), ".gemini", "antigravity-cli")
+	root := fixtureNativeDir()
 	native := filepath.Join(root, "conversations")
 	scanner := bufio.NewScanner(os.Stdin)
 	for scanner.Scan() {
@@ -498,7 +510,7 @@ func fixtureGoogleTurn() {
 }
 
 func fixtureSubagent() {
-	root := filepath.Join(os.Getenv("HOME"), ".gemini", "antigravity-cli")
+	root := fixtureNativeDir()
 	childID := os.Getenv("FIXTURE_CHILD_ID")
 	parentDBPath := filepath.Join(root, "conversations", testNativeID+".db")
 	childDBPath := filepath.Join(root, "conversations", childID+".db")
@@ -2005,7 +2017,7 @@ func fixtureCatalog() {
 		return opts
 	}
 	omitSetConfigOptions := os.Getenv("FIXTURE_EMPTY_SET_CONFIG") == "1"
-	native := filepath.Join(os.Getenv("HOME"), ".gemini", "antigravity-cli", "conversations")
+	native := filepath.Join(fixtureNativeDir(), "conversations")
 	scanner := bufio.NewScanner(os.Stdin)
 	for scanner.Scan() {
 		var m map[string]any
@@ -2247,7 +2259,7 @@ func TestNativeChildUsesAssignedEgress(t *testing.T) {
 	t.Setenv("MIRA_NODE_TOKEN", "fixture")
 	w := agyWorker{spec: workerSpec{EgressEnv: map[string]string{"HTTPS_PROXY": "http://engine.example.test", "NO_PROXY": "", "MIRA_NODE_ACCOUNT_GATEWAY": "binding"}}}
 	env := map[string]string{}
-	for _, pair := range w.buildChildEnv() {
+	for _, pair := range w.buildChildEnv("") {
 		k, v, _ := strings.Cut(pair, "=")
 		env[k] = v
 	}
