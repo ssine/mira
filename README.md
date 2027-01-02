@@ -5,6 +5,8 @@ Mira 把 Windows、WSL、Linux、NAS 和 Android 组织成一个由用户批准�
 `home_nodes` dynamicTools 或 `mira` CLI 操作其他在线设备。PostgreSQL 保存全部 thread 元数据、
 顺序和热历史。可选的对象存储保存按哈希校验的[冷历史](docs/cold-history.md)和[媒体对象](docs/media-storage.md)。
 
+1.1.5 修复了共享代理抢占空闲账号网关端口、导致 Antigravity 新老对话都无法启动的问题。遇到外部端口冲突时，对话会显示被占用的端口号。升级执行 Node 即可生效，原有账号配置保持不变。
+
 1.1.4 让 Linux 和 WSL 上的 [Antigravity 托管命令](protocol/antigravity-sessions-v1.md#托管命令的家目录) 使用执行用户的家目录，方便与终端和 Codex 共用工具登录态。AGY 账号和会话仍由 Mira 单独管理。升级执行 Node 即可生效。
 
 1.1.3 为手机和桌面控制台增加[对话图片缓存](docs/web-client-cache.md#history-images)。在同一登录会话内，切换对话或重开页面可复用已下载的图片。退出登录时清除缓存。升级 Server 即可生效，数据库仍为 Schema 69。
@@ -374,13 +376,13 @@ Supervisor 和 Web 已合并进同一个原生 Mira 镜像，运行时不需要 
 Linux（也适用于 WSL，支持 amd64/arm64）：
 
 ```sh
-curl -fsSL https://raw.githubusercontent.com/ssine/mira/main/scripts/install.sh | sh -s -- --role node --server https://mira.example.com --version 1.1.4
+curl -fsSL https://raw.githubusercontent.com/ssine/mira/main/scripts/install.sh | sh -s -- --role node --server https://mira.example.com --version 1.1.5
 ```
 
 Windows x64（在管理员 PowerShell 中运行）：
 
 ```powershell
-powershell.exe -NoProfile -ExecutionPolicy Bypass -Command "& ([scriptblock]::Create((irm 'https://raw.githubusercontent.com/ssine/mira/main/scripts/install.ps1'))) -Role node -Server 'https://mira.example.com' -Version '1.1.4'"
+powershell.exe -NoProfile -ExecutionPolicy Bypass -Command "& ([scriptblock]::Create((irm 'https://raw.githubusercontent.com/ssine/mira/main/scripts/install.ps1'))) -Role node -Server 'https://mira.example.com' -Version '1.1.5'"
 ```
 
 命令会下载并校验指定 Release、安装并启动 Node，然后向 Server 提交注册申请。显式版本可以避免查询
