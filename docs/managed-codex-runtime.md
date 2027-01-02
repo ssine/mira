@@ -3,9 +3,10 @@
 ## Broker and launchers
 
 Codex and its App Server run natively on the selected execution Node. The Node
-binds App Server to loopback. If the desired port is occupied, including through
-Windows/WSL localhost forwarding, use another free loopback port and report the
-actual listener to Mira Server. Android reports App Server as unsupported.
+binds App Server to loopback. Treat configured account gateway ports as occupied even
+when the account is idle. If the desired port is occupied, including through
+Windows/WSL localhost forwarding, select a free, unreserved loopback port and
+report the actual listener to Mira Server. Android reports App Server as unsupported.
 
 - Apply `desiredAppServer.defaultCwd` only when `thread/start` omits `cwd`.
   Resume uses the persisted thread directory. Keep credentials out of desired state.

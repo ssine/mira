@@ -13,6 +13,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/ssine/mira/node/internal/accountegress"
 	"github.com/ssine/mira/node/internal/installation"
 	"github.com/ssine/mira/node/internal/miraserver/foundation"
 	"github.com/ssine/mira/node/internal/supervisor"
@@ -222,6 +223,9 @@ func RunSupervisor(ctx context.Context, args []string) error {
 		return err
 	}
 	apiConfig := supervisorapi.Config{StateDir: options.stateDir, Manager: manager, RuntimeStatus: func() any { return supervisorRuntimeView(options.stateDir, builtinState.ServiceManager) }}
+	if cfg, err := loadConfigArgs([]string{"--config", filepath.Join(options.stateDir, "node.json")}); err == nil {
+		apiConfig.Listen = accountegress.AccountPorts(filepath.Dir(cfg.IdentityFile)).Listen
+	}
 	if builtin {
 		apiConfig.Stop = cancel
 	}

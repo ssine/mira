@@ -9,13 +9,15 @@ import (
 	"os/exec"
 	"strconv"
 	"time"
+
+	"github.com/ssine/mira/node/internal/accountegress"
 )
 
 // Win32 OpenSSH's inetd path does not support ordinary pipe handles reliably.
 // Use one private loopback listener per approved relay, never a public sshd.
 // Even a same-host port race cannot impersonate the target: its host key is pinned.
-func runOpenSSHLoopback(ctx context.Context, program, config string, in io.Reader, out io.Writer) error {
-	reservation, err := net.Listen("tcp4", "127.0.0.1:0")
+func runOpenSSHLoopback(ctx context.Context, program, config, identityDir string, in io.Reader, out io.Writer) error {
+	reservation, err := accountegress.AccountPorts(identityDir).Listen("tcp4", "127.0.0.1:0")
 	if err != nil {
 		return err
 	}

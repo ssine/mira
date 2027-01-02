@@ -306,15 +306,12 @@ func (manager *Manager) stageLocked(id string) error {
 		return err
 	}
 	if !usePreparedPort(manager.sourceRoot, id) {
-		if stored.ListenPort, err = freeLoopbackPort(); err != nil {
-			return err
-		}
+		stored.ListenPort = 0
 	}
 	if err := os.MkdirAll(root, 0700); err != nil {
 		return err
 	}
-	encoded, _ := json.Marshal(stored)
-	if err := writeAtomic(filepath.Join(root, "config.json"), encoded, 0600); err != nil {
+	if err := manager.writeConfigLocked(root, &stored); err != nil {
 		return err
 	}
 	return writeAtomic(filepath.Join(root, "sing-box.json"), manager.singBoxConfig(stored), 0600)
@@ -389,16 +386,11 @@ func (manager *Manager) Configure(id string, spec Spec) (PublicSpec, error) {
 	if spec.Username == "" && spec.Password != "" || spec.Username != "" && spec.Password == "" {
 		return PublicSpec{}, errors.New("egress username and password must be supplied together")
 	}
-	port := previous.ListenPort
-	if port == 0 {
-		port, err = freeLoopbackPort()
-		if err != nil {
-			return PublicSpec{}, err
-		}
-	}
-	stored := storedConfig{Spec: spec, ListenPort: port}
-	encoded, _ := json.Marshal(stored)
-	if err := writeAtomic(filepath.Join(root, "config.json"), encoded, 0600); err != nil {
+	stored := storedConfig{Spec: spec, ListenPort: previous.ListenPort}
+	manager.mu.Lock()
+	err = manager.writeConfigLocked(root, &stored)
+	manager.mu.Unlock()
+	if err != nil {
 		return PublicSpec{}, err
 	}
 	if err := writeAtomic(filepath.Join(root, "sing-box.json"), manager.singBoxConfig(stored), 0600); err != nil {
@@ -900,15 +892,6 @@ func (manager *Manager) singBoxConfig(value storedConfig) []byte {
 	}
 	data, _ := json.MarshalIndent(config, "", "  ")
 	return data
-}
-
-func freeLoopbackPort() (int, error) {
-	listener, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		return 0, err
-	}
-	defer listener.Close()
-	return listener.Addr().(*net.TCPAddr).Port, nil
 }
 
 func writeAtomic(path string, data []byte, mode os.FileMode) error {

@@ -6,7 +6,9 @@ import (
 	"crypto/rand"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
+	"net"
 	"net/url"
 	"os"
 	"os/exec"
@@ -377,6 +379,19 @@ func (p *process) control(ctx context.Context, b map[string]any) (any, error) {
 		return nil, errors.New("Antigravity control acknowledgement timed out")
 	}
 }
+
+// Only allow structured local bind details into persisted errors. Other
+// gateway diagnostics may contain upstream URLs or account credentials.
+func gatewayStartError(err error) string {
+	var op *net.OpError
+	if accountegress.AddressInUse(err) && errors.As(err, &op) && op.Op == "listen" {
+		if addr, ok := op.Addr.(*net.TCPAddr); ok && addr.IP.IsLoopback() && addr.Port > 0 {
+			return fmt.Sprintf("Antigravity account gateway could not start: loopback port %d is already in use", addr.Port)
+		}
+	}
+	return "Antigravity account gateway could not start"
+}
+
 func (m *Manager) run(id string, p *process, b map[string]any, a account, result chan map[string]any) {
 	sessionID := ""
 	if !p.short {
@@ -400,7 +415,15 @@ func (m *Manager) run(id string, p *process, b map[string]any, a account, result
 			_ = removeAllForce(dir)
 		}
 	}()
-	// If the worker never acknowledges completion, let the Server reconcile its reservation.
+	// The Node owns failure reporting until it hands the turn to the worker.
+	// If the finish cannot be acknowledged, Server reconciliation still applies.
+	failStart := func(reason string) {
+		if p.short {
+			result <- map[string]any{"error": reason}
+			return
+		}
+		finishStartFailure(b, id, reason)
+	}
 	var e error
 	if sessionID != "" && m.cacheLimit() > 0 {
 		m.cacheMu.Lock()
@@ -413,11 +436,13 @@ func (m *Manager) run(id string, p *process, b map[string]any, a account, result
 	}
 	if !cacheEnabled {
 		if err := os.MkdirAll(m.root, 0700); err != nil {
+			failStart("Could not create the Antigravity runtime directory")
 			return
 		}
 		dir, e = os.MkdirTemp(m.root, "turn-")
 	}
 	if e != nil {
+		failStart("Could not create the Antigravity turn directory")
 		return
 	}
 	b["dir"], b["binary"], b["profile"] = dir, m.binary, m.profile(p.account)
@@ -427,6 +452,7 @@ func (m *Manager) run(id string, p *process, b map[string]any, a account, result
 	b["config"] = a
 	env, release, e := m.egress.Acquire(p.account)
 	if e != nil {
+		failStart(gatewayStartError(e))
 		return
 	}
 	defer release()
@@ -445,6 +471,7 @@ func (m *Manager) run(id string, p *process, b map[string]any, a account, result
 	if workerExe == "" {
 		workerExe, e = os.Executable()
 		if e != nil {
+			failStart("Could not locate the Antigravity worker executable")
 			return
 		}
 		workerArgs = []string{"antigravity-worker"}
@@ -460,19 +487,24 @@ func (m *Manager) run(id string, p *process, b map[string]any, a account, result
 	procgroup.Configure(cmd)
 	in, e := cmd.StdinPipe()
 	if e != nil {
+		failStart("Could not open Antigravity worker input")
 		return
 	}
 	out, e := cmd.StdoutPipe()
 	if e != nil {
+		in.Close()
+		failStart("Could not open Antigravity worker output")
 		return
 	}
 	if e = cmd.Start(); e != nil {
+		failStart("Could not start the Antigravity worker process")
 		return
 	}
 	guard, e := procgroup.Guard(cmd)
 	if e != nil {
 		procgroup.Kill(cmd)
 		_ = cmd.Wait()
+		failStart("Could not supervise the Antigravity worker process")
 		return
 	}
 	defer func() {

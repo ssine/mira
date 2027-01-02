@@ -170,6 +170,16 @@ func (s *agyStoreClient) event(ctx context.Context, v any, id string) error {
 	return err
 }
 
+func finishStartFailure(b map[string]any, turn, reason string) {
+	store, err := newAgyStoreClient(str(b, "endpoint"), str(b, "credential"), turn)
+	if err != nil {
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	_ = store.finish(ctx, map[string]string{"error": reason})
+}
+
 func (s *agyStoreClient) finish(ctx context.Context, v any) error {
 	raw, err := json.Marshal(v)
 	if err != nil {

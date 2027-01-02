@@ -52,8 +52,9 @@ func (m *Manager) takeUpstream(spec Spec) (*upstream, error) {
 			}
 		}
 	}()
+	reserved := m.reservedPortsLocked()
 	for _, name := range []string{"engine", ProfileGoogle, ProfileOpenAI, ProfileClaude, ProfileMafia} {
-		l, err := net.Listen("tcp4", "127.0.0.1:0")
+		l, err := reserved.Listen("tcp4", "127.0.0.1:0")
 		if err != nil {
 			return nil, err
 		}
@@ -65,7 +66,7 @@ func (m *Manager) takeUpstream(spec Spec) (*upstream, error) {
 			u.tools[name] = port
 		}
 	}
-	port, err := m.stores.listen(ctx)
+	port, err := m.stores.listen(ctx, reserved)
 	if err != nil {
 		return nil, err
 	}

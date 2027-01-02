@@ -43,6 +43,10 @@ Node 需上报 `antigravityTitleV1`。它在空临时目录中禁用工具，优
 
 ## 存储与恢复
 
+从 1.1.5 起，Node 接受轮次后，如果在交给 worker 前无法创建目录、打开账号网关或启动进程，
+会直接用现有的 `POST finish` 提交失败原因。仅本机监听端口冲突会附带端口号，原始代理错误和凭据不进入历史。
+若 10 秒内未收到确认，仍由 Server 对账。失败不会推进会话快照，也不会自动重发用户输入。
+
 1. 浏览器用不同的请求 UUID 创建会话和发起轮次。Server 在会话锁下记录轮次、账号、执行 Node、运行时实例和上一个已确认快照。相同请求体重试返回原来的 ID。同一 ID 的不同内容产生冲突。
 2. Node 从 `GET /v1/antigravity/storage/{turn}/base` 读取已确认清单与 `chain`（含格式 `raw-v1` / `zstd-v2` / `delta-v2` 与 `contentSha256`）。命中本地校验缓存时直接复用；未命中或分支时通过 `GET chain/{chainTurnId}/{ordinal}`（或旧版 `base/{ordinal}`）拉取关键帧与前向补丁，逐级校验大小、路径与 SHA-256 后，首轮调用 ACP `session/new`，续聊调用 `session/load`（分支首轮调用 `session/fork`）。只有新一轮的输出写入 Mira 的有序历史，加载时的原生回放不重复追加。
 3. Node 使用 `POST events/{operationId}` 持久化 ACP 通知，保留未知字段。搜索索引提取用户与助手正文，网页和 CLI 通过各自的读取投影展示工具、问答及错误。运行中即可读取已送达事件。

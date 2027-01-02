@@ -4,7 +4,6 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
-	"errors"
 	"fmt"
 	"io"
 	"net"
@@ -17,7 +16,6 @@ import (
 	"strconv"
 	"strings"
 	"sync"
-	"syscall"
 	"time"
 
 	"github.com/ssine/mira/node/internal/accountegress"
@@ -427,22 +425,22 @@ func validateAppServerListenURL(value string) error {
 	return nil
 }
 
-func availableAppServerListenURL(value string) (string, error) {
+func availableAppServerListenURL(value string, reserved accountegress.ReservedPorts) (string, error) {
 	if err := validateAppServerListenURL(value); err != nil {
 		return "", err
 	}
 	parsed, _ := url.Parse(value)
-	listener, err := net.Listen("tcp", parsed.Host)
+	listener, err := reserved.Listen("tcp", parsed.Host)
 	if err == nil {
 		defer listener.Close()
 		if parsed.Port() != "0" {
 			return value, nil
 		}
-	} else if !appServerAddressInUse(err) {
+	} else if !accountegress.AddressInUse(err) {
 		return "", fmt.Errorf("probe App Server listen URL: %w", err)
 	}
 	if listener == nil {
-		listener, err = net.Listen("tcp", net.JoinHostPort(parsed.Hostname(), "0"))
+		listener, err = reserved.Listen("tcp", net.JoinHostPort(parsed.Hostname(), "0"))
 		if err != nil {
 			return "", fmt.Errorf("allocate App Server loopback port: %w", err)
 		}
@@ -451,13 +449,6 @@ func availableAppServerListenURL(value string) (string, error) {
 	port := listener.Addr().(*net.TCPAddr).Port
 	parsed.Host = net.JoinHostPort(parsed.Hostname(), strconv.Itoa(port))
 	return parsed.String(), nil
-}
-
-func appServerAddressInUse(err error) bool {
-	// Winsock reports WSAEADDRINUSE (10048), not the POSIX EADDRINUSE
-	// value exported by syscall on Windows.
-	return errors.Is(err, syscall.EADDRINUSE) ||
-		(runtime.GOOS == "windows" && errors.Is(err, syscall.Errno(10048)))
 }
 
 func appServerFailureMessage(instance *appServerInstance, fallback string) string {
@@ -500,7 +491,8 @@ func (manager *appServerManager) startLocked(ctx context.Context, desired desire
 	for key, value := range egressEnvironment {
 		environment = append(environment, key+"="+value)
 	}
-	listenURL, err := availableAppServerListenURL(desired.ListenURL)
+	reserved := accountegress.AccountPorts(filepath.Dir(manager.configuration.IdentityFile))
+	listenURL, err := availableAppServerListenURL(desired.ListenURL, reserved)
 	if err != nil {
 		manager.lastError = err.Error()
 		releaseOnError()

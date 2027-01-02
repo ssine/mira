@@ -7,7 +7,23 @@ import (
 	"net"
 	"net/url"
 	"testing"
+
+	"github.com/ssine/mira/node/internal/accountegress"
 )
+
+func TestAppServerSkipsIdleAccountPort(t *testing.T) {
+	listener, err := net.Listen("tcp4", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	requested := "ws://" + listener.Addr().String()
+	port := listener.Addr().(*net.TCPAddr).Port
+	listener.Close()
+	selected, err := availableAppServerListenURL(requested, accountegress.ReservedPorts{port: true})
+	if err != nil || selected == requested {
+		t.Fatalf("reserved %s, selected %s: %v", requested, selected, err)
+	}
+}
 
 func TestAvailableAppServerListenURLFallsBackWhenRequestedPortIsBusy(t *testing.T) {
 	occupied, err := net.Listen("tcp", "127.0.0.1:0")
@@ -16,7 +32,7 @@ func TestAvailableAppServerListenURLFallsBackWhenRequestedPortIsBusy(t *testing.
 	}
 	defer occupied.Close()
 	requested := "ws://" + occupied.Addr().String()
-	selected, err := availableAppServerListenURL(requested)
+	selected, err := availableAppServerListenURL(requested, nil)
 	if err != nil {
 		t.Fatal(err)
 	}

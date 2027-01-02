@@ -279,7 +279,7 @@ func serveOpenSSH(ctx context.Context, input io.Reader, output io.Writer, config
 	}
 	defer cleanup()
 	if runtime.GOOS == "windows" {
-		return runOpenSSHLoopback(ctx, program, path, input, output)
+		return runOpenSSHLoopback(ctx, program, path, config.StateDirectory, input, output)
 	}
 	workerEnvironment, err := openSSHSameIdentityEnvironment(name, state)
 	if err != nil {

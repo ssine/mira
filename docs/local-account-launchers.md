@@ -85,6 +85,14 @@ Server 可达时，启动器向 `GET /v1/nodes/{本机 Node ID}/launcher-instruc
   在菜单里它只是一个普通条目。
 
 
+### 账号网关端口
+
+每个账号的 `account-egress/<id>/config.json` 用 `listenPort` 固定网关端口。引擎和工具分别监听
+`127.0.0.1` 和 `127.0.0.2` 的同一端口。修改代理时保留端口，避免破坏已准备的系统规则。
+分配新端口前，Node 和独立 CLI 都读取已配置账号的端口，包括当前未启动的账号。
+共享代理、ThreadStore 转发、App Server、Supervisor 控制接口和 Windows SSH 临时监听均避开这些端口。
+如果其他程序占用固定端口，账号启动会失败，释放端口后即可重试。
+
 ### 查看账号网关连接
 
 执行机将经过账号回环代理的 TCP 连接写到
